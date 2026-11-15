@@ -2585,7 +2585,7 @@ class PlayerViewModel @Inject constructor(
                         retryJob = viewModelScope.launch {
                             _statusMessage.emit("🔄 Flux coupé. Reconnexion $currentRetryCount/$MAX_RETRIES...")
                             kotlinx.coroutines.delay(1000)
-                            startPlayback(item!!, isRetry = true, forceFullscreen = !_isSplitMode.value)
+                            item?.let { startPlayback(it, isRetry = true, forceFullscreen = !_isSplitMode.value) }
                         }
                     } else if (item != null && isEpisode(item)) {
                         // GESTION AUTO-PLAY NEXT
@@ -2800,7 +2800,7 @@ class PlayerViewModel @Inject constructor(
                     // 1. HANDSHAKE / CONNEXION (Essentiel avant tout chargement)
                     _statusMessage.emit("Connexion au serveur...")
                     if (account.getAccountType() == AccountType.STALKER) {
-                        stalkerRepository.testConnection(account.url, account.macAddress!!)
+                        stalkerRepository.testConnection(account.url, account.macAddress.orEmpty())
                         val currentExpiry = stalkerRepository.getExpirationDate()
                         if (currentExpiry.isNotBlank() && currentExpiry != account.expiryDate) {
                             accountRepository.updateAccount(account.copy(expiryDate = currentExpiry))
@@ -2841,7 +2841,7 @@ class PlayerViewModel @Inject constructor(
         // 1. Invalider la session Stalker si nécessaire pour forcer un nouveau handshake
         if (account.getAccountType() == AccountType.STALKER) {
             // Un moyen simple d'invalider la session dans le repository
-            viewModelScope.launch { stalkerRepository.testConnection(account.url, account.macAddress!!) }
+            viewModelScope.launch { stalkerRepository.testConnection(account.url, account.macAddress.orEmpty()) }
         }
 
         // 2. Vider les caches pour forcer un rechargement réseau complet
@@ -3021,7 +3021,7 @@ class PlayerViewModel @Inject constructor(
         // 2. Si on est en train de lire une vidéo
         if (_currentChannel.value != null) {
             if (!isMenuVisible.value) {
-                if (DeviceUtils.isTv(context) && isTvChannel(_currentChannel.value!!)) {
+                if (DeviceUtils.isTv(context) && _currentChannel.value?.let { isTvChannel(it) } == true) {
                     // Si c'est une chaîne TV sur TV, retour au mode split
                     _isSplitMode.value = true
                     _isMenuVisible.value = true
@@ -3104,7 +3104,7 @@ class PlayerViewModel @Inject constructor(
 
                 val res = when {
                     account.getAccountType() == AccountType.STALKER -> {
-                        stalkerRepository.getFolders(account.url, account.macAddress!!, type)
+                        stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), type)
                     }
                     account.getAccountType() == AccountType.XTREAM -> {
                         val baseUrl = extractBaseUrl(account.url) ?: ""
@@ -3802,7 +3802,7 @@ class PlayerViewModel @Inject constructor(
                         
                         val finalStalkerId = if (stalkerId.startsWith("info_")) stalkerId else "info_$stalkerId"
                         
-                        stalkerRepository.getItemsForFolder(account.url, account.macAddress!!, "series", finalStalkerId, pin)
+                        stalkerRepository.getItemsForFolder(account.url, account.macAddress.orEmpty(), "series", finalStalkerId, pin)
                             .onSuccess { seasonsList ->
                                 val mappedSeasons = seasonsList.map { 
                                     it.copy(
@@ -3822,7 +3822,7 @@ class PlayerViewModel @Inject constructor(
                                     mappedSeasons.map { seasonFolder ->
                                         launch {
                                             val catId = seasonFolder.id.substringAfter("folder_series_")
-                                            stalkerRepository.getItemsForFolder(account.url, account.macAddress!!, "series", catId, pin)
+                                            stalkerRepository.getItemsForFolder(account.url, account.macAddress.orEmpty(), "series", catId, pin)
                                                 .onSuccess { eps -> 
                                                     val sNum = seasonFolder.id.substringAfterLast("_")
                                                     episodesMap[seasonFolder.title] = eps.map { 
@@ -4316,7 +4316,7 @@ class PlayerViewModel @Inject constructor(
             if (!filtered.isNullOrEmpty()) {
                 filtered.map { it.copy(title = it.title.replace("[${account.name}] ", ""), group = folder.title) }
             } else {
-                stalkerRepository.getItemsForFolder(account.url, account.macAddress!!, type, "cat_$catId", pin, folder.title).getOrThrow()
+                stalkerRepository.getItemsForFolder(account.url, account.macAddress.orEmpty(), type, "cat_$catId", pin, folder.title).getOrThrow()
             }
         } else {
             val rawStalkerId = extractTechnicalId(folder.id, "folder_series_", account.id)
@@ -4326,7 +4326,7 @@ class PlayerViewModel @Inject constructor(
                 if (detected != null && detected.length <= 2 && detected.all { it.isDigit() }) detected else null
             } else null
 
-            stalkerRepository.getItemsForFolder(account.url, account.macAddress!!, type, finalStalkerId, pin, folder.title, parentFolder = folder).getOrThrow().map { 
+            stalkerRepository.getItemsForFolder(account.url, account.macAddress.orEmpty(), type, finalStalkerId, pin, folder.title, parentFolder = folder).getOrThrow().map { 
                 val isDeepFolder = it.id.contains("_episodes_") || it.id.contains("_season_") || it.id.contains("_saison_")
                 it.copy(
                     accountId = account.id, plot = it.plot ?: folder.plot, rating = it.rating ?: folder.rating,
@@ -5477,7 +5477,7 @@ class PlayerViewModel @Inject constructor(
                         "live" -> {
                             val res = stalkerRepository.getItemsForFolder(
                                 baseUrl = account.url,
-                                mac = account.macAddress!!,
+                                mac = account.macAddress.orEmpty(),
                                 type = "live",
                                 catId = "all",
                                 pin = pin,
@@ -5494,16 +5494,16 @@ class PlayerViewModel @Inject constructor(
                             }
                         }
                         "vod", "series" -> {
-                            var resStalker = stalkerRepository.getItemsForFolder(account.url, account.macAddress!!, type, "cat_0", pin)
+                            var resStalker = stalkerRepository.getItemsForFolder(account.url, account.macAddress.orEmpty(), type, "cat_0", pin)
                             var isAlreadyMapped = false
                             if (resStalker.isFailure || resStalker.getOrNull()?.isEmpty() == true) {
-                                val cats = stalkerRepository.getFolders(account.url, account.macAddress!!, type).getOrNull()
+                                val cats = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), type).getOrNull()
                                 val allItems = java.util.Collections.synchronizedList(mutableListOf<PlaylistItem>())
                                 kotlinx.coroutines.coroutineScope {
                                     cats?.forEach { cat ->
                                         launch {
                                             val catId = cat.id.substringAfter("_cat_").substringBefore(".0")
-                                            stalkerRepository.getItemsForFolder(account.url, account.macAddress!!, type, catId, pin).getOrNull()?.let { items ->
+                                            stalkerRepository.getItemsForFolder(account.url, account.macAddress.orEmpty(), type, catId, pin).getOrNull()?.let { items ->
                                                 val mapped = items.map { item ->
                                                     val rawId = item.id.removePrefix("stalker_vod_").removePrefix("stalker_series_")
                                                     val finalId = if (type == "series") "folder_series_info_${account.id}_$rawId" else "stalker_vod_${account.id}_$rawId"

@@ -382,10 +382,7 @@ class BesoLinkManager @Inject constructor(
     fun sendRemoteCommandToHost(host: String, port: Int, key: String, onResult: (Boolean) -> Unit = {}) {
         scope.launch {
             try {
-                val socket = Socket()
-                socket.connect(java.net.InetSocketAddress(host, port), 2000)
-                socket.getOutputStream().write("REMOTE $key\n".toByteArray())
-                socket.close()
+                envoyerLigne(java.net.InetSocketAddress(host, port), "REMOTE $key\n")
                 Log.d("BesoLink", "Remote Command $key sent to $host:$port")
                 onResult(true)
             } catch (e: Exception) {
@@ -440,9 +437,7 @@ class BesoLinkManager @Inject constructor(
     fun sendSeekCommand(tv: NsdServiceInfo, position: Long) {
         scope.launch {
             try {
-                val socket = Socket(tv.host, tv.port)
-                socket.getOutputStream().write("SEEK $position\n".toByteArray())
-                socket.close()
+                envoyerLigne(java.net.InetSocketAddress(tv.host, tv.port), "SEEK $position\n")
             } catch (e: Exception) {}
         }
     }
@@ -450,10 +445,7 @@ class BesoLinkManager @Inject constructor(
     fun sendSeekCommandToHost(host: String, port: Int, position: Long) {
         scope.launch {
             try {
-                val socket = Socket()
-                socket.connect(java.net.InetSocketAddress(host, port), 2000)
-                socket.getOutputStream().write("SEEK $position\n".toByteArray())
-                socket.close()
+                envoyerLigne(java.net.InetSocketAddress(host, port), "SEEK $position\n")
                 Log.d("BesoLink", "Seek Command sent to $host:$port -> $position ms")
             } catch (e: Exception) {
                 Log.e("BesoLink", "Error sending seek command to $host:$port: ${e.message}")
@@ -482,12 +474,8 @@ class BesoLinkManager @Inject constructor(
     fun sendGetStateCommandToHost(host: String, port: Int) {
         scope.launch {
             try {
-                val socket = Socket()
-                socket.connect(java.net.InetSocketAddress(host, port), 2000)
                 val myPort = serverSocket?.localPort ?: 8080
-                socket.getOutputStream().write("GET_STATE $myPort\n".toByteArray(Charsets.UTF_8))
-                socket.getOutputStream().flush()
-                socket.close()
+                envoyerLigne(java.net.InetSocketAddress(host, port), "GET_STATE $myPort\n")
                 Log.d("BesoLink", "GetState Command sent to $host:$port with myPort $myPort")
             } catch (e: Exception) {
                 Log.e("BesoLink", "Error sending GetState command to $host:$port: ${e.message}")
@@ -522,13 +510,10 @@ class BesoLinkManager @Inject constructor(
         val targetPort = lastRemotePort
         scope.launch {
             try {
-                val socket = Socket(ip, targetPort)
                 val cleanTitle = title?.replace("\n", " ")?.replace("\r", " ")?.trim()
                 val state = BesoLinkCommand.State(position, duration, isPlaying, cleanTitle, item, mac)
                 val json = gson.toJson(state)
-                socket.getOutputStream().write("STATE $json\n".toByteArray(Charsets.UTF_8))
-                socket.getOutputStream().flush()
-                socket.close()
+                envoyerLigne(java.net.InetSocketAddress(ip, targetPort), "STATE $json\n")
             } catch (e: Exception) {
                 Log.e("BesoLink", "Error sending playback state to $ip:$targetPort: ${e.message}")
             }
@@ -539,15 +524,27 @@ class BesoLinkManager @Inject constructor(
         val ip = lastRemoteIp ?: return
         scope.launch {
             try {
-                val socket = Socket(ip, 8080)
                 val cmd = BesoLinkCommand.KeyboardState(isFocused, text)
                 val json = gson.toJson(cmd)
-                socket.getOutputStream().write("KEYBOARD $json\n".toByteArray(Charsets.UTF_8))
-                socket.close()
+                envoyerLigne(java.net.InetSocketAddress(ip, 8080), "KEYBOARD $json\n")
                 Log.d("BesoLink", "Sent keyboard state: $isFocused, text: $text to $ip")
             } catch (e: Exception) {
                 // Remote likely gone
             }
+        }
+    }
+
+    /**
+     * Envoie une ligne à l'autre appareil : connexion et écriture avec délai maximal,
+     * connexion toujours refermée, même en cas d'échec (plus de connexions oubliées).
+     */
+    private fun envoyerLigne(adresse: java.net.InetSocketAddress, ligne: String, delaiConnexionMs: Int = 2000) {
+        Socket().use { socket ->
+            socket.soTimeout = 5000
+            socket.connect(adresse, delaiConnexionMs)
+            val sortie = socket.getOutputStream()
+            sortie.write(ligne.toByteArray(Charsets.UTF_8))
+            sortie.flush()
         }
     }
 

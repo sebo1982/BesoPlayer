@@ -61,6 +61,9 @@ class MainActivity : AppCompatActivity() {
     // Rapport du dernier plantage en attente (carnet local), proposé une fois l'écran prêt
     private var rapportPlantage by mutableStateOf<String?>(null)
 
+    // Mode télé ou téléphone en cours : la télécommande (service du téléphone) ne tourne jamais sur la télé
+    private var modeTeleActif = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         
@@ -73,6 +76,7 @@ class MainActivity : AppCompatActivity() {
 
         // Déterminer le mode TV de manière asynchrone pour ne pas bloquer le démarrage
         var isTvModeActive by mutableStateOf(DeviceUtils.isTv(this, "system"))
+        modeTeleActif = isTvModeActive
         
         lifecycleScope.launch {
             viewModel.tvModeOverride.collect { override ->
@@ -80,6 +84,8 @@ class MainActivity : AppCompatActivity() {
                 if (newIsTv != isTvModeActive) {
                     isTvModeActive = newIsTv
                 }
+                modeTeleActif = newIsTv
+                if (newIsTv) arreterTelecommande() else demarrerTelecommande()
                 
                 if (newIsTv) {
                     // Démarrer le service de lecture (qui gère BesoLink) en arrière-plan sur TV
@@ -171,12 +177,8 @@ class MainActivity : AppCompatActivity() {
                             if (isTv) {
                                 MainPlayerScreenTv(viewModel = viewModel)
                             } else {
-                                // Démarrer le service de synchronisation en arrière-plan sur le mobile (télécommande)
-                                // pour capter l'état de lecture de la TV sans ouvrir l'appli
-                                try {
-                                    val syncServiceIntent = Intent(this@MainActivity, com.example.besoplayer.service.BesoLinkWidgetSyncService::class.java)
-                                    startService(syncServiceIntent)
-                                } catch (e: Exception) {}
+                                // La télécommande du téléphone (service de synchronisation) démarre dans onResume
+                                // et quand le mode change, plus à chaque redessin de l'écran
 
                                 MainPlayerScreen(viewModel = viewModel)
                             }
@@ -217,11 +219,24 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (!modeTeleActif) demarrerTelecommande()
+    }
+
+    /** Télécommande du téléphone : service qui suit la lecture sur la télé (jamais sur la télé elle-même). */
+    private fun demarrerTelecommande() {
         try {
-            val syncIntent = Intent(this, com.example.besoplayer.service.BesoLinkWidgetSyncService::class.java)
-            startService(syncIntent)
+            startService(Intent(this, com.example.besoplayer.service.BesoLinkWidgetSyncService::class.java))
         } catch (e: Exception) {
+            // Android refuse un démarrage depuis l'arrière-plan : il reprendra au prochain retour dans l'appli
             android.util.Log.e("MainActivity", "Erreur lancement sync service: ${e.message}")
+        }
+    }
+
+    private fun arreterTelecommande() {
+        try {
+            stopService(Intent(this, com.example.besoplayer.service.BesoLinkWidgetSyncService::class.java))
+        } catch (e: Exception) {
+            android.util.Log.e("MainActivity", "Erreur arrêt sync service: ${e.message}")
         }
     }
 

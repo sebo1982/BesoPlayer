@@ -35,10 +35,19 @@ class AccountViewModel @Inject constructor(
     private val stalkerRepository: StalkerRepository,
     private val enigmaRepository: com.example.besoplayer.data.repository.EnigmaRepository,
     @ApplicationContext private val context: Context,
-    private val dnsManager: com.example.besoplayer.data.network.DnsManager
+    private val dnsManager: com.example.besoplayer.data.network.DnsManager,
+    private val okHttpClient: OkHttpClient
 ) : ViewModel() {
 
     private val gson = Gson()
+
+    // Client des listes M3U et Enigma : celui de l'appli (DNS choisi dans les réglages, connexions
+    // partagées), avec un délai de connexion plus court
+    private val listClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .build()
+    }
 
     val allAccounts = repository.allAccounts
     val activeAccounts = repository.activeAccounts
@@ -530,7 +539,9 @@ class AccountViewModel @Inject constructor(
             try {
                 val groups = when (account.getAccountType()) {
                     com.example.besoplayer.data.model.AccountType.M3U -> {
-                        val items = M3UParser.parse(java.net.URL(account.url).openStream().bufferedReader().lineSequence())
+                        val items = openListStream(account.url).bufferedReader().use { reader ->
+                            M3UParser.parse(reader.lineSequence())
+                        }
                         items.mapNotNull { it.group }.distinct().sorted()
                     }
                     com.example.besoplayer.data.model.AccountType.XTREAM -> {
@@ -543,14 +554,14 @@ class AccountViewModel @Inject constructor(
                         (live + vod + series).mapNotNull { it.category_name }.distinct().sorted()
                     }
                     com.example.besoplayer.data.model.AccountType.STALKER -> {
-                        val live = stalkerRepository.getFolders(account.url, account.macAddress!!, "live").getOrNull() ?: emptyList()
-                        val vod = stalkerRepository.getFolders(account.url, account.macAddress!!, "vod").getOrNull() ?: emptyList()
-                        val series = stalkerRepository.getFolders(account.url, account.macAddress!!, "series").getOrNull() ?: emptyList()
+                        val live = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), "live").getOrNull() ?: emptyList()
+                        val vod = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), "vod").getOrNull() ?: emptyList()
+                        val series = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), "series").getOrNull() ?: emptyList()
                         (live + vod + series).map { it.title }.distinct().sorted()
                     }
                     com.example.besoplayer.data.model.AccountType.ENIGMA -> {
                         val enigmaUrl = buildEnigmaM3uUrl(account)
-                        val items = java.net.URL(enigmaUrl).openStream().bufferedReader().use { reader ->
+                        val items = openListStream(enigmaUrl).bufferedReader().use { reader ->
                             M3UParser.parse(reader.lineSequence())
                         }
                         items.mapNotNull { it.group }.distinct().sorted()
@@ -585,18 +596,9 @@ class AccountViewModel @Inject constructor(
                             Log.d("AccountViewModel", "Using cache for categorized groups: ${cacheFile.absolutePath}")
                             cacheFile.inputStream()
                         } else {
-                            Log.d("AccountViewModel", "No cache found, opening connection to: $trimmed")
-                            val urlObj = java.net.URL(trimmed)
-                            if (trimmed.startsWith("http")) {
-                                val connection = urlObj.openConnection() as java.net.HttpURLConnection
-                                connection.connectTimeout = 15000
-                                connection.readTimeout = 15000
-                                // Utiliser le même User-Agent que PlayerViewModel pour éviter d'être bloqué par le serveur
-                                connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36")
-                                connection.inputStream
-                            } else {
-                                urlObj.openStream()
-                            }
+                            // Adresse jamais écrite dans le journal : elle contient souvent les identifiants du compte
+                            Log.d("AccountViewModel", "No cache found, downloading playlist")
+                            openListStream(trimmed)
                         }
 
                         val items = inputStream.use { stream ->
@@ -634,9 +636,9 @@ class AccountViewModel @Inject constructor(
                         Triple(live.distinct().sorted(), vod.distinct().sorted(), series.distinct().sorted())
                     }
                     com.example.besoplayer.data.model.AccountType.STALKER -> {
-                        val liveRes = stalkerRepository.getFolders(account.url, account.macAddress!!, "live")
-                        val vodRes = stalkerRepository.getFolders(account.url, account.macAddress!!, "vod")
-                        val seriesRes = stalkerRepository.getFolders(account.url, account.macAddress!!, "series")
+                        val liveRes = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), "live")
+                        val vodRes = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), "vod")
+                        val seriesRes = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), "series")
                         
                         val live = liveRes.getOrNull()?.map { it.title } ?: emptyList()
                         val vod = vodRes.getOrNull()?.map { it.title } ?: emptyList()
@@ -664,7 +666,7 @@ class AccountViewModel @Inject constructor(
                         } else {
                             // Enigma2 local est traité comme un M3U généré dynamiquement
                             val enigmaUrl = buildEnigmaM3uUrl(account)
-                            val items = java.net.URL(enigmaUrl).openStream().bufferedReader().use { reader ->
+                            val items = openListStream(enigmaUrl).bufferedReader().use { reader ->
                                 M3UParser.parse(reader.lineSequence())
                             }
                             val live = items.mapNotNull { it.group }.distinct().sorted()
@@ -679,6 +681,39 @@ class AccountViewModel @Inject constructor(
                 _uiState.value = AccountUiState.Error("Erreur de chargement des bouquets : ${e.message}")
             }
         }
+    }
+
+    /**
+     * Ouvre une liste (M3U, Enigma). En http et https : client commun de l'appli (délais maximum,
+     * DNS choisi dans les réglages), connexion refermée avec le flux. Sinon : fichier local
+     * ou fichier choisi sur l'appareil. Toujours refermer le flux avec use { }.
+     */
+    private fun openListStream(url: String): java.io.InputStream {
+        val adresse = url.trim()
+        if (adresse.startsWith("http://", ignoreCase = true) || adresse.startsWith("https://", ignoreCase = true)) {
+            val requete = Request.Builder()
+                .url(adresse)
+                // Même User-Agent que le lecteur, pour ne pas être refusé par certains fournisseurs
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36")
+                .build()
+            val reponse = listClient.newCall(requete).execute()
+            if (!reponse.isSuccessful) {
+                val code = reponse.code
+                reponse.close()
+                throw java.io.IOException("Le serveur a répondu $code")
+            }
+            val corps = reponse.body
+            if (corps == null) {
+                reponse.close()
+                throw java.io.IOException("Réponse vide du serveur")
+            }
+            return corps.byteStream()
+        }
+        if (adresse.startsWith("content://", ignoreCase = true)) {
+            return context.contentResolver.openInputStream(Uri.parse(adresse))
+                ?: throw java.io.IOException("Fichier illisible")
+        }
+        return java.net.URL(adresse).openStream()
     }
 
     private fun isMovie(item: com.example.besoplayer.data.model.PlaylistItem): Boolean {

@@ -143,6 +143,7 @@ class StalkerRepository @Inject constructor(
     }
 
     suspend fun testConnection(baseUrl: String, mac: String): Result<String> = withContext(Dispatchers.IO) {
+        if (mac.isBlank()) return@withContext Result.failure(IllegalStateException("Adresse MAC manquante pour ce compte Stalker"))
         try {
             val cleanMac = formatMacAddress(mac)
             val cleanUrl = baseUrl.trim().removeSuffix("/").removeSuffix("/c")
@@ -172,6 +173,7 @@ class StalkerRepository @Inject constructor(
     }
 
     suspend fun getFolders(baseUrl: String, mac: String, type: String, pin: String? = null): Result<List<PlaylistItem>> = withContext(Dispatchers.IO) {
+        if (mac.isBlank()) return@withContext Result.failure(IllegalStateException("Adresse MAC manquante pour ce compte Stalker"))
         val cacheKey = getCacheKey(baseUrl, mac, "folders_$type", pin ?: "")
         try {
             if (isRecent(cacheKey)) {
@@ -203,6 +205,7 @@ class StalkerRepository @Inject constructor(
     }
 
     suspend fun getItemsForFolder(baseUrl: String, mac: String, type: String, catId: String, pin: String? = null, categoryName: String? = null, parentFolder: PlaylistItem? = null): Result<List<PlaylistItem>> = withContext(Dispatchers.IO) {
+        if (mac.isBlank()) return@withContext Result.failure(IllegalStateException("Adresse MAC manquante pour ce compte Stalker"))
         val cacheKey = getCacheKey(baseUrl, mac, "items_${type}_$catId", pin ?: "")
         try {
             if (isRecent(cacheKey)) {
@@ -378,6 +381,7 @@ class StalkerRepository @Inject constructor(
     }
 
     suspend fun getLivePlaylist(portalUrl: String, mac: String, pin: String? = null): Result<List<PlaylistItem>> = withContext(Dispatchers.IO) {
+        if (mac.isBlank()) return@withContext Result.failure(IllegalStateException("Adresse MAC manquante pour ce compte Stalker"))
         val cacheKey = getCacheKey(portalUrl, mac, "live_playlist", pin ?: "")
         try {
             if (isRecent(cacheKey)) {
@@ -405,6 +409,7 @@ class StalkerRepository @Inject constructor(
     private fun extractJsonArray(json: JSONObject): JSONArray = json.optJSONArray("js") ?: json.optJSONArray("data") ?: json.optJSONObject("js")?.optJSONArray("data") ?: JSONArray()
 
     suspend fun createStreamLink(baseUrl: String, mac: String, cmd: String, rawId: String, contentType: String = "itv", archiveTime: Long? = null, archiveDuration: Long? = null): Result<String> = withContext(Dispatchers.IO) {
+        if (mac.isBlank()) return@withContext Result.failure(IllegalStateException("Adresse MAC manquante pour ce compte Stalker"))
         try {
             val cleanUrl = baseUrl.trim().removeSuffix("/").removeSuffix("/c")
             ensureAuthenticated(cleanUrl, mac)

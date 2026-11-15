@@ -14,9 +14,12 @@ import com.example.besoplayer.R
 import com.example.besoplayer.data.preferences.SettingsDataStore
 import com.example.besoplayer.service.BesoLinkManager
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.firstOrNull
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
@@ -35,6 +38,12 @@ class RemoteWidgetProvider : AppWidgetProvider() {
         const val ACTION_POWER_ON = "com.example.besoplayer.action.POWER_ON"
         const val EXTRA_KEY_CODE = "extra_key_code"
         const val EXTRA_SEEK_OFFSET = "extra_seek_offset"
+
+        // Travail court du module hors du fil principal (remplace les lectures bloquantes et GlobalScope)
+        private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        // Android laisse une dizaine de secondes à un module pour finir son travail
+        private const val DELAI_MAX_MS = 8_000L
 
         fun schedulePeriodicWork(context: Context) {
             try {
@@ -114,6 +123,7 @@ class RemoteWidgetProvider : AppWidgetProvider() {
             return views
         }
 
+        /** Met à jour le module tout de suite, sans bloquer l'appelant : le travail se fait en arrière-plan. */
         fun updateWidgetsNow(
             context: Context,
             title: String?,
@@ -121,25 +131,25 @@ class RemoteWidgetProvider : AppWidgetProvider() {
             durationMs: Long,
             isPlaying: Boolean
         ) {
-            try {
-                val appWidgetManager = AppWidgetManager.getInstance(context)
-                val component = ComponentName(context, RemoteWidgetProvider::class.java)
-                val appWidgetIds = appWidgetManager.getAppWidgetIds(component)
-                if (appWidgetIds.isEmpty()) return
+            val appContext = context.applicationContext
+            widgetScope.launch {
+                try {
+                    val appWidgetManager = AppWidgetManager.getInstance(appContext)
+                    val component = ComponentName(appContext, RemoteWidgetProvider::class.java)
+                    val appWidgetIds = appWidgetManager.getAppWidgetIds(component)
+                    if (appWidgetIds.isEmpty()) return@launch
 
-                val tvName = runBlocking {
-                    try {
-                        val ds = SettingsDataStore(context)
-                        ds.lastTvName.firstOrNull()
+                    val tvName = try {
+                        SettingsDataStore(appContext).lastTvName.firstOrNull()
                     } catch (e: Exception) { null }
-                }
 
-                val views = buildViews(context, tvName, title, positionMs, durationMs, isPlaying)
-                for (id in appWidgetIds) {
-                    appWidgetManager.updateAppWidget(id, views)
+                    val views = buildViews(appContext, tvName, title, positionMs, durationMs, isPlaying)
+                    for (id in appWidgetIds) {
+                        appWidgetManager.updateAppWidget(id, views)
+                    }
+                } catch (e: Exception) {
+                    android.util.Log.e("RemoteWidgetProvider", "Erreur updateWidgetsNow: ${e.message}")
                 }
-            } catch (e: Exception) {
-                android.util.Log.e("RemoteWidgetProvider", "Erreur updateWidgetsNow: ${e.message}")
             }
         }
 
@@ -184,38 +194,66 @@ class RemoteWidgetProvider : AppWidgetProvider() {
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         schedulePeriodicWork(context)
+        // Réglages lus hors du fil principal ; goAsync fait patienter Android jusqu'à la fin
+        val enCours: android.content.BroadcastReceiver.PendingResult? = goAsync()
+        widgetScope.launch {
+            try {
+                withTimeout(DELAI_MAX_MS) {
+                    val nowPlaying = settingsDataStore.lastPlayingTitle.firstOrNull()
+                    val currentPos = settingsDataStore.lastPlayingPosition.firstOrNull() ?: 0L
+                    val duration = settingsDataStore.lastPlayingDuration.firstOrNull() ?: 0L
+                    val tvName = settingsDataStore.lastTvName.firstOrNull()
 
-        val nowPlaying = runBlocking { settingsDataStore.lastPlayingTitle.firstOrNull() }
-        val currentPos = runBlocking { settingsDataStore.lastPlayingPosition.firstOrNull() } ?: 0L
-        val duration = runBlocking { settingsDataStore.lastPlayingDuration.firstOrNull() } ?: 0L
-        val tvName = runBlocking { settingsDataStore.lastTvName.firstOrNull() }
+                    val views = buildViews(context, tvName, nowPlaying, currentPos, duration, isPlaying = duration > 0 && currentPos < duration)
+                    for (appWidgetId in appWidgetIds) {
+                        appWidgetManager.updateAppWidget(appWidgetId, views)
+                    }
 
-        val views = buildViews(context, tvName, nowPlaying, currentPos, duration, isPlaying = duration > 0 && currentPos < duration)
-        for (appWidgetId in appWidgetIds) {
-            appWidgetManager.updateAppWidget(appWidgetId, views)
+                    // Demander son état à la télé pour rafraîchir le module
+                    val ip = settingsDataStore.lastTvIp.firstOrNull()
+                    val port = settingsDataStore.lastTvPort.firstOrNull()
+                    if (!ip.isNullOrEmpty() && port != null) {
+                        besoLinkManager.sendGetStateCommandToHost(ip, port)
+                    }
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("RemoteWidgetProvider", "Erreur onUpdate: ${e.message}")
+            } finally {
+                enCours?.finish()
+            }
         }
     }
 
-    @kotlinx.coroutines.DelicateCoroutinesApi
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        
-        val ip = runBlocking { settingsDataStore.lastTvIp.firstOrNull() }
-        val port = runBlocking { settingsDataStore.lastTvPort.firstOrNull() }
-        
-        if (intent.action == ACTION_POWER_ON) {
-            val mac = runBlocking { settingsDataStore.lastTvMac.firstOrNull() }
-            
-            if (!mac.isNullOrEmpty() && !ip.isNullOrEmpty()) {
-                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                    com.example.besoplayer.util.DeviceUtils.sendWakeOnLan(mac, ip)
-                }
-            } else {
-                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                    com.example.besoplayer.util.DeviceUtils.sendWakeOnLan("FF:FF:FF:FF:FF:FF", "255.255.255.255")
-                }
-            }
 
+        // Les mises à jour du module passent par onUpdate ; ici, seulement ses boutons
+        val action = intent.action ?: return
+        if (action != ACTION_REMOTE_COMMAND && action != ACTION_SEEK_COMMAND && action != ACTION_POWER_ON) return
+
+        val enCours: android.content.BroadcastReceiver.PendingResult? = goAsync()
+        widgetScope.launch {
+            try {
+                withTimeout(DELAI_MAX_MS) { executerBouton(intent, action) }
+            } catch (e: Exception) {
+                android.util.Log.e("RemoteWidgetProvider", "Erreur bouton du module: ${e.message}")
+            } finally {
+                enCours?.finish()
+            }
+        }
+    }
+
+    private suspend fun executerBouton(intent: Intent, action: String) {
+        val ip = settingsDataStore.lastTvIp.firstOrNull()
+        val port = settingsDataStore.lastTvPort.firstOrNull()
+
+        if (action == ACTION_POWER_ON) {
+            val mac = settingsDataStore.lastTvMac.firstOrNull()
+            if (!mac.isNullOrEmpty() && !ip.isNullOrEmpty()) {
+                com.example.besoplayer.util.DeviceUtils.sendWakeOnLan(mac, ip)
+            } else {
+                com.example.besoplayer.util.DeviceUtils.sendWakeOnLan("FF:FF:FF:FF:FF:FF", "255.255.255.255")
+            }
             if (!ip.isNullOrEmpty() && port != null) {
                 besoLinkManager.sendRemoteCommandToHost(ip, port, "POWER")
             }
@@ -224,7 +262,7 @@ class RemoteWidgetProvider : AppWidgetProvider() {
 
         if (ip.isNullOrEmpty() || port == null) return
 
-        when (intent.action) {
+        when (action) {
             ACTION_REMOTE_COMMAND -> {
                 val key = intent.getStringExtra(EXTRA_KEY_CODE)
                 if (key != null) {
@@ -234,17 +272,13 @@ class RemoteWidgetProvider : AppWidgetProvider() {
             }
             ACTION_SEEK_COMMAND -> {
                 val offsetMs = intent.getLongExtra(EXTRA_SEEK_OFFSET, 0L)
-                val currentPos = runBlocking { settingsDataStore.lastPlayingPosition.firstOrNull() } ?: 0L
-                val duration = runBlocking { settingsDataStore.lastPlayingDuration.firstOrNull() } ?: 0L
-                
+                val currentPos = settingsDataStore.lastPlayingPosition.firstOrNull() ?: 0L
+                val duration = settingsDataStore.lastPlayingDuration.firstOrNull() ?: 0L
                 if (duration > 0) {
                     val targetPos = (currentPos + offsetMs).coerceIn(0L, duration)
                     besoLinkManager.sendSeekCommandToHost(ip, port, targetPos)
                     besoLinkManager.sendGetStateCommandToHost(ip, port)
                 }
-            }
-            else -> {
-                besoLinkManager.sendGetStateCommandToHost(ip, port)
             }
         }
     }

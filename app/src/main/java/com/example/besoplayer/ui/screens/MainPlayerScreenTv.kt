@@ -401,7 +401,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
             ) {
                 TvPlaybackControls(
                     player = exoPlayer,
-                    title = viewModel.getFormattedTitleForItem(currentChannel!!),
+                    title = currentChannel?.let { viewModel.getFormattedTitleForItem(it) },
                     viewModel = viewModel,
                     playFocusRequester = playbackFocusRequester
                 )

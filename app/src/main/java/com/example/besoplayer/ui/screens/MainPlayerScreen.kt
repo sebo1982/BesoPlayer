@@ -828,7 +828,7 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                         else LazyColumn {
                             items(discoveredTvs.size) { i ->
                                 val tv = discoveredTvs[i]
-                                Row(modifier = Modifier.fillMaxWidth().clickable { viewModel.castToBesoLink(tv, currentChannel!!); showBesoLinkDialog = false }.padding(12.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth().clickable { currentChannel?.let { viewModel.castToBesoLink(tv, it) }; showBesoLinkDialog = false }.padding(12.dp)) {
                                     Icon(Icons.Default.Tv, null, tint = Color.White)
                                     Text(tv.serviceName ?: "TV", modifier = Modifier.padding(start = 12.dp), color = Color.White)
                                 }
@@ -1041,7 +1041,7 @@ private fun PlaybackControls(
                 Column {
                     if (discoveredTvs.isEmpty()) CircularProgressIndicator()
                     else discoveredTvs.forEach { tv ->
-                        Row(modifier = Modifier.fillMaxWidth().clickable { viewModel.castToBesoLink(tv, currentChannel!!); showBesoLinkDialog = false }.padding(8.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth().clickable { currentChannel?.let { viewModel.castToBesoLink(tv, it) }; showBesoLinkDialog = false }.padding(8.dp)) {
                             Text(tv.serviceName ?: "TV", color = Color.White)
                         }
                     }

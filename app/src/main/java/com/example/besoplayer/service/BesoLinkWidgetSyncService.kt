@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.example.besoplayer.MainActivity
@@ -39,12 +40,25 @@ class BesoLinkWidgetSyncService : Service() {
     private var lastTitle: String? = null
     private var lastIsPlaying: Boolean = false
 
+    // Nom de la télé, lu en arrière-plan (plus de lecture bloquante à chaque notification)
+    @Volatile
+    private var tvName: String = "Téléviseur"
+
+    // Dernière réponse de la télé : sans réponse pendant SANS_REPONSE_MAX_MS, le service s'arrête
+    @Volatile
+    private var derniereReponseTv: Long = SystemClock.elapsedRealtime()
+
     companion object {
         private const val NOTIFICATION_ID = 8282
         private const val CHANNEL_ID = "besolink_remote_lockscreen"
         
         const val ACTION_NOTIF_COMMAND = "com.example.besoplayer.action.NOTIF_COMMAND"
         const val EXTRA_COMMAND_KEY = "extra_command_key"
+
+        // Interrogation de la télé toutes les 5 s ; arrêt après 3 min sans réponse
+        // (télé éteinte, autre réseau ou aucune télé reliée)
+        private const val INTERVALLE_MS = 5_000L
+        private const val SANS_REPONSE_MAX_MS = 3 * 60_000L
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -57,7 +71,9 @@ class BesoLinkWidgetSyncService : Service() {
         try {
             val notif = buildNotification(lastTitle, lastIsPlaying)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(NOTIFICATION_ID, notif, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                // Type « appareil connecté » : piloter la télé sur le réseau, sans la limite
+                // de 6 h par jour du type dataSync (Android 15 et plus)
+                startForeground(NOTIFICATION_ID, notif, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
             } else {
                 startForeground(NOTIFICATION_ID, notif)
             }
@@ -72,6 +88,7 @@ class BesoLinkWidgetSyncService : Service() {
         serviceScope.launch {
             besoLink.receivedCommand.collect { command ->
                 if (command is BesoLinkManager.BesoLinkCommand.State) {
+                    derniereReponseTv = SystemClock.elapsedRealtime()
                     // 1. Sauvegarder les nouvelles infos de lecture
                     settingsDataStore.savePlaybackState(
                         title = command.title,
@@ -106,23 +123,40 @@ class BesoLinkWidgetSyncService : Service() {
             }
         }
 
-        // Interroger la TV périodiquement en arrière-plan pour garder le Widget et la télécommande à jour
+        // Nom de la télé pour la notification, tenu à jour sans bloquer
+        serviceScope.launch {
+            settingsDataStore.lastTvName.collect { nom -> tvName = nom ?: "Téléviseur" }
+        }
+
+        // Interroger la TV périodiquement pour garder le Widget et la télécommande à jour,
+        // et s'arrêter proprement quand elle ne répond plus
         serviceScope.launch {
             while (isActive) {
+                if (SystemClock.elapsedRealtime() - derniereReponseTv > SANS_REPONSE_MAX_MS) {
+                    Log.d("BesoLinkSync", "La télé ne répond plus : arrêt du service de télécommande")
+                    arreter()
+                    break
+                }
                 try {
                     val ip = settingsDataStore.lastTvIp.firstOrNull()
                     val port = settingsDataStore.lastTvPort.firstOrNull() ?: 8080
                     if (!ip.isNullOrEmpty()) {
                         besoLink.sendGetStateCommandToHost(ip, port)
                     }
-                } catch (e: Exception) {}
-                delay(5000)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("BesoLinkSync", "Interrogation de la télé impossible : ${e.message}")
+                }
+                delay(INTERVALLE_MS)
             }
         }
     }
 
     @androidx.media3.common.util.UnstableApi
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Chaque demande (retour dans l'appli, bouton de la notification) relance l'attente de la télé
+        derniereReponseTv = SystemClock.elapsedRealtime()
         if (intent?.action == ACTION_NOTIF_COMMAND) {
             val key = intent.getStringExtra(EXTRA_COMMAND_KEY)
             if (key != null) {
@@ -144,7 +178,9 @@ class BesoLinkWidgetSyncService : Service() {
                 }
             }
         }
-        return START_STICKY
+        // Pas de relance automatique par Android en arrière-plan : le service reprend
+        // quand l'appli revient au premier plan
+        return START_NOT_STICKY
     }
 
     private fun createNotificationChannel() {
@@ -166,7 +202,7 @@ class BesoLinkWidgetSyncService : Service() {
     @androidx.media3.common.util.UnstableApi
     private fun buildNotification(title: String?, isPlaying: Boolean): Notification {
         val displayTitle = title ?: "Aucun flux en cours"
-        val tvName = runBlocking { settingsDataStore.lastTvName.firstOrNull() } ?: "Téléviseur"
+        // Nom de la télé : champ tvName, tenu à jour en arrière-plan
 
         val activityIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -234,27 +270,25 @@ class BesoLinkWidgetSyncService : Service() {
         return PendingIntent.getService(this, key.hashCode(), intent, flags)
     }
 
-    private fun updateWidget() {
-        try {
-            val appWidgetManager = AppWidgetManager.getInstance(applicationContext)
-            val component = ComponentName(applicationContext, RemoteWidgetProvider::class.java)
-            val ids = appWidgetManager.getAppWidgetIds(component)
-            if (ids.isNotEmpty()) {
-                val provider = RemoteWidgetProvider()
-                provider.onUpdate(applicationContext, appWidgetManager, ids)
-            }
-            val intent = Intent(AppWidgetManager.ACTION_APPWIDGET_UPDATE).apply {
-                val componentName = ComponentName(applicationContext, RemoteWidgetProvider::class.java)
-                val appWidgetIds = appWidgetManager.getAppWidgetIds(componentName)
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, appWidgetIds)
-            }
-            sendBroadcast(intent)
-        } catch (e: Exception) {
-            Log.e("BesoLinkSync", "Erreur notification widget: ${e.message}")
-        }
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    /**
+     * Android 15 et plus : temps maximal atteint pour ce type de service.
+     * On s'arrête proprement au lieu de laisser Android fermer l'appli.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w("BesoLinkSync", "Temps maximal atteint (type $fgsType) : arrêt du service")
+        arreter()
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    /** Arrêt propre : retire la notification et libère le service. */
+    private fun arreter() {
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {
+        }
+        stopSelf()
+    }
 
     override fun onDestroy() {
         super.onDestroy()

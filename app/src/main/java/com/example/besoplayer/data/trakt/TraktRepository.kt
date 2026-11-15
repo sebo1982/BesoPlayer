@@ -78,7 +78,8 @@ class TraktRepository @Inject constructor(
         if (!tmdbId.isNullOrBlank() || !imdbId.isNullOrBlank()) {
             try {
                 val idType = if (!imdbId.isNullOrBlank()) "imdb" else "tmdb"
-                val idValue = imdbId ?: tmdbId!!
+                // Même règle que idType : un identifiant IMDb vide laisse la place à celui de TMDB
+                val idValue = if (!imdbId.isNullOrBlank()) imdbId else tmdbId.orEmpty()
                 Log.d("TraktRepository", "Searching by ID: $idType=$idValue (type=$type)")
                 
                 val results = api.searchById(idType, idValue, type, token = "Bearer $token", clientId = clientId)

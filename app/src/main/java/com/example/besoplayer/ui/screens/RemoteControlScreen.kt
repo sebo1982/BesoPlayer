@@ -154,19 +154,15 @@ fun RemoteControlScreen(
                             }
                         }
 
-                        try {
-                            val appWidgetManager = android.appwidget.AppWidgetManager.getInstance(context)
-                            val component = android.content.ComponentName(context, com.example.besoplayer.widget.RemoteWidgetProvider::class.java)
-                            val ids = appWidgetManager.getAppWidgetIds(component)
-                            if (ids.isNotEmpty()) {
-                                val provider = com.example.besoplayer.widget.RemoteWidgetProvider()
-                                provider.onUpdate(context, appWidgetManager, ids)
-                            }
-                            val widgetIntent = Intent(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_UPDATE).apply {
-                                putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
-                            }
-                            context.sendBroadcast(widgetIntent)
-                        } catch (e: Exception) {}
+                        // Mise à jour directe du module, avec ses outils internes
+                        // (un module fabriqué ici n'avait pas ses réglages et ne se mettait pas à jour)
+                        com.example.besoplayer.widget.RemoteWidgetProvider.updateWidgetsNow(
+                            context = context,
+                            title = state.title,
+                            positionMs = state.position,
+                            durationMs = state.duration,
+                            isPlaying = state.isPlaying
+                        )
                     }
                 }
             }
