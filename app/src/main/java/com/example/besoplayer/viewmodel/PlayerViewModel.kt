@@ -72,6 +72,8 @@ import java.io.File
 import java.io.FileOutputStream
 import com.example.besoplayer.util.DeviceUtils
 import com.example.besoplayer.util.CacheManager
+import com.example.besoplayer.util.CrashJournal
+import com.example.besoplayer.util.MessageErreur
 import java.net.URLEncoder
 import java.util.Collections
 import java.util.LinkedHashMap
@@ -543,7 +545,10 @@ class PlayerViewModel @Inject constructor(
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         context.startActivity(fallbackIntent)
-                    } catch (e2: Exception) {}
+                    } catch (e2: Exception) {
+                        CrashJournal.note("Choix du lecteur externe", e2)
+                        _statusMessage.emit("Impossible d'ouvrir le choix du lecteur sur cet appareil.")
+                    }
                 }
             } else {
                 refreshInstalledPlayers()
@@ -975,9 +980,7 @@ class PlayerViewModel @Inject constructor(
                 }
                 _statusMessage.emit("EPG à jour ✅")
             } catch (e: Exception) {
-                val code = extractHttpStatusCode(e)
-                val prefix = if (code != null) "[$code] " else ""
-                _statusMessage.emit("${prefix}Erreur EPG : ${e.message} ❌")
+                _statusMessage.emit("Erreur EPG : " + MessageErreur.pour(e) + " ❌")
             } finally {
                 updateWorkProgressState()
             }
@@ -994,7 +997,7 @@ class PlayerViewModel @Inject constructor(
                 updateUpcomingEpg()
                 _statusMessage.emit("Guide EPG mis à jour ✅")
             } catch (e: Exception) {
-                _statusMessage.emit("Erreur EPG : ${e.message} ❌")
+                _statusMessage.emit("Erreur EPG : " + MessageErreur.pour(e) + " ❌")
             } finally {
                 updateWorkProgressState()
             }
@@ -2443,7 +2446,9 @@ class PlayerViewModel @Inject constructor(
                                 lastSentIsPlaying = currentIsPlaying
                             }
                         }
-                    } catch (e: Exception) {}
+                    } catch (e: Exception) {
+                        CrashJournal.note("Envoi de l'état à la télécommande", e)
+                    }
                     // On vérifie plus souvent (toutes les secondes) mais on n'envoie que si nécessaire
                     kotlinx.coroutines.delay(1000)
                 }
@@ -2514,7 +2519,9 @@ class PlayerViewModel @Inject constructor(
                         _showSkipIntro.value = false
                         _showNextEpisodeSuggestion.value = null
                     }
-                } catch (e: Exception) {}
+                } catch (e: Exception) {
+                    CrashJournal.note("Générique et épisode suivant", e)
+                }
                 kotlinx.coroutines.delay(1000)
             }
         }
@@ -2545,7 +2552,8 @@ class PlayerViewModel @Inject constructor(
                         startPlayback(item, player.currentPosition, isRetry = true, forceFullscreen = !_isSplitMode.value)
                     }
                 } else {
-                    _playerState.value = PlayerUIState.Error("Erreur: ${statusPrefix}${error.message}")
+                    CrashJournal.note("Lecture", error, error.errorCodeName)
+                    _playerState.value = PlayerUIState.Error("Erreur : " + MessageErreur.lecture(error.errorCode, statusCode))
                     currentRetryCount = 0
                     if (item != null) {
                         viewModelScope.launch {
@@ -3724,7 +3732,9 @@ class PlayerViewModel @Inject constructor(
                                             )
                                         }
                                     }
-                                } catch (e: Exception) {}
+                                } catch (e: Exception) {
+                                    CrashJournal.note("Épisodes d'une série Xtream", e)
+                                }
                             }
 
                             if (seasonsList.isEmpty()) seasonsList.add(PlaylistItem(
@@ -4134,7 +4144,7 @@ class PlayerViewModel @Inject constructor(
 
             } catch (e: Exception) {
                 Log.e("PlayerViewModel", "Error entering folder: ${folder.id}", e)
-                _statusMessage.emit("❌ Erreur : ${e.message}")
+                if (!MessageErreur.estAnnulation(e)) _statusMessage.emit("❌ Erreur : " + MessageErreur.pour(e))
             } finally {
                 val account = getAccountForItem(folder) ?: _currentAccount.value
                 val cacheKey = if (account != null) "cache_folder_${account.id}_${folder.id}" else null
@@ -4845,9 +4855,7 @@ class PlayerViewModel @Inject constructor(
                 Log.e("PlayerViewModel", "Erreur téléchargement M3U", e)
                 if (!isBackgroundDownload) {
                     withContext(Dispatchers.Main) {
-                        val code = extractHttpStatusCode(e)
-                        val prefix = if (code != null) "[$code] " else ""
-                        _statusMessage.emit("${prefix}Erreur réseau : ${e.message} ❌")
+                        _statusMessage.emit("Erreur réseau : " + MessageErreur.pour(e) + " ❌")
                     }
                 }
             } finally {
@@ -6422,7 +6430,7 @@ class PlayerViewModel @Inject constructor(
                 }
             }
             .addOnFailureListener { e ->
-                viewModelScope.launch { _statusMessage.emit("❌ Échec du scan : ${e.message}") }
+                viewModelScope.launch { _statusMessage.emit("❌ Échec du scan : " + MessageErreur.pour(e)) }
             }
     }
 
@@ -6447,7 +6455,7 @@ class PlayerViewModel @Inject constructor(
                 }
             }
             .addOnFailureListener { e ->
-                viewModelScope.launch { _statusMessage.emit("❌ Échec du scan : ${e.message}") }
+                viewModelScope.launch { _statusMessage.emit("❌ Échec du scan : " + MessageErreur.pour(e)) }
             }
     }
 
@@ -6607,7 +6615,7 @@ class PlayerViewModel @Inject constructor(
                 }
             }
             .addOnFailureListener { e ->
-                viewModelScope.launch { _statusMessage.emit("❌ Échec du scan : ${e.message}") }
+                viewModelScope.launch { _statusMessage.emit("❌ Échec du scan : " + MessageErreur.pour(e)) }
             }
     }
 
@@ -6620,7 +6628,7 @@ class PlayerViewModel @Inject constructor(
                 enrichAllCachedItems()
             }.onFailure { e ->
                 Log.e("TMDB_DEBUG", "Erreur lors de la récupération des films tendances", e)
-                _statusMessage.emit("⚠️ Erreur TMDB (Films): ${e.message}")
+                _statusMessage.emit("⚠️ TMDB (films) : " + MessageErreur.pour(e))
             }
 
             tmdbRepository.getTrendingSeries().onSuccess {
@@ -6629,7 +6637,7 @@ class PlayerViewModel @Inject constructor(
                 enrichAllCachedItems()
             }.onFailure { e ->
                 Log.e("TMDB_DEBUG", "Erreur lors de la récupération des séries tendances", e)
-                _statusMessage.emit("⚠️ Erreur TMDB (Séries): ${e.message}")
+                _statusMessage.emit("⚠️ TMDB (séries) : " + MessageErreur.pour(e))
             }
         }
     }

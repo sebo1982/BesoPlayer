@@ -335,7 +335,10 @@ class EnigmaRepository @Inject constructor(
                 }
                 eventType = parser.next()
             }
-        } catch (e: Exception) {}
+        } catch (e: Exception) {
+            Log.e("EnigmaRepository", "Error parsing XML VOD streams", e)
+            com.example.besoplayer.util.CrashJournal.note("Liste Enigma (films)", e, "${streams.size} films lus avant l'erreur")
+        }
         return streams
     }
 
@@ -383,7 +386,10 @@ class EnigmaRepository @Inject constructor(
                 }
                 eventType = parser.next()
             }
-        } catch (e: Exception) {}
+        } catch (e: Exception) {
+            Log.e("EnigmaRepository", "Error parsing XML series", e)
+            com.example.besoplayer.util.CrashJournal.note("Liste Enigma (séries)", e, "${series.size} séries lues avant l'erreur")
+        }
         return series
     }
 

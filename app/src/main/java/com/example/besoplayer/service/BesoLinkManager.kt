@@ -207,6 +207,9 @@ class BesoLinkManager @Inject constructor(
     private fun handleClient(socket: Socket) {
         scope.launch {
             try {
+                // Délai maximal entre deux paquets : un appareil qui se connecte sans rien envoyer
+                // ne garde plus une connexion ouverte indéfiniment.
+                socket.soTimeout = 15_000
                 lastRemoteIp = socket.inetAddress.hostAddress
                 val rawInput = socket.getInputStream().bufferedReader(Charsets.UTF_8).readLine()?.trim()
                 if (!rawInput.isNullOrEmpty()) {
@@ -255,9 +258,12 @@ class BesoLinkManager @Inject constructor(
                         }
                     }
                 }
-                socket.close()
             } catch (e: Exception) {
                 Log.e("BesoLink", "Error handling BesoLink client: ${e.message}", e)
+                com.example.besoplayer.util.CrashJournal.note("Liaison avec l'autre appareil (réception)", e)
+            } finally {
+                // Connexion toujours refermée, même en cas d'erreur
+                try { socket.close() } catch (_: Exception) {}
             }
         }
     }
@@ -438,7 +444,9 @@ class BesoLinkManager @Inject constructor(
         scope.launch {
             try {
                 envoyerLigne(java.net.InetSocketAddress(tv.host, tv.port), "SEEK $position\n")
-            } catch (e: Exception) {}
+            } catch (e: Exception) {
+                com.example.besoplayer.util.CrashJournal.note("Télécommande (déplacement dans la vidéo)", e)
+            }
         }
     }
 

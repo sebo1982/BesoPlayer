@@ -63,6 +63,11 @@ android {
     kotlinOptions {
         jvmTarget = "11"
     }
+
+    // Tests sur ordinateur : les fonctions d'Android (journal…) répondent par défaut au lieu de faire échouer le test.
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
     
     ksp {
         arg("ksp.incremental", "false")

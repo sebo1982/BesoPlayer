@@ -27,6 +27,7 @@ import javax.inject.Inject
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.example.besoplayer.data.parser.M3UParser
+import com.example.besoplayer.util.MessageErreur
 
 @HiltViewModel
 class AccountViewModel @Inject constructor(
@@ -152,11 +153,12 @@ class AccountViewModel @Inject constructor(
                     )
                     _uiState.value = AccountUiState.Success("Compte M3U ajouté et validé")
                 } else {
-                    updateStep("Vérification URL", StepStatus.ERROR, validation.exceptionOrNull()?.message)
-                    _uiState.value = AccountUiState.Error("URL invalide ou inaccessible")
+                    val raisonEchec = MessageErreur.pour(validation.exceptionOrNull())
+                    updateStep("Vérification URL", StepStatus.ERROR, raisonEchec)
+                    _uiState.value = AccountUiState.Error("URL invalide ou inaccessible : $raisonEchec")
                 }
             } catch (e: Exception) {
-                _uiState.value = AccountUiState.Error("Erreur: ${e.message}")
+                _uiState.value = AccountUiState.Error("Erreur : " + MessageErreur.pour(e))
             }
         }
     }
@@ -211,9 +213,9 @@ class AccountViewModel @Inject constructor(
                 
                 // Pour la validation, on ne lit que le début du fichier (8KB) pour économiser la data et la RAM
                 val source = body.source()
-                val preview = source.peek().readUtf8(8192)
+                val preview = M3UParser.apercu(source)
                 
-                if (preview.contains("#EXTM3U", ignoreCase = true)) {
+                if (M3UParser.ressembleAUneListe(preview)) {
                     Result.success("Playlist valide")
                 } else {
                     Result.failure(Exception("Format non reconnu (Manque #EXTM3U)"))
@@ -282,22 +284,15 @@ class AccountViewModel @Inject constructor(
 
                     _uiState.value = AccountUiState.Success("Compte Xtream ajouté")
                 } else {
-                    updateStep("Connexion au serveur", StepStatus.ERROR, authResult.exceptionOrNull()?.message)
                     val error = authResult.exceptionOrNull()
-                    val msg = error?.message ?: ""
-                    val userFriendlyMessage = when {
-                        msg.contains("JsonReader.setLenient") || msg.contains("MalformedJsonException") ->
-                            "Réponse invalide du serveur (HTML au lieu de JSON). Vérifiez l'URL ou le port."
-                        msg.contains("Unable to resolve host") -> "Serveur introuvable. Vérifiez l'URL."
-                        msg.contains("timeout") -> "Le serveur a mis trop de temps à répondre."
-                        else -> msg.ifBlank { "Erreur inconnue" }
-                    }
+                    val userFriendlyMessage = MessageErreur.pour(error)
+                    updateStep("Connexion au serveur", StepStatus.ERROR, userFriendlyMessage)
                     _uiState.value = AccountUiState.Error(
                         "Échec connexion: $userFriendlyMessage"
                     )
                 }
             } catch (e: Exception) {
-                _uiState.value = AccountUiState.Error("Erreur Xtream: ${e.message}")
+                _uiState.value = AccountUiState.Error("Erreur Xtream : " + MessageErreur.pour(e))
             }
         }
     }
@@ -398,13 +393,14 @@ class AccountViewModel @Inject constructor(
                     )
                     _uiState.value = AccountUiState.Success("Compte Stalker ajouté")
                 } else {
-                    updateStep("Handshake", StepStatus.ERROR, testResult.exceptionOrNull()?.message)
+                    val messageClair = MessageErreur.pour(testResult.exceptionOrNull())
+                    updateStep("Handshake", StepStatus.ERROR, messageClair)
                     _uiState.value = AccountUiState.Error(
-                        "Connexion échouée: ${testResult.exceptionOrNull()?.message}"
+                        "Connexion échouée : $messageClair"
                     )
                 }
             } catch (e: Exception) {
-                _uiState.value = AccountUiState.Error("Erreur Stalker: ${e.message}")
+                _uiState.value = AccountUiState.Error("Erreur Stalker : " + MessageErreur.pour(e))
             }
         }
     }
@@ -461,7 +457,7 @@ class AccountViewModel @Inject constructor(
                     _uiState.value = AccountUiState.Success("Compte Stalker mis à jour")
                 }
             } catch (e: Exception) {
-                _uiState.value = AccountUiState.Error("Erreur: ${e.message}")
+                _uiState.value = AccountUiState.Error("Erreur : " + MessageErreur.pour(e))
             }
         }
     }
@@ -485,7 +481,7 @@ class AccountViewModel @Inject constructor(
                     _uiState.value = AccountUiState.Success("Compte M3U mis à jour")
                 }
             } catch (e: Exception) {
-                _uiState.value = AccountUiState.Error("Erreur: ${e.message}")
+                _uiState.value = AccountUiState.Error("Erreur : " + MessageErreur.pour(e))
             }
         }
     }
@@ -513,7 +509,7 @@ class AccountViewModel @Inject constructor(
                     _uiState.value = AccountUiState.Success("Compte Xtream mis à jour")
                 }
             } catch (e: Exception) {
-                _uiState.value = AccountUiState.Error("Erreur: ${e.message}")
+                _uiState.value = AccountUiState.Error("Erreur : " + MessageErreur.pour(e))
             }
         }
     }
@@ -678,7 +674,7 @@ class AccountViewModel @Inject constructor(
                 _uiState.value = AccountUiState.Ready
             } catch (e: Exception) {
                 Log.e("AccountViewModel", "Error fetching categorized groups", e)
-                _uiState.value = AccountUiState.Error("Erreur de chargement des bouquets : ${e.message}")
+                _uiState.value = AccountUiState.Error("Erreur de chargement des bouquets : " + MessageErreur.pour(e))
             }
         }
     }
@@ -770,7 +766,7 @@ class AccountViewModel @Inject constructor(
                 _uiState.value = AccountUiState.Success("Fichier M3U local ajouté")
             } catch (e: Exception) {
                 Log.e("AccountViewModel", "Erreur import fichier", e)
-                _uiState.value = AccountUiState.Error("Erreur import: ${e.message}")
+                _uiState.value = AccountUiState.Error("Erreur d'import : " + MessageErreur.pour(e))
             }
         }
     }
@@ -868,7 +864,7 @@ class AccountViewModel @Inject constructor(
                     }
                 }
             } catch (e: Exception) {
-                _uiState.value = AccountUiState.Error("Erreur Enigma: ${e.message}")
+                _uiState.value = AccountUiState.Error("Erreur Enigma : " + MessageErreur.pour(e))
             }
         }
     }

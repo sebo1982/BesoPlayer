@@ -20,6 +20,8 @@ import java.util.Locale
  *   arrêts forcés), à partir d'Android 11.
  * - Rien n'est envoyé ailleurs : l'utilisateur copie ou partage le rapport lui-même.
  * - Les identifiants des fournisseurs (utilisateur, mot de passe, adresse MAC, jetons) sont masqués.
+ * - Garde aussi en mémoire, sans rien écrire, les erreurs qui ne font pas planter ([note]) :
+ *   elles sont jointes au rapport du prochain plantage.
  */
 object CrashJournal {
 
@@ -95,6 +97,76 @@ object CrashJournal {
         return t
     }
 
+    // --- Notes : erreurs qui ne font pas planter l'appli ---
+
+    private const val NOTES_MAX = 40
+    private const val NOTE_INTERVALLE_MS = 60_000L
+    private val notes = ArrayDeque<String>()
+    private val derniereNote = HashMap<String, Long>()
+
+    /**
+     * Note une erreur qui ne fait pas planter l'appli (liste illisible, envoi raté vers la télé…).
+     *
+     * Les notes restent en mémoire : rien n'est écrit sur l'appareil ni envoyé. Les 40 dernières sont
+     * jointes au rapport du prochain plantage. La même erreur au même endroit n'est notée qu'une fois
+     * par minute, et une annulation (changement d'écran ou de chaîne) n'est pas notée.
+     */
+    fun note(endroit: String, erreur: Throwable? = null, detail: String? = null) {
+        if (MessageErreur.estAnnulation(erreur)) return
+        val maintenant = System.currentTimeMillis()
+        val cle = endroit + "|" + (erreur?.javaClass?.name ?: detail.orEmpty())
+        synchronized(notes) {
+            val avant = derniereNote[cle]
+            if (avant != null && maintenant - avant < NOTE_INTERVALLE_MS) return
+            if (derniereNote.size > 200) derniereNote.clear()
+            derniereNote[cle] = maintenant
+        }
+        val quoi = masquer(buildString {
+            if (!detail.isNullOrBlank()) append(detail)
+            if (erreur != null) {
+                if (isNotEmpty()) append(" ; ")
+                append(erreur.javaClass.simpleName)
+                erreur.message?.takeIf { it.isNotBlank() }?.let { append(" : ").append(it.take(300)) }
+                lieuDansLeCode(erreur)?.let { append(" (").append(it).append(')') }
+            }
+        })
+        val heure = SimpleDateFormat("HH:mm:ss", Locale.FRANCE).format(Date(maintenant))
+        synchronized(notes) {
+            notes.addLast("$heure $endroit : $quoi")
+            while (notes.size > NOTES_MAX) notes.removeFirstOrNull()
+        }
+        try {
+            Log.w(TAG, "$endroit : $quoi")
+        } catch (_: Throwable) {
+            // Tests sur ordinateur : le journal d'Android n'existe pas.
+        }
+    }
+
+    /** Notes de la session en cours, de la plus ancienne à la plus récente. */
+    fun notesRecentes(): List<String> = synchronized(notes) { notes.toList() }
+
+    /** Pour les tests seulement. */
+    internal fun viderNotes() {
+        synchronized(notes) {
+            notes.clear()
+            derniereNote.clear()
+        }
+    }
+
+    /** Premier endroit du code de l'appli dans la pile de l'erreur (fichier et ligne). */
+    private fun lieuDansLeCode(erreur: Throwable): String? {
+        var c: Throwable? = erreur
+        var profondeur = 0
+        while (c != null && profondeur < 5) {
+            c.stackTrace.firstOrNull { it.className.startsWith("com.example.besoplayer") }?.let {
+                return "${it.fileName}:${it.lineNumber}"
+            }
+            c = c.cause
+            profondeur++
+        }
+        return null
+    }
+
     // --- Interne ---
 
     private val PARAMETRES_SENSIBLES =
@@ -143,6 +215,12 @@ object CrashJournal {
             appendLine("Fil : ${fil.name}")
             appendLine()
             append(masquer(pile))
+            val notesSession = notesRecentes()
+            if (notesSession.isNotEmpty()) {
+                appendLine()
+                appendLine("Dernières erreurs notées avant le plantage (${notesSession.size}) :")
+                notesSession.forEach { appendLine("- $it") }
+            }
         }
     }
 

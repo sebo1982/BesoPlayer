@@ -83,7 +83,9 @@ class StalkerRepository @Inject constructor(
                     Cookie.Builder().name("stb_lang").value("en").domain(url.host).path("/").build(),
                     Cookie.Builder().name("timezone").value("Europe/Paris").domain(url.host).path("/").build()
                 )
-            } catch (e: Exception) {}
+            } catch (e: Exception) {
+                com.example.besoplayer.util.CrashJournal.note("Compte Stalker (adresse du portail)", e)
+            }
         }
     }
 
