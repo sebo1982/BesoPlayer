@@ -1,0 +1,44 @@
+*.iml
+.gradle
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+.aider*
+# Fichiers Keystores et clés de signature
+*.keystore
+*.jks
+
+# Fichiers de build, APKs et AABs générés
+app/release/
+*.apk
+*.aab
+# Secrets de signature et fichiers sensibles (ajout du 15/11/2026)
+*.p12
+*.pem
+*.pepk
+keystore.properties
+signing.properties
+secrets.properties
+
+# Sorties de construction
+**/release/
+mapping.txt
+*.dm
+
+# Assistants de code
+.artifacts/
+
+# Réglages personnels d'Android Studio (ajout du 15/11/2026)
+/.idea/deploymentTargetSelector.xml
+/.idea/planningMode.xml
+*.artifact.md

@@ -1,0 +1,204 @@
+package com.example.besoplayer.data.preferences
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.*
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
+
+enum class MenuPosition {
+    LEFT, RIGHT, TOP, BOTTOM
+}
+
+class SettingsDataStore(private val context: Context) {
+
+    companion object {
+        val MENU_POSITION = stringPreferencesKey("menu_position")
+        val FAVORITES = stringSetPreferencesKey("favorites")
+        val DEFAULT_PLAYER = stringPreferencesKey("default_player")
+        val DEFAULT_AUDIO_LANG = stringPreferencesKey("default_audio_lang")
+        val DEFAULT_VIDEO_LANG = stringPreferencesKey("default_video_lang")
+        val PIP_ENABLED = booleanPreferencesKey("pip_enabled")
+        val TV_MODE_OVERRIDE = stringPreferencesKey("tv_mode_override") // "system", "forced_tv", "forced_mobile"
+        val BESOLINK_RECEIVER_ENABLED = booleanPreferencesKey("besolink_receiver_enabled")
+        val SERIES_INTRO_DURATIONS = stringPreferencesKey("series_intro_durations") // JSON Map: seriesName -> durationMs
+        val AUTO_SKIP_INTROS = booleanPreferencesKey("auto_skip_intros")
+        val AUTO_PLAY_NEXT = booleanPreferencesKey("auto_play_next")
+        val CONSECUTIVE_EPISODES_COUNT = intPreferencesKey("consecutive_episodes_count") // 0 for unlimited
+        val LAST_TV_IP = stringPreferencesKey("last_tv_ip")
+        val LAST_TV_PORT = intPreferencesKey("last_tv_port")
+        val LAST_TV_NAME = stringPreferencesKey("last_tv_name")
+        val LAST_TV_MAC = stringPreferencesKey("last_tv_mac")
+        val LAST_PLAYING_TITLE = stringPreferencesKey("last_playing_title")
+        val LAST_PLAYING_POSITION = longPreferencesKey("last_playing_position")
+        val LAST_PLAYING_DURATION = longPreferencesKey("last_playing_duration")
+        val PINNED_HOME_FOLDERS = stringSetPreferencesKey("pinned_home_folders")
+        val ASPECT_RATIO_MODE = stringPreferencesKey("aspect_ratio_mode")
+    }
+
+    val pinnedHomeFolders: Flow<Set<String>> = context.dataStore.data.map { prefs ->
+        prefs[PINNED_HOME_FOLDERS] ?: emptySet()
+    }
+
+    suspend fun addPinnedHomeFolder(folderJson: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[PINNED_HOME_FOLDERS] ?: emptySet()
+            prefs[PINNED_HOME_FOLDERS] = current + folderJson
+        }
+    }
+
+    suspend fun removePinnedHomeFolder(folderJson: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[PINNED_HOME_FOLDERS] ?: emptySet()
+            prefs[PINNED_HOME_FOLDERS] = current - folderJson
+        }
+    }
+
+    val aspectRatioMode: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[ASPECT_RATIO_MODE] ?: "auto"
+    }
+
+    suspend fun setAspectRatioMode(mode: String) {
+        context.dataStore.edit { prefs ->
+            prefs[ASPECT_RATIO_MODE] = mode
+        }
+    }
+
+    val defaultAudioLang: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[DEFAULT_AUDIO_LANG] ?: "system"
+    }
+
+    suspend fun setDefaultAudioLang(lang: String) {
+        context.dataStore.edit { it[DEFAULT_AUDIO_LANG] = lang }
+    }
+
+    val defaultVideoLang: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[DEFAULT_VIDEO_LANG] ?: "system"
+    }
+
+    suspend fun setDefaultVideoLang(lang: String) {
+        context.dataStore.edit { it[DEFAULT_VIDEO_LANG] = lang }
+    }
+
+    val defaultPlayer: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[DEFAULT_PLAYER] ?: "internal"
+    }
+
+    suspend fun setDefaultPlayer(packageName: String) {
+        context.dataStore.edit { it[DEFAULT_PLAYER] = packageName }
+    }
+
+    val menuPosition: Flow<MenuPosition> = context.dataStore.data.map { prefs ->
+        MenuPosition.valueOf(prefs[MENU_POSITION] ?: MenuPosition.LEFT.name)
+    }
+
+    suspend fun setMenuPosition(position: MenuPosition) {
+        context.dataStore.edit { it[MENU_POSITION] = position.name }
+    }
+
+    val favorites: Flow<Set<String>> = context.dataStore.data.map { prefs ->
+        prefs[FAVORITES] ?: emptySet()
+    }
+
+    suspend fun toggleFavorite(channelId: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[FAVORITES] ?: emptySet()
+            prefs[FAVORITES] = if (current.contains(channelId)) {
+                current - channelId
+            } else {
+                current + channelId
+            }
+        }
+    }
+
+    val isPipEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[PIP_ENABLED] ?: true
+    }
+
+    suspend fun setPipEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[PIP_ENABLED] = enabled }
+    }
+
+    val tvModeOverride: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[TV_MODE_OVERRIDE] ?: "ask"
+    }
+
+    suspend fun setTvModeOverride(mode: String) {
+        context.dataStore.edit { it[TV_MODE_OVERRIDE] = mode }
+    }
+
+    val isBesoLinkReceiverEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[BESOLINK_RECEIVER_ENABLED] ?: false
+    }
+
+    suspend fun setBesoLinkReceiverEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[BESOLINK_RECEIVER_ENABLED] = enabled }
+    }
+
+    val seriesIntroDurations: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[SERIES_INTRO_DURATIONS] ?: "{}"
+    }
+
+    suspend fun setSeriesIntroDurations(json: String) {
+        context.dataStore.edit { it[SERIES_INTRO_DURATIONS] = json }
+    }
+
+    val autoSkipIntros: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[AUTO_SKIP_INTROS] ?: false
+    }
+
+    suspend fun setAutoSkipIntros(enabled: Boolean) {
+        context.dataStore.edit { it[AUTO_SKIP_INTROS] = enabled }
+    }
+
+    val autoPlayNext: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[AUTO_PLAY_NEXT] ?: false
+    }
+
+    suspend fun setAutoPlayNext(enabled: Boolean) {
+        context.dataStore.edit { it[AUTO_PLAY_NEXT] = enabled }
+    }
+
+    val consecutiveEpisodesCount: Flow<Int> = context.dataStore.data.map { prefs ->
+        prefs[CONSECUTIVE_EPISODES_COUNT] ?: 0
+    }
+
+    suspend fun setConsecutiveEpisodesCount(count: Int) {
+        context.dataStore.edit { it[CONSECUTIVE_EPISODES_COUNT] = count }
+    }
+
+    val lastTvIp: Flow<String?> = context.dataStore.data.map { it[LAST_TV_IP] }
+    val lastTvPort: Flow<Int?> = context.dataStore.data.map { it[LAST_TV_PORT] }
+    val lastTvName: Flow<String?> = context.dataStore.data.map { it[LAST_TV_NAME] }
+    val lastTvMac: Flow<String?> = context.dataStore.data.map { it[LAST_TV_MAC] }
+
+    suspend fun saveLastTv(ip: String, port: Int, name: String, mac: String? = null) {
+        context.dataStore.edit { prefs ->
+            prefs[LAST_TV_IP] = ip
+            prefs[LAST_TV_PORT] = port
+            prefs[LAST_TV_NAME] = name
+            if (mac != null) {
+                prefs[LAST_TV_MAC] = mac
+            }
+        }
+    }
+
+    val lastPlayingTitle: Flow<String?> = context.dataStore.data.map { it[LAST_PLAYING_TITLE] }
+    val lastPlayingPosition: Flow<Long> = context.dataStore.data.map { it[LAST_PLAYING_POSITION] ?: 0L }
+    val lastPlayingDuration: Flow<Long> = context.dataStore.data.map { it[LAST_PLAYING_DURATION] ?: 0L }
+
+    suspend fun savePlaybackState(title: String?, position: Long, duration: Long) {
+        context.dataStore.edit { prefs ->
+            if (title == null) {
+                prefs.remove(LAST_PLAYING_TITLE)
+            } else {
+                prefs[LAST_PLAYING_TITLE] = title
+            }
+            prefs[LAST_PLAYING_POSITION] = position
+            prefs[LAST_PLAYING_DURATION] = duration
+        }
+    }
+}

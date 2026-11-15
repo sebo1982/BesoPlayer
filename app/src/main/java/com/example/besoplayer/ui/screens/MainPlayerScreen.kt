@@ -1,0 +1,1316 @@
+package com.example.besoplayer.ui.screens
+
+import androidx.activity.compose.BackHandler
+import android.view.WindowManager
+import androidx.compose.animation.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.Player
+import androidx.media3.ui.PlayerView
+import com.example.besoplayer.data.model.PlaylistItem
+import com.example.besoplayer.viewmodel.MenuPosition
+import com.example.besoplayer.ui.components.NavigationMenu
+import com.example.besoplayer.ui.components.MediaDetailOverlay
+import com.example.besoplayer.ui.AccountMenuScreen
+import com.example.besoplayer.viewmodel.PlayerViewModel
+import com.example.besoplayer.viewmodel.PlayerUIState
+import com.example.besoplayer.viewmodel.Screen
+import android.app.Activity
+import android.media.AudioManager
+import android.util.Log
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material.icons.automirrored.filled.*
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.draw.clip
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.focusable
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.media3.common.C
+import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+
+
+// ========== ANTI-LOOP LOGGING UTILITY ==========
+private val logTimestamps = mutableMapOf<String, Long>()
+private const val MIN_LOG_INTERVAL_MS = 3000L // 3 seconds minimum between identical logs
+
+/**
+ * Logs a message only if enough time has passed since the last identical log.
+ * Prevents log spam and infinite loops caused by logging in Composables.
+ */
+private fun logThrottled(tag: String, message: String) {
+    val key = "$tag:$message"
+    val now = System.currentTimeMillis()
+    val lastLog = logTimestamps[key] ?: 0L
+    if (now - lastLog > MIN_LOG_INTERVAL_MS) {
+        Log.d(tag, message)
+        logTimestamps[key] = now
+    }
+}
+
+/**
+ * Logs state changes only when the value actually changes.
+ * Use this for frequently updating states (progress, position, etc.)
+ */
+@Composable
+private fun <T> rememberLoggedState(
+    key: String,
+    value: T,
+    logCondition: (T) -> Boolean = { true }
+): T {
+    var lastLoggedValue by remember { mutableStateOf<T?>(null) }
+    LaunchedEffect(value) {
+        if (value != lastLoggedValue && logCondition(value)) {
+            logThrottled("PlayerState", "$key = $value")
+            lastLoggedValue = value
+        }
+    }
+    return value
+}
+
+// ==================================================
+
+@androidx.media3.common.util.UnstableApi
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@Composable
+fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()) {
+    val context = LocalContext.current
+
+    val allAccounts by viewModel.allAccounts.collectAsStateWithLifecycle(emptyList())
+    val currentAccount by viewModel.currentAccount.collectAsStateWithLifecycle()
+    val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
+    val currentChannel by viewModel.currentChannel.collectAsStateWithLifecycle()
+    val channels by viewModel.filteredPlaylist.collectAsStateWithLifecycle()
+    val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val isMenuVisible by viewModel.isMenuVisible.collectAsStateWithLifecycle()
+    val isMenuContentVisible by viewModel.isMenuContentVisible.collectAsStateWithLifecycle()
+    val isImeActive by viewModel.isImeActive.collectAsStateWithLifecycle()
+    val favorites by viewModel.favorites.collectAsStateWithLifecycle()
+    val epgMap by viewModel.epgMap.collectAsStateWithLifecycle()
+    val upcomingEpg by viewModel.upcomingEpg.collectAsStateWithLifecycle()
+    val screenStatuses by viewModel.screenStatuses.collectAsStateWithLifecycle()
+    val pendingLockedItem by viewModel.pendingLockedItem.collectAsStateWithLifecycle()
+    val resumeRequest by viewModel.resumeRequest.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val isInsideFolder by viewModel.isInsideFolder.collectAsStateWithLifecycle()
+    val currentFolderTitle by viewModel.currentFolderTitle.collectAsStateWithLifecycle()
+    val sleepTimerRemaining by viewModel.sleepTimerRemaining.collectAsStateWithLifecycle()
+    val isForceDimmed by viewModel.isForceDimmed.collectAsStateWithLifecycle()
+    val indexingStatuses by viewModel.indexingStatuses.collectAsStateWithLifecycle()
+    val isWorkInProgress by viewModel.isWorkInProgress.collectAsStateWithLifecycle()
+    val workMessage by viewModel.workMessage.collectAsStateWithLifecycle()
+    val isCasting by viewModel.isCasting.collectAsStateWithLifecycle()
+    val isAndroidTvConnected by viewModel.isAndroidTvConnected.collectAsStateWithLifecycle()
+    val isInPip by viewModel.isInPipMode.collectAsStateWithLifecycle()
+    val aspectRatioMode by viewModel.aspectRatioMode.collectAsStateWithLifecycle()
+    val isDetailsExpanded by viewModel.isDetailsExpanded.collectAsStateWithLifecycle()
+    val isGlobalSearchOpen by viewModel.isGlobalSearchOpen.collectAsStateWithLifecycle()
+    val selectedMediaDetail by viewModel.selectedMediaDetail.collectAsStateWithLifecycle()
+    val detailPlaylist by viewModel.detailPlaylist.collectAsStateWithLifecycle()
+    val detailCurrentIndex by viewModel.detailCurrentIndex.collectAsStateWithLifecycle()
+    val playbackProgressMap by viewModel.playbackProgressMap.collectAsStateWithLifecycle()
+    val seriesProgressMap by viewModel.seriesProgressMap.collectAsStateWithLifecycle()
+
+    val discoveredTvs by viewModel.discoveredTvs.collectAsStateWithLifecycle()
+    var showBesoLinkDialog by remember { mutableStateOf(false) }
+
+
+    // ========== LOGGING KEY STATE CHANGES (throttled) ==========
+    LaunchedEffect(playerState) {
+        val stateName = when (playerState) {
+            is PlayerUIState.Loading -> "Loading"
+            is PlayerUIState.Playing -> "Playing"
+            is PlayerUIState.Error -> "Error: ${(playerState as PlayerUIState.Error).message}"
+            else -> "Other"
+        }
+        logThrottled("MainPlayer", "PlayerState: $stateName")
+    }
+
+    LaunchedEffect(currentChannel) {
+        currentChannel?.let {
+            logThrottled("MainPlayer", "Current channel: ${it.title}")
+        }
+    }
+
+    LaunchedEffect(currentScreen) {
+        logThrottled("MainPlayer", "Screen changed to: $currentScreen")
+    }
+    // =============================================================
+
+    val playbackFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+
+    val filePickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.GetContent()
+    ) { uri: android.net.Uri? ->
+        uri?.let { viewModel.importRadiosFromM3uUri(it) }
+    }
+
+    var showInfoOverlay by remember { mutableStateOf(true) }
+    var showExitDialog by remember { mutableStateOf(false) }
+    var showAddRadioDialog by remember { mutableStateOf(false) }
+    var radioToEdit by remember { mutableStateOf<PlaylistItem?>(null) }
+    var groupToDelete by remember { mutableStateOf<String?>(null) }
+    var itemToDownload by remember { mutableStateOf<PlaylistItem?>(null) }
+    var itemWithOptions by remember { mutableStateOf<Pair<PlaylistItem, Boolean>?>(null) }
+
+    var lastInteraction by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val resetTimer = { lastInteraction = System.currentTimeMillis() }
+
+    LaunchedEffect(lastInteraction, isMenuVisible, isMenuContentVisible, currentScreen, playerState, currentChannel, isImeActive) {
+        if (isMenuVisible && !isMenuContentVisible && currentChannel != null && playerState is PlayerUIState.Playing 
+            && currentScreen != Screen.ACCOUNTS && currentScreen != Screen.SETTINGS && !isImeActive) {
+            try { playbackFocusRequester.requestFocus() } catch (e: Exception) {
+                logThrottled("MainPlayer", "Focus request failed: ${e.message}")
+            }
+
+            val delayTime = 15000L // Set to 15 seconds as requested
+
+            kotlinx.coroutines.delay(delayTime)
+
+            // Double-check conditions before hiding (they may have changed during delay)
+            if (isMenuVisible && !isMenuContentVisible && currentScreen != Screen.ACCOUNTS && currentScreen != Screen.SETTINGS && !isImeActive && System.currentTimeMillis() - lastInteraction >= delayTime) {
+                logThrottled("MainPlayer", "Auto-hiding menu after ${delayTime}ms inactivity")
+                viewModel.hideMenu()
+            }
+        }
+    }
+
+    val audioManager = remember { context.getSystemService(android.content.Context.AUDIO_SERVICE) as AudioManager }
+    var currentVolume by remember { mutableIntStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)) }
+    val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+    var brightness by remember { mutableFloatStateOf(-1f) }
+
+    var showVolumeGesture by remember { mutableStateOf(false) }
+    var showBrightnessGesture by remember { mutableStateOf(false) }
+    var gestureVolumeValue by remember { mutableFloatStateOf(0f) }
+    var gestureBrightnessValue by remember { mutableFloatStateOf(0f) }
+
+    val updateBrightness = { newValue: Float ->
+        brightness = newValue
+        val activity = context as? Activity
+        val lp = activity?.window?.attributes
+        lp?.screenBrightness = newValue.coerceIn(0.01f, 1f)
+        activity?.window?.attributes = lp
+    }
+
+    val exoPlayer = viewModel.player
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+
+    DisposableEffect(context) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+                if (intent?.action == "android.media.VOLUME_CHANGED_ACTION") {
+                    val newVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    if (newVolume != currentVolume) {
+                        currentVolume = newVolume
+                        logThrottled("MainPlayer", "Volume changed to: $newVolume/$maxVolume")
+                    }
+                }
+            }
+        }
+        context.registerReceiver(receiver, android.content.IntentFilter("android.media.VOLUME_CHANGED_ACTION"))
+        logThrottled("MainPlayer", "Volume receiver registered")
+        onDispose {
+            context.unregisterReceiver(receiver)
+            logThrottled("MainPlayer", "Volume receiver unregistered")
+        }
+    }
+
+    LaunchedEffect(isForceDimmed) {
+        val activity = context as? Activity
+        val lp = activity?.window?.attributes
+        when {
+            isForceDimmed -> {
+                lp?.screenBrightness = 0.05f
+                logThrottled("MainPlayer", "Screen dimmed (sleep timer)")
+            }
+            brightness != -1f -> {
+                lp?.screenBrightness = brightness
+                logThrottled("MainPlayer", "Screen brightness set to: $brightness")
+            }
+            else -> {
+                lp?.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+        }
+        activity?.window?.attributes = lp
+    }
+
+    DisposableEffect(Unit) {
+        val activity = context as? Activity
+        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        logThrottled("MainPlayer", "Screen keep-on flag added")
+        onDispose {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            logThrottled("MainPlayer", "Screen keep-on flag removed")
+        }
+    }
+
+    LaunchedEffect(showInfoOverlay) {
+        if (showInfoOverlay) {
+            kotlinx.coroutines.delay(8000)
+            // Only hide if still showing (user might have toggled it)
+            if (showInfoOverlay) {
+                showInfoOverlay = false
+                logThrottled("MainPlayer", "Info overlay auto-hidden after 8s")
+            }
+        }
+    }
+
+    val isLoading = playerState is PlayerUIState.Loading
+    val errorMessage = (playerState as? PlayerUIState.Error)?.message
+
+    if (showExitDialog) {
+        AlertDialog(
+            onDismissRequest = { showExitDialog = false },
+            title = { Text("Quitter") },
+            text = { Text("Voulez-vous vraiment quitter l'application ?") },
+            containerColor = Color(0xFF1A1A1A),
+            titleContentColor = Color.White,
+            textContentColor = Color.White,
+            confirmButton = { TextButton(onClick = { (context as? Activity)?.finish() }) { Text("Oui") } },
+            dismissButton = { TextButton(onClick = { showExitDialog = false }) { Text("Non") } }
+        )
+    }
+
+    BackHandler(enabled = true) {
+        if (!viewModel.handleBack()) {
+            showExitDialog = true
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                        resetTimer()
+                        if (isForceDimmed) viewModel.resetSleepTimer()
+                    }
+                }
+            }
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyUp) resetTimer()
+                false
+            }
+    ) {
+        if (allAccounts.isNotEmpty()) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier.fillMaxSize()
+                        .pointerInput(Unit) {
+                            var totalDragX = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { totalDragX = 0f },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    totalDragX += dragAmount
+                                },
+                                onDragEnd = {
+                                    if (kotlin.math.abs(totalDragX) > 150f) {
+                                        resetTimer()
+                                        if (totalDragX > 0) viewModel.playPrevious() else viewModel.playNext()
+                                    }
+                                    totalDragX = 0f
+                                },
+                                onDragCancel = { totalDragX = 0f }
+                            )
+                        }
+                        .pointerInput(Unit) {
+                            val width = size.width
+                            val height = size.height
+                            detectVerticalDragGestures(
+                                onDragStart = { offset ->
+                                    if (offset.x < width / 2) {
+                                        showVolumeGesture = true
+                                        gestureVolumeValue = currentVolume.toFloat() / maxVolume
+                                    } else {
+                                        showBrightnessGesture = true
+                                        gestureBrightnessValue = brightness.takeIf { it != -1f } ?: 0.5f
+                                    }
+                                },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val dragFactor = dragAmount / height.toFloat()
+                                    if (showBrightnessGesture) {
+                                        gestureBrightnessValue = (gestureBrightnessValue - dragFactor).coerceIn(0f, 1f)
+                                        updateBrightness(gestureBrightnessValue)
+                                    } else if (showVolumeGesture) {
+                                        gestureVolumeValue = (gestureVolumeValue - dragFactor).coerceIn(0f, 1f)
+                                        val newVol = (gestureVolumeValue * maxVolume).toInt().coerceIn(0, maxVolume)
+                                        if (newVol != currentVolume) {
+                                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVol, 0)
+                                            currentVolume = newVol
+                                        }
+                                    }
+                                },
+                                onDragEnd = {
+                                    showBrightnessGesture = false
+                                    showVolumeGesture = false
+                                },
+                                onDragCancel = {
+                                    showBrightnessGesture = false
+                                    showVolumeGesture = false
+                                }
+                            )
+                        }
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onDoubleTap = { resetTimer(); showInfoOverlay = !showInfoOverlay },
+                                onTap = {
+                                    resetTimer()
+                                    if (currentChannel != null) {
+                                        if (!isMenuVisible) viewModel.showMenu() else viewModel.hideMenu()
+                                    } else {
+                                        if (!isMenuVisible) viewModel.showFullMenu() else viewModel.hideMenu()
+                                    }
+                                }
+                            )
+                        }
+                ) {
+                    AndroidView(
+                        factory = { ctx -> PlayerView(ctx).apply { player = exoPlayer; useController = false } },
+                        update = { view ->
+                            if (view.player != exoPlayer) {
+                                view.player = exoPlayer
+                            }
+                            viewModel.applyAspectRatioMode(view, aspectRatioMode)
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    if (showVolumeGesture) {
+                        GestureIndicator(
+                            icon = if (gestureVolumeValue == 0f) Icons.AutoMirrored.Filled.VolumeOff else if (gestureVolumeValue < 0.5f) Icons.AutoMirrored.Filled.VolumeDown else Icons.AutoMirrored.Filled.VolumeUp,
+                            value = gestureVolumeValue,
+                            isLeftSide = false
+                        )
+                    }
+                    if (showBrightnessGesture) {
+                        GestureIndicator(
+                            icon = Icons.Default.BrightnessMedium,
+                            value = gestureBrightnessValue,
+                            isLeftSide = true
+                        )
+                    }
+
+                    if (currentChannel?.id?.startsWith("radio_") == true || currentChannel?.isRadio == true) {
+                        Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Default.Radio, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(100.dp))
+                                Spacer(modifier = Modifier.height(16.dp))
+                                Text(currentChannel?.title ?: "Radio", color = Color.White, style = MaterialTheme.typography.headlineMedium)
+                            }
+                        }
+                    }
+
+                    if (currentChannel == null && channels.isNotEmpty() && !isMenuVisible) {
+                        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.8f)), contentAlignment = Alignment.Center) {
+                            Text("Cliquez sur le menu pour choisir une chaîne", color = Color.White, style = MaterialTheme.typography.headlineSmall)
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = showInfoOverlay && !isMenuVisible && currentChannel != null,
+                        enter = fadeIn(), exit = fadeOut(),
+                        modifier = Modifier.align(Alignment.TopStart)
+                    ) {
+                        currentChannel?.let { channel ->
+                            ChannelInfoOverlay(
+                                title = viewModel.getFormattedTitleForItem(channel),
+                                isFavorite = favorites.contains(channel.id),
+                                onToggleFavorite = { viewModel.toggleFavorite(channel) }
+                            )
+                        }
+                    }
+
+                    if (isCasting) {
+                        Box(
+                            modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.85f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            // Croix en haut à droite pour fermer l'overlay sans couper la TV
+                            IconButton(
+                                onClick = { viewModel.dismissCastingOverlay() },
+                                modifier = Modifier.align(Alignment.TopEnd).padding(16.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Fermer l'overlay", tint = Color.White)
+                            }
+
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                                Icon(Icons.Default.CastConnected, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(80.dp))
+                                Spacer(Modifier.height(16.dp))
+                                val tvState = viewModel.tvPlaybackState.collectAsStateWithLifecycle().value
+                                val displayTitle = currentChannel?.let { viewModel.getFormattedTitleForItem(it) }
+                                    ?: tvState?.title
+                                    ?: "Lecture sur votre TV"
+                                Text("Lecture sur votre TV", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
+                                Spacer(Modifier.height(4.dp))
+                                Text(displayTitle, color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                Spacer(Modifier.height(24.dp))
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Button(
+                                        onClick = { viewModel.navigateTo(Screen.REMOTE_CONTROL) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                                    ) {
+                                        Icon(Icons.Default.SettingsRemote, null)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Télécommande")
+                                    }
+                                    Button(
+                                        onClick = { resetTimer(); viewModel.pullFromTv() },
+                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                    ) {
+                                        Icon(Icons.Default.Smartphone, null)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Récupérer la vidéo")
+                                    }
+                                    Button(
+                                        onClick = { resetTimer(); viewModel.stopCasting() },
+                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                                    ) {
+                                        Icon(Icons.Default.Stop, null)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Arrêter")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val showSkipIntro by viewModel.showSkipIntro.collectAsStateWithLifecycle()
+                    val showNextEpisodeSuggestion by viewModel.showNextEpisodeSuggestion.collectAsStateWithLifecycle()
+                    
+                    AnimatedVisibility(
+                        visible = showSkipIntro && !isMenuContentVisible && !isInPip && !isCasting,
+                        enter = fadeIn() + slideInHorizontally(initialOffsetX = { it }),
+                        exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it }),
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = 80.dp, end = 24.dp)
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .combinedClickable(
+                                    onClick = { viewModel.skipIntro() },
+                                    onLongClick = { viewModel.setIntroDurationForCurrentSeries() }
+                                ),
+                            color = Color.Black.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.FastForward, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("PASSER L'INTRO", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = showNextEpisodeSuggestion != null && !isMenuContentVisible && !isInPip && !isCasting,
+                        enter = fadeIn() + slideInHorizontally(initialOffsetX = { it }),
+                        exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it }),
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = 80.dp, end = 24.dp)
+                    ) {
+                        showNextEpisodeSuggestion?.let { nextEpisode ->
+                            Surface(
+                                modifier = Modifier
+                                    .clickable { viewModel.playNext() },
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                    horizontalAlignment = Alignment.End
+                                ) {
+                                    Text("ÉPISODE SUIVANT", color = Color.White, fontWeight = FontWeight.Black, fontSize = 11.sp)
+                                    Spacer(Modifier.height(4.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = viewModel.getFormattedTitleForItem(nextEpisode),
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Icon(Icons.Default.SkipNext, null, tint = Color.White)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (!isInPip) {
+            HomeScreen(viewModel = viewModel, onAddPlaylist = { viewModel.navigateTo(Screen.SETTINGS) })
+        }
+
+        if (isMenuVisible && !isInPip) {
+            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (isMenuContentVisible) 0.3f else 0.05f)).clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { resetTimer(); viewModel.hideMenu() })
+
+            val topPadding = if (isLandscape) 56.dp else 80.dp
+            Box(modifier = Modifier
+                .fillMaxSize()
+                .padding(top = topPadding, start = 16.dp, end = 16.dp, bottom = 16.dp)
+                .focusProperties { canFocus = !isGlobalSearchOpen && selectedMediaDetail == null }
+            ) {
+                if (isMenuContentVisible) {
+                    when (currentScreen) {
+                        Screen.HOME -> if (currentAccount != null) HomeDashboard(
+                            viewModel = viewModel,
+                            onClose = { viewModel.hideMenu() },
+                            onItemLongClick = { item, inHistory ->
+                                resetTimer()
+                                itemWithOptions = item to inHistory
+                            }
+                        )
+                        Screen.CHANNELS, Screen.MOVIES, Screen.SERIES, Screen.RADIO, Screen.FAVORITES -> {
+                            val screenTitle = if (isInsideFolder && currentFolderTitle.isNotBlank()) currentFolderTitle else ""
+                            val groupedChannels by viewModel.groupedPlaylist.collectAsStateWithLifecycle()
+                            val folderItems by viewModel.folderItemsList.collectAsStateWithLifecycle()
+                            ChannelListScreen(
+                                viewModel = viewModel,
+                                channels = channels,
+                                groupedChannelsInput = groupedChannels,
+                                foldersInput = folderItems,
+                                currentChannel = currentChannel,
+                                favorites = favorites,
+                                epgMap = epgMap,
+                                playbackProgressMap = playbackProgressMap,
+                                seriesProgressMap = seriesProgressMap,
+                                searchQuery = searchQuery,
+                                screenTitle = screenTitle,
+                                statusMessage = screenStatuses[currentScreen],
+                                onSearchQueryChange = { resetTimer(); viewModel.setSearchQuery(it) },
+                                onCancelStatus = { viewModel.cancelReconnection() },
+                                onChannelClick = { item ->
+                                    resetTimer()
+                                    if ((viewModel.isMovieItem(item) || viewModel.isSeriesItem(item)) && !item.id.startsWith("folder_") && !com.example.besoplayer.util.DeviceUtils.isTv(context)) {
+                                        viewModel.showMediaDetail(item, channels)
+                                    } else {
+                                        viewModel.playChannel(item)
+                                    }
+                                },
+                                onToggleFavorite = { resetTimer(); viewModel.toggleFavorite(it) },
+
+                                onAddRadio = if (currentScreen == Screen.RADIO) { { showAddRadioDialog = true } } else null,
+                                onImportRadioFile = if (currentScreen == Screen.RADIO) { { filePickerLauncher.launch("*/*") } } else null,
+                                onEditRadio = { radioToEdit = it },
+                                onDeleteGroup = { groupToDelete = it },
+                                onBackToFolders = if (isInsideFolder) { { viewModel.backToFolders() } } else null,
+                                onOpenEpgGuide = if (currentScreen == Screen.CHANNELS) { { viewModel.navigateTo(Screen.EPG_GUIDE) } } else null,
+                                onItemLongClick = { item, inHistory ->
+                                    resetTimer()
+                                    itemWithOptions = item to inHistory
+                                },
+                                onRemoveHistory = { viewModel.removeFromHistory(it) },
+                                onClearHistory = { viewModel.clearHistoryForCategory(currentScreen) },
+                                onPinFolder = { title, id, group -> viewModel.pinFolderToHome(title, id, currentScreen.name, group, currentAccount?.id) },
+                                getUniversalId = { viewModel.getUniversalId(it) },
+                                onClose = { resetTimer(); viewModel.hideMenu() }
+                            )
+                        }
+                        Screen.EPG_GUIDE -> EpgGuideScreen(upcomingEpg = upcomingEpg, onChannelClick = { channel, program -> resetTimer(); viewModel.playChannel(channel, program) }, onClose = { viewModel.navigateTo(Screen.CHANNELS, addToStack = false) }, onRefreshEpg = { viewModel.forceRefreshEpgGuide() })
+                        Screen.SETTINGS -> SettingsScreen(viewModel = viewModel)
+                        Screen.REMOTE_CONTROL -> RemoteControlScreen(besoLink = viewModel.besoLink, onClose = { viewModel.handleBack() })
+                        Screen.ACCOUNTS -> AccountMenuScreen(onDismiss = { viewModel.handleBack() })
+                        else -> {}
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = isMenuVisible && currentChannel != null && !isInPip,
+            enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically(),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp)
+        ) {
+            PlaybackControls(
+                player = exoPlayer, isCasting = isCasting, title = currentChannel?.let { viewModel.getFormattedTitleForItem(it) },
+                onNext = { resetTimer(); viewModel.playNext() }, onPrevious = { resetTimer(); viewModel.playPrevious() },
+                onStop = { resetTimer(); viewModel.stopAndShowMenu() }, onStopCast = { resetTimer(); viewModel.stopCasting() },
+                onInteraction = resetTimer, viewModel = viewModel, modifier = Modifier.focusRequester(playbackFocusRequester)
+            )
+        }
+
+        val homeNavFocusRequester = remember { FocusRequester() }
+        val justClosedDetail by viewModel.justClosedDetail.collectAsStateWithLifecycle()
+
+        AnimatedVisibility(visible = isMenuVisible && !isInPip, enter = slideInVertically(initialOffsetY = { -it }), exit = slideOutVertically(targetOffsetY = { -it }), modifier = Modifier.align(Alignment.TopCenter).zIndex(2000f).focusProperties { canFocus = true }) {
+            NavigationMenu(
+                currentScreen = currentScreen,
+                menuPosition = MenuPosition.TOP,
+                indexingStatuses = indexingStatuses,
+                homeFocusRequester = homeNavFocusRequester,
+                onNavigate = { resetTimer(); viewModel.navigateTo(it); viewModel.showFullMenu() },
+                onDismiss = { viewModel.hideMenu() }
+            )
+        }
+
+        // Callback lorsque la grille revient au menu ou qu'un détail se ferme
+        LaunchedEffect(currentScreen, isMenuVisible, justClosedDetail) {
+            if (isMenuVisible && (currentScreen == Screen.HOME || justClosedDetail)) {
+                try { homeNavFocusRequester.requestFocus() } catch (_: Exception) {}
+            }
+        }
+
+        if (isLoading && (playerState as? PlayerUIState.Loading)?.message == null) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+            }
+        }
+
+        val currentStatus = screenStatuses[currentScreen]
+        if (isMenuVisible && (isWorkInProgress || (isLoading && (playerState as? PlayerUIState.Loading)?.message != null) || errorMessage != null || currentStatus != null)) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(16.dp).zIndex(1000f),
+                contentAlignment = Alignment.BottomEnd
+            ) {
+                Card(
+                    modifier = Modifier.widthIn(max = 300.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (errorMessage != null || currentStatus?.contains("❌") == true)
+                            Color(0xFF330000).copy(alpha = 0.9f)
+                        else Color(0xFF1A1A1A).copy(alpha = 0.9f)
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        if (errorMessage != null || currentStatus?.contains("❌") == true) {
+                            Icon(Icons.Default.Error, null, tint = Color.Red)
+                        } else if (currentStatus?.contains("✅") == true) {
+                            Icon(Icons.Default.CheckCircle, null, tint = Color.Green)
+                        } else {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
+                        }
+
+                        Text(
+                            text = errorMessage ?: currentStatus ?: workMessage ?: (playerState as? PlayerUIState.Loading)?.message ?: "Chargement...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+
+                        IconButton(onClick = {
+                            if (errorMessage != null) viewModel.clearError()
+                            viewModel.clearStatus(currentScreen)
+                            viewModel.dismissWorkProgress()
+                        }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Default.Close, null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        // errorMessage?.let { AlertDialog(onDismissRequest = { viewModel.clearError() }, title = { Text("Erreur") }, text = { Text(it) }, confirmButton = { TextButton(onClick = { viewModel.clearError() }) { Text("OK") } }) }
+
+        if (showAddRadioDialog) AddRadioDialog(onDismiss = { showAddRadioDialog = false }, onConfirm = { n: String, u: String -> viewModel.addRadio(n, u); showAddRadioDialog = false })
+        groupToDelete?.let { g ->
+            AlertDialog(
+                onDismissRequest = { groupToDelete = null },
+                title = { Text("Supprimer") },
+                text = { Text("Supprimer tout $g ?") },
+                containerColor = Color(0xFF1A1A1A),
+                titleContentColor = Color.White,
+                textContentColor = Color.White,
+                confirmButton = { Button(onClick = { viewModel.deleteRadioGroup(g); groupToDelete = null }) { Text("Oui") } },
+                dismissButton = { TextButton(onClick = { groupToDelete = null }) { Text("Non") } }
+            )
+        }
+        itemWithOptions?.let { (item, inHistory) ->
+            AlertDialog(
+                onDismissRequest = { itemWithOptions = null },
+                title = { Text("Options") },
+                containerColor = Color(0xFF1A1A1A),
+                titleContentColor = Color.White,
+                textContentColor = Color.White,
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.toggleFavorite(item); itemWithOptions = null }) {
+                            Text(if (favorites.contains(item.id)) "Retirer des favoris" else "Ajouter aux favoris")
+                        }
+                        Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.playWithExternalPlayer(item); itemWithOptions = null }) { Text("Lire avec VLC") }
+                        if (inHistory) Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.removeFromHistory(item); itemWithOptions = null }) { Text("Supprimer l'historique") }
+                        if (viewModel.isMovieItem(item) || viewModel.isSeriesItem(item)) Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.downloadItem(item); itemWithOptions = null }) { Text("Télécharger") }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { itemWithOptions = null }) { Text("Fermer") } }
+            )
+        }
+        pendingLockedItem?.let { ParentalControlDialog(onConfirm = { viewModel.unlockParental(it) }, onDismiss = { viewModel.cancelUnlock() }) }
+        resumeRequest?.let { (item, pos) ->
+            AlertDialog(
+                onDismissRequest = { viewModel.cancelResume() },
+                title = { Text("Reprendre") },
+                text = { Text("Reprendre ${item.title} ?") },
+                containerColor = Color(0xFF1A1A1A),
+                titleContentColor = Color.White,
+                textContentColor = Color.White,
+                confirmButton = { Button(onClick = { viewModel.confirmResume() }) { Text("Oui") } },
+                dismissButton = { TextButton(onClick = { viewModel.cancelResume() }) { Text("Non") } }
+            )
+        }
+        radioToEdit?.let { r: PlaylistItem -> EditRadioDialog(radio = r, onDismiss = { radioToEdit = null }, onConfirm = { n, u -> viewModel.updateRadio(r.id, n, u); radioToEdit = null }, onDelete = { viewModel.deleteRadio(r.id); radioToEdit = null }) }
+
+        if (showBesoLinkDialog) {
+            AlertDialog(
+                onDismissRequest = { viewModel.stopDiscovery(); showBesoLinkDialog = false },
+                title = { Text("Beso-Link") },
+                containerColor = Color(0xFF1A1A1A),
+                titleContentColor = Color.White,
+                textContentColor = Color.White,
+                text = {
+                    Column {
+                        if (discoveredTvs.isEmpty()) CircularProgressIndicator()
+                        else LazyColumn {
+                            items(discoveredTvs.size) { i ->
+                                val tv = discoveredTvs[i]
+                                Row(modifier = Modifier.fillMaxWidth().clickable { viewModel.castToBesoLink(tv, currentChannel!!); showBesoLinkDialog = false }.padding(12.dp)) {
+                                    Icon(Icons.Default.Tv, null, tint = Color.White)
+                                    Text(tv.serviceName ?: "TV", modifier = Modifier.padding(start = 12.dp), color = Color.White)
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { viewModel.stopDiscovery(); showBesoLinkDialog = false }) { Text("Annuler") } }
+            )
+        }
+
+        Box(modifier = Modifier.fillMaxSize().zIndex(3000f)) {
+            if (isGlobalSearchOpen) {
+                com.example.besoplayer.ui.components.GlobalSearchOverlay(
+                    viewModel = viewModel,
+                    onClose = { viewModel.closeGlobalSearch() },
+                    onPlayItem = { item ->
+                        viewModel.closeGlobalSearch()
+                        if (item.isMovie || item.isSeries) {
+                            viewModel.showMediaDetail(item)
+                        } else {
+                            viewModel.playChannel(item)
+                        }
+                    },
+                    onSelectItemDetail = { item, list ->
+                        viewModel.closeGlobalSearch()
+                        viewModel.showMediaDetail(item, list)
+                    }
+                )
+            }
+
+            selectedMediaDetail?.let { detail ->
+                MediaDetailOverlay(
+                    items = detailPlaylist, initialIndex = detailCurrentIndex, currentDetail = detail, playbackProgressMap = playbackProgressMap,
+                    getUniversalId = { viewModel.getUniversalId(it) }, isDetailsExpanded = isDetailsExpanded, onToggleDetailsExpanded = { viewModel.toggleDetailsExpanded() },
+                    onItemChange = { viewModel.switchDetailItem(it) }, showSearchButton = currentScreen == Screen.HOME,
+                    isFavorite = favorites.contains(detail.item.id), onToggleFavorite = { viewModel.toggleFavorite(detail.item) },
+                    onSearch = { viewModel.searchForItem(it) },
+                    onPlay = { viewModel.dismissMediaDetail(); viewModel.playMediaDirectly(it) }, onPlayExternal = { viewModel.playWithExternalPlayer(it) },
+                    onDownload = { viewModel.downloadItem(it) }, onClose = { viewModel.dismissMediaDetail() }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ParentalControlDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
+    var pin by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("PIN") },
+        containerColor = Color(0xFF1A1A1A),
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
+        text = { OutlinedTextField(value = pin, onValueChange = { pin = it }, label = { Text("Code") }, colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)) },
+        confirmButton = { Button(onClick = { onConfirm(pin) }) { Text("OK") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
+    )
+}
+
+@Composable
+private fun ChannelInfoOverlay(title: String, isFavorite: Boolean, onToggleFavorite: () -> Unit) {
+    Row(modifier = Modifier.padding(16.dp).background(Color.Black.copy(alpha = 0.6f)).padding(8.dp)) {
+        Text(text = title, color = Color.White, modifier = Modifier.weight(1f))
+        IconButton(onClick = onToggleFavorite) { Icon(if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, null, tint = if (isFavorite) Color.Red else Color.White) }
+    }
+}
+
+@androidx.media3.common.util.UnstableApi
+@Composable
+private fun PlaybackControls(
+    player: Player, isCasting: Boolean, title: String?, onNext: () -> Unit, onPrevious: () -> Unit,
+    onStop: () -> Unit, onStopCast: () -> Unit, onInteraction: () -> Unit, viewModel: PlayerViewModel, modifier: Modifier
+) {
+    var isPlaying by remember { mutableStateOf(player.isPlaying) }
+    var currentPosition by remember { mutableLongStateOf(player.currentPosition) }
+    var duration by remember { mutableLongStateOf(player.duration) }
+    var showBesoLinkDialog by remember { mutableStateOf(false) }
+    var showTrackSettings by remember { mutableStateOf(false) }
+    val discoveredTvs by viewModel.discoveredTvs.collectAsStateWithLifecycle()
+    val currentChannel by viewModel.currentChannel.collectAsStateWithLifecycle()
+    val aspectRatioMode by viewModel.aspectRatioMode.collectAsStateWithLifecycle()
+
+    // FIXED: Use snapshotFlow for isPlaying to avoid unnecessary recompositions
+    LaunchedEffect(player) {
+        snapshotFlow { player.isPlaying }
+            .distinctUntilChanged()
+            .collect { newIsPlaying ->
+                isPlaying = newIsPlaying
+                logThrottled("Playback", "isPlaying changed to: $newIsPlaying")
+            }
+    }
+
+    // FIXED: Poll position less frequently and only update if changed significantly
+    LaunchedEffect(player) {
+        while (isActive) {
+            val newPosition = player.currentPosition
+            val newDuration = player.duration
+            // Only update if position changed by more than 500ms or duration changed
+            if (kotlin.math.abs(newPosition - currentPosition) > 500 || newDuration != duration) {
+                currentPosition = newPosition
+                duration = newDuration
+            }
+            kotlinx.coroutines.delay(500)
+        }
+    }
+
+    Card(
+        modifier = modifier
+            .padding(16.dp)
+            .fillMaxWidth(if (title != null) 0.9f else 0.7f), // Un peu plus large si on a un titre
+        colors = CardDefaults.cardColors(containerColor = Color.Black.copy(alpha = 0.8f)),
+        shape = RoundedCornerShape(24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(16.dp)
+                .fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            if (title != null) {
+                Text(
+                    text = title,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            if (duration > 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
+                ) {
+                    Text(
+                        text = formatTime(currentPosition),
+                        color = Color.White,
+                        fontSize = 12.sp
+                    )
+
+                    Slider(
+                        value = currentPosition.toFloat(),
+                        onValueChange = { player.seekTo(it.toLong()) },
+                        valueRange = 0f..duration.toFloat(),
+                        modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
+                    )
+
+                    Text(
+                        text = formatTime(duration),
+                        color = Color.White,
+                        fontSize = 12.sp
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { if (isCasting) onStopCast() else { viewModel.startDiscovery(); showBesoLinkDialog = true } }) { Icon(if (isCasting) Icons.Default.CastConnected else Icons.Default.Cast, null, tint = Color.White) }
+                IconButton(onClick = onPrevious) { Icon(Icons.Default.SkipPrevious, null, tint = Color.White) }
+
+                IconButton(
+                    onClick = { if (isPlaying) player.pause() else player.play() },
+                    modifier = Modifier.size(56.dp)
+                ) {
+                    Icon(
+                        if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        null,
+                        tint = Color.White,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+
+                IconButton(onClick = onNext) { Icon(Icons.Default.SkipNext, null, tint = Color.White) }
+                IconButton(onClick = onStop) { Icon(Icons.Default.Stop, null, tint = Color.White) }
+                IconButton(onClick = { showTrackSettings = true; onInteraction() }) { Icon(Icons.Default.Settings, null, tint = Color.White) }
+            }
+        }
+    }
+
+    if (showTrackSettings) {
+        TrackSelectionDialog(
+            player = player,
+            selectedAspectRatio = aspectRatioMode,
+            onSelectAspectRatio = { mode -> viewModel.setAspectRatioMode(mode) },
+            onDismiss = { showTrackSettings = false },
+            onOpenAppSettings = {
+                showTrackSettings = false
+                viewModel.navigateTo(Screen.SETTINGS)
+                viewModel.showFullMenu()
+            }
+        )
+    }
+
+    if (showBesoLinkDialog) {
+        AlertDialog(
+            onDismissRequest = { viewModel.stopDiscovery(); showBesoLinkDialog = false },
+            title = { Text("Beso-Link") },
+            containerColor = Color(0xFF1A1A1A),
+            titleContentColor = Color.White,
+            textContentColor = Color.White,
+            text = {
+                Column {
+                    if (discoveredTvs.isEmpty()) CircularProgressIndicator()
+                    else discoveredTvs.forEach { tv ->
+                        Row(modifier = Modifier.fillMaxWidth().clickable { viewModel.castToBesoLink(tv, currentChannel!!); showBesoLinkDialog = false }.padding(8.dp)) {
+                            Text(tv.serviceName ?: "TV", color = Color.White)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showBesoLinkDialog = false }) { Text("Fermer") } }
+        )
+    }
+}
+
+@Composable
+fun AddRadioDialog(onDismiss: () -> Unit, onConfirm: (String, String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Ajouter") },
+        containerColor = Color(0xFF1A1A1A),
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it }, label = { Text("Nom") },
+                    colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
+                )
+                OutlinedTextField(
+                    value = url, onValueChange = { url = it }, label = { Text("URL") },
+                    colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
+                )
+            }
+        },
+        confirmButton = { Button(onClick = { onConfirm(name, url) }) { Text("OK") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
+    )
+}
+
+@Composable
+fun EditRadioDialog(radio: PlaylistItem, onDismiss: () -> Unit, onConfirm: (String, String) -> Unit, onDelete: () -> Unit) {
+    var name by remember { mutableStateOf(radio.title) }
+    var url by remember { mutableStateOf(radio.url) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Editer") },
+        containerColor = Color(0xFF1A1A1A),
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it }, label = { Text("Nom") },
+                    colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
+                )
+                OutlinedTextField(
+                    value = url, onValueChange = { url = it }, label = { Text("URL") },
+                    colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White)
+                )
+            }
+        },
+        confirmButton = {
+            Row {
+                TextButton(onClick = onDelete) { Text("Supprimer") }
+                Button(onClick = { onConfirm(name, url) }) { Text("OK") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
+    )
+}
+
+@androidx.media3.common.util.UnstableApi
+@Composable
+fun TrackSelectionDialog(
+    player: Player,
+    selectedAspectRatio: com.example.besoplayer.viewmodel.AspectRatioMode = com.example.besoplayer.viewmodel.AspectRatioMode.AUTO,
+    onSelectAspectRatio: (com.example.besoplayer.viewmodel.AspectRatioMode) -> Unit = {},
+    onDismiss: () -> Unit,
+    onOpenAppSettings: () -> Unit
+) {
+    var tracks by remember { mutableStateOf(player.currentTracks) }
+    var trackParams by remember { mutableStateOf(player.trackSelectionParameters) }
+
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onTracksChanged(t: Tracks) { tracks = t }
+            override fun onTrackSelectionParametersChanged(p: TrackSelectionParameters) { trackParams = p }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Options de lecture") },
+        containerColor = Color(0xFF1A1A1A),
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
+        text = {
+            LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
+                item {
+                    Text("Audio", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(vertical = 8.dp))
+                }
+                val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                if (audioGroups.isEmpty()) {
+                    item { Text("Aucune piste audio", color = Color.Gray) }
+                } else {
+                    audioGroups.forEach { group ->
+                        for (i in 0 until group.length) {
+                            val format = group.getTrackFormat(i)
+                            val isSelected = group.isTrackSelected(i)
+                            val langName = getLanguageName(format.language)
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i)).build()
+                                    }.padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(selected = isSelected, onClick = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("$langName (${format.label ?: "Audio"})", color = if (isSelected) MaterialTheme.colorScheme.primary else Color.White)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item { Spacer(Modifier.height(16.dp)) }
+
+                item {
+                    Text("Sous-titres", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(vertical = 8.dp))
+                }
+                val isTextDisabled = trackParams.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+                        }.padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = isTextDisabled, onClick = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Désactivés", color = if (isTextDisabled) MaterialTheme.colorScheme.primary else Color.White)
+                    }
+                }
+                val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+                textGroups.forEach { group ->
+                    for (i in 0 until group.length) {
+                        val format = group.getTrackFormat(i)
+                        val isSelected = group.isTrackSelected(i) && !isTextDisabled
+                        val langName = getLanguageName(format.language)
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                        .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i)).build()
+                                }.padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(selected = isSelected, onClick = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("$langName (${format.label ?: "Texte"})", color = if (isSelected) MaterialTheme.colorScheme.primary else Color.White)
+                            }
+                        }
+                    }
+                }
+
+                item { Spacer(Modifier.height(16.dp)) }
+
+                item {
+                    Text("Format d'image", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(vertical = 8.dp))
+                }
+                com.example.besoplayer.viewmodel.AspectRatioMode.entries.forEach { mode ->
+                    val isSelected = selectedAspectRatio == mode
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                onSelectAspectRatio(mode)
+                            }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = isSelected, onClick = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(mode.label, color = if (isSelected) MaterialTheme.colorScheme.primary else Color.White)
+                        }
+                    }
+                }
+
+                item {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp), color = Color.Gray.copy(alpha = 0.3f))
+                    TextButton(
+                        onClick = onOpenAppSettings,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Settings, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Paramètres de l'application")
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Fermer") } }
+    )
+}
+
+private fun getLanguageName(code: String?): String {
+    if (code == null || code == "und") return "Inconnu"
+    val displayName = try {
+        val locale = java.util.Locale.forLanguageTag(code)
+        val name = locale.getDisplayLanguage(java.util.Locale.FRANCE)
+        if (name.isEmpty() || name == code) {
+            java.util.Locale.Builder().setLanguage(code).build().getDisplayLanguage(java.util.Locale.FRANCE)
+        } else name
+    } catch (e: Exception) {
+        code
+    }
+    return displayName.replaceFirstChar { it.uppercase() }
+}
+
+private fun formatTime(ms: Long): String {
+    if (ms < 0) return "00:00"
+    val totalSeconds = ms / 1000
+    val seconds = totalSeconds % 60
+    val minutes = (totalSeconds / 60) % 60
+    val hours = totalSeconds / 3600
+    return if (hours > 0) "%02d:%02d:%02d".format(hours, minutes, seconds) else "%02d:%02d".format(minutes, seconds)
+}
+
+@Composable
+private fun GestureIndicator(
+    icon: ImageVector,
+    value: Float,
+    isLeftSide: Boolean
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 32.dp, vertical = 64.dp),
+        contentAlignment = if (isLeftSide) Alignment.CenterStart else Alignment.CenterEnd
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .width(48.dp)
+                .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(24.dp))
+                .padding(vertical = 16.dp, horizontal = 8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(24.dp)
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(150.dp)
+                    .background(Color.White.copy(alpha = 0.3f), RoundedCornerShape(2.dp))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(value)
+                        .align(Alignment.BottomCenter)
+                        .background(Color.White, RoundedCornerShape(2.dp))
+                )
+            }
+        }
+    }
+}

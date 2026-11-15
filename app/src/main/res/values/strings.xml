@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">BesoPlayer</string>
+	<string name="download_notification_channel_name">Téléchargements</string>
+	<string name="download_notification_channel_description">Notifications de téléchargement vidéo</string>
+</resources>
