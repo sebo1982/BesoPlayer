@@ -640,7 +640,7 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                                 onCancelStatus = { viewModel.cancelReconnection() },
                                 onChannelClick = { item ->
                                     resetTimer()
-                                    if ((viewModel.isMovieItem(item) || viewModel.isSeriesItem(item)) && !item.id.startsWith("folder_") && !com.example.besoplayer.util.DeviceUtils.isTv(context)) {
+                                    if ((viewModel.isMovieItem(item) || viewModel.isSeriesItem(item)) && !item.id.contains("_cat_") && !com.example.besoplayer.util.DeviceUtils.isTv(context)) {
                                         viewModel.showMediaDetail(item, channels)
                                     } else {
                                         viewModel.playChannel(item)
@@ -867,8 +867,8 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                     onItemChange = { viewModel.switchDetailItem(it) }, showSearchButton = currentScreen == Screen.HOME,
                     isFavorite = favorites.contains(detail.item.id), onToggleFavorite = { viewModel.toggleFavorite(detail.item) },
                     onSearch = { viewModel.searchForItem(it) },
-                    onPlay = { viewModel.dismissMediaDetail(); viewModel.playMediaDirectly(it) }, onPlayExternal = { viewModel.playWithExternalPlayer(it) },
-                    onDownload = { viewModel.downloadItem(it) }, onClose = { viewModel.dismissMediaDetail() }
+                    onPlay = { viewModel.dismissMediaDetail(forPlayback = true); viewModel.playMediaDirectly(it) }, onPlayExternal = { viewModel.dismissMediaDetail(forPlayback = true); viewModel.playWithExternalPlayer(it) },
+                    onDownload = { viewModel.downloadItem(it) }, onClose = { viewModel.dismissMediaDetail(forPlayback = false) }
                 )
             }
         }

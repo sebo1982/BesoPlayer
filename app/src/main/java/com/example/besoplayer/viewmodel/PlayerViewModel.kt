@@ -2039,6 +2039,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun isMovieItem(item: PlaylistItem): Boolean {
+        if (item.isMovie || item.id.startsWith("local_") || item.url.startsWith("content://") || item.url.startsWith("file://") || item.url.startsWith("/")) return true
         if (item.id.contains("folder_series_info_") || item.id.contains("folder_m3u_series_name_") || item.id.contains("folder_m3u_series_cat_")) return false
 
         if (item.id.startsWith("download_")) {
@@ -2068,7 +2069,12 @@ class PlayerViewModel @Inject constructor(
             return item.title.contains(Regex("(?i)S\\d{2} E\\d{2}"))
         }
 
-        if (item.id.contains("folder_series_info_") || item.id.contains("_series_") ||
+        // Les dossiers de catégories ou de système ne sont PAS des items de série
+        if (item.id.contains("_cat_") || item.id.contains("_category_") || item.id.startsWith("folder_internal_category_") || item.url.startsWith("folder://account_root_")) {
+            return false
+        }
+
+        if (item.id.contains("folder_series_info_") || item.id.contains("folder_m3u_series_name_") || item.id.contains("_series_") ||
             item.id.contains("_season_") || item.id.startsWith("series_") ||
             item.id.startsWith("tmdb_show_")) return true
 
@@ -2153,6 +2159,11 @@ class PlayerViewModel @Inject constructor(
                 val mode = AspectRatioMode.entries.find { it.keyName == key } ?: AspectRatioMode.AUTO
                 _aspectRatioMode.value = mode
             }
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(1500)
+            enrichHistoryItemsMissingPosters()
         }
 
         // Register download receiver
@@ -3253,21 +3264,20 @@ class PlayerViewModel @Inject constructor(
             return
         }
 
-        if (item.id.startsWith("folder_") || item.id.contains("_folder_")) {
-            enterFolder(item)
+        // 2. Séries ou Films -> Afficher vignette/détails pour les séries, lecture directe pour les films
+        if (isSeriesItem(item) && !item.id.contains("_cat_")) {
+            // Pour les séries, le clic affiche les détails et les saisons
+            showMediaDetail(item)
             return
         }
 
-        // 2. Films ou Séries -> Lecture directe ou détails pour les séries
         if (isMovieItem(item) && !item.id.contains("_cat_")) {
             playMediaDirectly(item, isAutoPlay = isAutoPlay)
             return
         }
 
-        if (isSeriesItem(item) && !item.id.contains("_cat_")) {
-            // Pour les séries, le clic affiche les détails et les saisons
-            showMediaDetail(item)
-            // On ne force plus l'expansion ici pour laisser l'utilisateur interagir avec l'affiche
+        if (item.id.startsWith("folder_") || item.id.contains("_folder_")) {
+            enterFolder(item)
             return
         }
 
@@ -3489,7 +3499,14 @@ class PlayerViewModel @Inject constructor(
     val _justClosedDetail = MutableStateFlow(false)
     val justClosedDetail = _justClosedDetail.asStateFlow()
 
-    fun dismissMediaDetail() {
+    private var _lastMediaDetailItemBeforePlayback: PlaylistItem? = null
+
+    fun dismissMediaDetail(forPlayback: Boolean = false) {
+        if (forPlayback) {
+            _lastMediaDetailItemBeforePlayback = _selectedMediaDetail.value?.item
+        } else {
+            _lastMediaDetailItemBeforePlayback = null
+        }
         _selectedMediaDetail.value = null
         _isDetailsExpanded.value = false
         _justClosedDetail.value = true
@@ -4546,9 +4563,15 @@ class PlayerViewModel @Inject constructor(
                     androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
 
             val trimmedUrl = url.trim()
+            val isLocalFile = trimmedUrl.startsWith("content://") || trimmedUrl.startsWith("file://") || trimmedUrl.startsWith("/")
             val isHls = trimmedUrl.endsWith(".m3u8", ignoreCase = true) || trimmedUrl.contains(".m3u8?") || trimmedUrl.contains("/mono.m3u8")
 
-            val mediaSource = if (isHls) {
+            val mediaSource = if (isLocalFile) {
+                val extractorsFactory = androidx.media3.extractor.DefaultExtractorsFactory()
+                    .setTsExtractorFlags(tsFlags)
+                DefaultMediaSourceFactory(context, extractorsFactory)
+                    .createMediaSource(mediaItem)
+            } else if (isHls) {
                 val hlsExtractorFactory = androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory(tsFlags, true)
                 androidx.media3.exoplayer.hls.HlsMediaSource.Factory(dataSourceFactory)
                     .setExtractorFactory(hlsExtractorFactory)
@@ -5091,9 +5114,14 @@ class PlayerViewModel @Inject constructor(
         player.clearMediaItems()
         _currentChannel.value = null
 
+        val itemToReopen = _lastMediaDetailItemBeforePlayback
+        _lastMediaDetailItemBeforePlayback = null
+
         if (shouldNavigateToHome) {
             // Retour automatique à l'accueil
             navigateTo(Screen.HOME, addToStack = false)
+        } else if (itemToReopen != null) {
+            showMediaDetail(itemToReopen)
         }
 
         _isMenuVisible.value = true
@@ -5736,6 +5764,70 @@ class PlayerViewModel @Inject constructor(
         val limited = current.take(200)
         _history.value = limited
         saveHistory(limited)
+
+        if (item.logo.isNullOrBlank() || item.tmdbId.isNullOrBlank()) {
+            enrichItemWithTmdbAndPoster(item)
+        }
+    }
+
+    fun enrichItemWithTmdbAndPoster(item: PlaylistItem) {
+        if (!item.logo.isNullOrBlank() && !item.tmdbId.isNullOrBlank()) return
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val cleaned = cleanTitle(item.title)
+            val isLocalUrl = item.url.startsWith("content://") || item.url.startsWith("file://") || item.url.startsWith("/")
+
+            var foundPoster: String? = null
+            var foundTmdbId: String? = null
+            var foundPlot: String? = null
+            var foundRating: String? = null
+
+            if (cleaned.isNotBlank()) {
+                val tmdbMatch = tmdbRepository.searchMedia(cleaned).getOrNull()
+                if (tmdbMatch != null) {
+                    foundPoster = tmdbMatch.getFullPosterUrl()
+                    foundTmdbId = tmdbMatch.id.toString()
+                    foundPlot = tmdbMatch.overview
+                    foundRating = tmdbMatch.voteAverage?.let { String.format(java.util.Locale.US, "%.1f", it) }
+                }
+            }
+
+            // Si TMDB n'a rien trouvé et que c'est une vidéo locale, la source d'image par défaut est la vidéo elle-même (Coil VideoFrameDecoder)
+            if (foundPoster.isNullOrBlank() && isLocalUrl) {
+                foundPoster = item.url
+            }
+
+            if (!foundPoster.isNullOrBlank() || !foundTmdbId.isNullOrBlank()) {
+                val enrichedItem = item.copy(
+                    logo = foundPoster ?: item.logo,
+                    tmdbId = foundTmdbId ?: item.tmdbId,
+                    plot = if (item.plot.isNullOrBlank()) foundPlot else item.plot,
+                    rating = if (item.rating.isNullOrBlank() || item.rating == "0" || item.rating == "N/A") foundRating else item.rating
+                )
+
+                withContext(Dispatchers.Main) {
+                    if (_currentChannel.value?.id == item.id) {
+                        _currentChannel.value = enrichedItem
+                    }
+                    val currentHist = _history.value.toMutableList()
+                    val idx = currentHist.indexOfFirst { it.id == item.id }
+                    if (idx != -1) {
+                        currentHist[idx] = enrichedItem
+                        _history.value = currentHist
+                        saveHistory(currentHist)
+                    }
+                }
+            }
+        }
+    }
+
+    fun enrichHistoryItemsMissingPosters() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val itemsToEnrich = _history.value.filter { it.logo.isNullOrBlank() }
+            for (item in itemsToEnrich.take(20)) {
+                enrichItemWithTmdbAndPoster(item)
+            }
+        }
     }
 
     fun removeFromHistory(item: PlaylistItem) {

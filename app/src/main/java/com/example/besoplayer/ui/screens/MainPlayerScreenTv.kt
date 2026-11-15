@@ -441,12 +441,12 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                 showSearchButton = currentScreen == Screen.HOME,
                 onSearch = { item -> viewModel.searchForItem(item) },
                 onPlay = { episodeOrMovie ->
-                    viewModel.dismissMediaDetail()
+                    viewModel.dismissMediaDetail(forPlayback = true)
                     viewModel.playMediaDirectly(episodeOrMovie)
                 },
-                onPlayExternal = { item -> viewModel.playWithExternalPlayer(item) },
+                onPlayExternal = { item -> viewModel.dismissMediaDetail(forPlayback = true); viewModel.playWithExternalPlayer(item) },
                 onDownload = { item -> viewModel.downloadItem(item) },
-                onClose = { viewModel.dismissMediaDetail() }
+                onClose = { viewModel.dismissMediaDetail(forPlayback = false) }
             )
         }
 

@@ -82,8 +82,17 @@ fun HomeDashboard(
     var itemToRemove by remember { mutableStateOf<PlaylistItem?>(null) }
     var folderToRemove by remember { mutableStateOf<com.example.besoplayer.viewmodel.PinnedFolder?>(null) }
     var isRemoteVisible by remember { mutableStateOf(false) }
+    var isLocalMediaPickerVisible by remember { mutableStateOf(false) }
 
-
+    if (isLocalMediaPickerVisible) {
+        com.example.besoplayer.ui.components.LocalMediaPickerOverlay(
+            onDismiss = { isLocalMediaPickerVisible = false },
+            onMediaSelected = { localItem ->
+                isLocalMediaPickerVisible = false
+                viewModel.playMediaDirectly(localItem)
+            }
+        )
+    }
 
     if (isRemoteVisible) {
         RemoteControlScreen(
@@ -220,6 +229,13 @@ fun HomeDashboard(
                                     tint = Color.White
                                 )
                             }
+                        }
+                        ScaledIconButton(onClick = { isLocalMediaPickerVisible = true }) {
+                            Icon(
+                                imageVector = Icons.Default.Folder,
+                                contentDescription = "Média local",
+                                tint = Color.White
+                            )
                         }
                         ScaledIconButton(onClick = onClose) {
                             Icon(

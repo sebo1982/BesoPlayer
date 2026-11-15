@@ -8,6 +8,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -54,23 +55,31 @@ fun TvMediaVignetteItem(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(8.dp))
                 .border(borderThickness, borderColor, RoundedCornerShape(8.dp))
-                .background(Color.White.copy(alpha = 0.1f))
+                .background(Color(0xFF222222))
         ) {
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(posterUrl)
-                    .crossfade(true)
-                    .build(),
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-                placeholder = androidx.compose.ui.res.painterResource(id = android.R.drawable.ic_menu_report_image),
-                error = androidx.compose.ui.res.painterResource(id = android.R.drawable.ic_menu_report_image)
-            )
+            if (posterUrl.isNullOrBlank()) {
+                Icon(
+                    imageVector = Icons.Default.Movie,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.35f),
+                    modifier = Modifier.size(36.dp)
+                )
+            } else {
+                AsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(posterUrl)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            }
 
             if (!rating.isNullOrBlank() && rating != "0.0") {
                 Surface(

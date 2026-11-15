@@ -26,6 +26,9 @@ class VideoStreamerApp : Application(), ImageLoaderFactory {
         val isTv = DeviceUtils.isTv(this)
         return ImageLoader.Builder(this)
             .okHttpClient(okHttpClient)
+            .components {
+                add(coil.decode.VideoFrameDecoder.Factory())
+            }
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(if (isTv) 0.12 else 0.20)

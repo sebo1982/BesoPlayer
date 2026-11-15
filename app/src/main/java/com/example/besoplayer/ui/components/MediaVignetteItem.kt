@@ -8,6 +8,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -62,17 +63,32 @@ fun MediaVignetteItem(
                     shape = RoundedCornerShape(8.dp)
                 )
         ) {
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(posterUrl)
-                    .crossfade(enable = true)
-                    .build(),
-                contentDescription = null,
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .aspectRatio(16f / 9f) // Format paysage
-                    .background(Color.White.copy(alpha = 0.1f)),
-                contentScale = ContentScale.Crop
-            )
+                    .aspectRatio(16f / 9f)
+                    .fillMaxWidth()
+                    .background(Color(0xFF222222))
+            ) {
+                if (posterUrl.isNullOrBlank()) {
+                    Icon(
+                        imageVector = Icons.Default.Movie,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.35f),
+                        modifier = Modifier.size(32.dp)
+                    )
+                } else {
+                    AsyncImage(
+                        model = ImageRequest.Builder(LocalContext.current)
+                            .data(posterUrl)
+                            .crossfade(enable = true)
+                            .build(),
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                }
+            }
 
             // Note/Rating en haut à gauche
             if (!rating.isNullOrBlank() && (rating != "0" && rating != "0.0")) {
