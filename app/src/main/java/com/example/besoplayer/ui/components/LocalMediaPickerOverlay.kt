@@ -113,13 +113,21 @@ fun LocalMediaPickerOverlay(
     val isPortrait = configuration.orientation == Configuration.ORIENTATION_PORTRAIT
 
     // Launcher pour le sélecteur de document système (SAF)
+    // OpenDocument plutôt que GetContent : l'accès au fichier peut être conservé,
+    // pour relire la vidéo depuis l'historique après un redémarrage.
     val safLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         uri?.let {
+            try {
+                context.contentResolver.takePersistableUriPermission(it, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (e: Exception) {
+                android.util.Log.w("LocalMediaPicker", "Accès durable au fichier refusé par le système")
+            }
             val name = getFileNameFromUri(context, it)
             val localItem = PlaylistItem(
-                id = "local_${System.currentTimeMillis()}",
+                // Même identifiant pour le même fichier : pas de doublon dans l'historique
+                id = "local_${it.toString().hashCode()}",
                 title = name,
                 url = it.toString(),
                 isMovie = true,
@@ -127,6 +135,20 @@ fun LocalMediaPickerOverlay(
                 logo = null
             )
             onMediaSelected(localItem)
+        }
+    }
+
+    // Ouvre le sélecteur de fichiers du système. Certaines télés Android n'en ont pas :
+    // on le dit au lieu de fermer l'appli, et l'explorateur intégré reste disponible.
+    val openSystemPicker: () -> Unit = {
+        try {
+            safLauncher.launch(arrayOf("video/*"))
+        } catch (e: android.content.ActivityNotFoundException) {
+            android.widget.Toast.makeText(
+                context,
+                "Pas de sélecteur de fichiers sur cet appareil : choisis la vidéo dans la liste.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -296,7 +318,7 @@ fun LocalMediaPickerOverlay(
                     ) {
                         if (!isPortrait) {
                             ScaledOutlinedButton(
-                                onClick = { safLauncher.launch("video/*") },
+                                onClick = openSystemPicker,
                                 modifier = Modifier.padding(end = 8.dp)
                             ) {
                                 Icon(
@@ -328,7 +350,7 @@ fun LocalMediaPickerOverlay(
                 ) {
                     item {
                         ScaledOutlinedButton(
-                            onClick = { safLauncher.launch("video/*") },
+                            onClick = openSystemPicker,
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
                                 contentColor = Color.White

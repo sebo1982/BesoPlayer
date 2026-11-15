@@ -3619,8 +3619,9 @@ class PlayerViewModel @Inject constructor(
             isSeasonsLoading = isSeries
         )
 
-        // Résolution robuste du compte
-        val account = getAccountForItem(item) ?: _currentAccount.value
+        // Résolution robuste du compte (une vidéo du téléphone n'appartient à aucun compte IPTV)
+        val isLocalMedia = item.id.startsWith("local_") || item.url.startsWith("content://") || item.url.startsWith("file://") || item.url.startsWith("/")
+        val account = if (isLocalMedia) null else (getAccountForItem(item) ?: _currentAccount.value)
   
         if (account != null && !item.url.startsWith("tmdb://")) {
             when (account.getAccountType()) {
@@ -5770,8 +5771,19 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Seuls les films, les épisodes et les vidéos du téléphone reçoivent une affiche TMDB.
+     * Les chaînes en direct et les radios gardent leur logo et ne sont jamais envoyées à TMDB.
+     */
+    private fun canEnrichWithTmdb(item: PlaylistItem): Boolean {
+        if (item.isLive || item.isRadio || item.id.startsWith("radio_")) return false
+        if (item.id.startsWith("folder_") || item.id.contains("_folder_")) return false
+        return isMovieItem(item) || isEpisode(item)
+    }
+
     fun enrichItemWithTmdbAndPoster(item: PlaylistItem) {
         if (!item.logo.isNullOrBlank() && !item.tmdbId.isNullOrBlank()) return
+        if (!canEnrichWithTmdb(item)) return
 
         viewModelScope.launch(Dispatchers.IO) {
             val cleaned = cleanTitle(item.title)
@@ -5799,7 +5811,7 @@ class PlayerViewModel @Inject constructor(
 
             if (!foundPoster.isNullOrBlank() || !foundTmdbId.isNullOrBlank()) {
                 val enrichedItem = item.copy(
-                    logo = foundPoster ?: item.logo,
+                    logo = if (item.logo.isNullOrBlank()) foundPoster else item.logo, // complète une affiche manquante, sans remplacer celle du fournisseur
                     tmdbId = foundTmdbId ?: item.tmdbId,
                     plot = if (item.plot.isNullOrBlank()) foundPlot else item.plot,
                     rating = if (item.rating.isNullOrBlank() || item.rating == "0" || item.rating == "N/A") foundRating else item.rating
@@ -5823,7 +5835,7 @@ class PlayerViewModel @Inject constructor(
 
     fun enrichHistoryItemsMissingPosters() {
         viewModelScope.launch(Dispatchers.IO) {
-            val itemsToEnrich = _history.value.filter { it.logo.isNullOrBlank() }
+            val itemsToEnrich = _history.value.filter { it.logo.isNullOrBlank() && canEnrichWithTmdb(it) }
             for (item in itemsToEnrich.take(20)) {
                 enrichItemWithTmdbAndPoster(item)
             }
