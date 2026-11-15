@@ -49,7 +49,9 @@ object PlayerModule {
             .build()
 
         val renderersFactory = DefaultRenderersFactory(context)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF) // Forcer le décodeur matériel TV (MediaCodec) zéro-copie GPU
+            // Décodeurs de l'appareil (MediaCodec, vidéo matérielle zéro-copie) toujours en premier ;
+            // FFmpeg ne prend que les sons que l'appareil ne sait pas lire (DTS, TrueHD, AC3 sans licence Dolby...)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
             .setAllowedVideoJoiningTimeMs(5000)
 

@@ -87,7 +87,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:$lifecycleVersion")
 
     // Media3 ExoPlayer
-    val media3Version = "1.5.1"
+    // Media3 1.9.4 : dernière version suivie par le décodeur FFmpeg de Jellyfin (15/11/2026)
+    val media3Version = "1.9.4"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
@@ -96,8 +97,9 @@ dependencies {
     implementation("androidx.media3:media3-session:$media3Version")
     implementation("androidx.media3:media3-datasource-okhttp:$media3Version")
 
-    // Codecs logiciels (FFmpeg) pour AC3, E-AC3, DTS, etc.
-    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
+    // Codecs audio logiciels (FFmpeg, version Jellyfin) en secours du matériel : DTS, TrueHD, AC3, E-AC3, FLAC, ALAC.
+    // Sa version suit celle de Media3 : la 1.9.0+1 est construite pour Media3 1.9.
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
 
     // Hilt (DI)
     val hiltVersion = "2.60.1"
