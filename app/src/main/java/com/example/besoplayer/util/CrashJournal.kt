@@ -189,6 +189,7 @@ object CrashJournal {
         if (plusRecente > dejaVu) prefs.edit().putLong(CLE_DERNIERE_SORTIE, plusRecente).apply()
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
     private fun aSignaler(s: ApplicationExitInfo): Boolean = when (s.reason) {
         ApplicationExitInfo.REASON_ANR,
         ApplicationExitInfo.REASON_CRASH_NATIVE,
