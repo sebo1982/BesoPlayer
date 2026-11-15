@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.request.videoFramePercent
 import com.example.besoplayer.ui.WatchStatus
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -70,17 +71,17 @@ fun MediaVignetteItem(
                     .fillMaxWidth()
                     .background(Color(0xFF222222))
             ) {
-                if (posterUrl.isNullOrBlank()) {
-                    Icon(
-                        imageVector = Icons.Default.Movie,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.35f),
-                        modifier = Modifier.size(32.dp)
-                    )
-                } else {
+                // Icône de remplacement : visible tant que l'affiche manque, se charge ou ne se charge pas
+                Icon(
+                    imageVector = Icons.Default.Movie,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.35f),
+                    modifier = Modifier.size(32.dp)
+                )
+                if (!posterUrl.isNullOrBlank()) {
                     AsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
-                            .data(posterUrl)
+                            .data(posterUrl).videoFramePercent(0.1) // vidéo du téléphone : image prise à 10 %, la première est souvent noire
                             .crossfade(enable = true)
                             .build(),
                         contentDescription = null,
