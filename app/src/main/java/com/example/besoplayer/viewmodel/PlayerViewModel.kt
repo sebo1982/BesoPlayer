@@ -3855,6 +3855,8 @@ class PlayerViewModel @Inject constructor(
                     else tmdbRepository.getTvDetails(item.tmdbId!!)
                 }
                 !item.imdbId.isNullOrBlank() && item.imdbId != "N/A" -> tmdbRepository.findMediaByImdbId(item.imdbId!!)
+                // Vidéo du téléphone : même recherche prudente que pour son affiche
+                isLocalMedia -> tmdbRepository.searchLocalMedia(com.example.besoplayer.util.LocalMediaTitle.parse(item.title))
                 else -> {
                     val searchQuery = if (isSeries && !item.seriesTitle.isNullOrBlank()) item.seriesTitle!! else cleanTitle(item.title)
                     tmdbRepository.searchMedia(searchQuery)
@@ -4969,6 +4971,9 @@ class PlayerViewModel @Inject constructor(
             } else {
                 "$sName S$sNumPad E$eNumPad"
             }
+        } else if (item.id.startsWith("local_")) {
+            // Vidéo du téléphone : « Eden (2025) » plutôt que le nom complet du fichier
+            com.example.besoplayer.util.LocalMediaTitle.parse(item.title).displayTitle()
         } else if (isMovieItem(item)) {
             val name = cleanTitle(item.title)
             val year = extractYear(item.title)
@@ -5794,14 +5799,20 @@ class PlayerViewModel @Inject constructor(
             var foundPlot: String? = null
             var foundRating: String? = null
 
-            if (cleaned.isNotBlank()) {
-                val tmdbMatch = tmdbRepository.searchMedia(cleaned).getOrNull()
-                if (tmdbMatch != null) {
-                    foundPoster = tmdbMatch.getFullPosterUrl()
-                    foundTmdbId = tmdbMatch.id.toString()
-                    foundPlot = tmdbMatch.overview
-                    foundRating = tmdbMatch.voteAverage?.let { String.format(java.util.Locale.US, "%.1f", it) }
-                }
+            // Vidéo du téléphone : seuls le titre et l'année tirés du nom du fichier partent vers TMDB,
+            // et rien du tout pour une vidéo personnelle (voir LocalMediaTitle)
+            val localTitle = if (isLocalUrl) com.example.besoplayer.util.LocalMediaTitle.parse(item.title) else null
+            val tmdbMatch = when {
+                localTitle != null -> tmdbRepository.searchLocalMedia(localTitle).getOrNull()
+                cleaned.isNotBlank() -> tmdbRepository.searchMedia(cleaned).getOrNull()
+                else -> null
+            }
+            if (tmdbMatch != null) {
+                foundPoster = tmdbMatch.getFullPosterUrl()
+                // Pour un épisode du téléphone, TMDB renvoie la série : on garde son affiche, pas son identifiant
+                foundTmdbId = if (localTitle?.isEpisode == true) null else tmdbMatch.id.toString()
+                foundPlot = tmdbMatch.overview
+                foundRating = tmdbMatch.voteAverage?.let { String.format(java.util.Locale.US, "%.1f", it) }
             }
 
             // Si TMDB n'a rien trouvé et que c'est une vidéo locale, la source d'image par défaut est la vidéo elle-même (Coil VideoFrameDecoder)
@@ -5811,7 +5822,7 @@ class PlayerViewModel @Inject constructor(
 
             if (!foundPoster.isNullOrBlank() || !foundTmdbId.isNullOrBlank()) {
                 val enrichedItem = item.copy(
-                    logo = if (item.logo.isNullOrBlank()) foundPoster else item.logo, // complète une affiche manquante, sans remplacer celle du fournisseur
+                    logo = if (item.logo.isNullOrBlank() || item.logo == item.url) (foundPoster ?: item.logo) else item.logo, // complète une affiche manquante ou l'image tirée de la vidéo, sans remplacer celle du fournisseur
                     tmdbId = foundTmdbId ?: item.tmdbId,
                     plot = if (item.plot.isNullOrBlank()) foundPlot else item.plot,
                     rating = if (item.rating.isNullOrBlank() || item.rating == "0" || item.rating == "N/A") foundRating else item.rating
@@ -5835,7 +5846,7 @@ class PlayerViewModel @Inject constructor(
 
     fun enrichHistoryItemsMissingPosters() {
         viewModelScope.launch(Dispatchers.IO) {
-            val itemsToEnrich = _history.value.filter { it.logo.isNullOrBlank() && canEnrichWithTmdb(it) }
+            val itemsToEnrich = _history.value.filter { (it.logo.isNullOrBlank() || (it.logo == it.url && it.tmdbId.isNullOrBlank())) && canEnrichWithTmdb(it) } // sans affiche, ou vidéo du téléphone qui n'a que son image tirée de la vidéo
             for (item in itemsToEnrich.take(20)) {
                 enrichItemWithTmdbAndPoster(item)
             }

@@ -16,7 +16,9 @@ data class TmdbItem(
     @SerializedName("vote_average") val voteAverage: Double? = null,
     @SerializedName("release_date") val releaseDate: String? = null,
     @SerializedName("first_air_date") val firstAirDate: String? = null,
-    @SerializedName("credits") val credits: TmdbCredits? = null
+    @SerializedName("credits") val credits: TmdbCredits? = null,
+    @SerializedName("original_title") val originalTitle: String? = null,
+    @SerializedName("original_name") val originalName: String? = null
 ) {
     fun getDisplayName(): String = title ?: name ?: "Titre inconnu"
     fun getFullPosterUrl(): String? = if (posterPath != null) "https://image.tmdb.org/t/p/w500$posterPath" else null

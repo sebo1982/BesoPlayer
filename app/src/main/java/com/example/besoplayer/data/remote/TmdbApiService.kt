@@ -25,6 +25,26 @@ interface TmdbApiService {
         @Query("language") language: String = "fr-FR"
     ): TmdbResponse
 
+    // Recherche ciblée d'un film, avec son année si on la connaît (vidéos du téléphone)
+    @GET("search/movie")
+    suspend fun searchMovie(
+        @Query("api_key") apiKey: String,
+        @Query("query") query: String,
+        @Query("year") year: Int? = null,
+        @Query("language") language: String = "fr-FR",
+        @Query("include_adult") includeAdult: Boolean = false
+    ): TmdbResponse
+
+    // Recherche ciblée d'une série, avec l'année de première diffusion si on la connaît
+    @GET("search/tv")
+    suspend fun searchTv(
+        @Query("api_key") apiKey: String,
+        @Query("query") query: String,
+        @Query("first_air_date_year") firstAirDateYear: Int? = null,
+        @Query("language") language: String = "fr-FR",
+        @Query("include_adult") includeAdult: Boolean = false
+    ): TmdbResponse
+
     @GET("find/{external_id}")
     suspend fun findByExternalId(
         @retrofit2.http.Path("external_id") externalId: String,

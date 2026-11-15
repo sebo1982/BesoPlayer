@@ -49,6 +49,29 @@ class TmdbRepository @Inject constructor(
         }
     }
 
+    /**
+     * Recherche d'une vidéo du téléphone. N'envoie que le titre et l'année tirés du nom du fichier,
+     * et rien du tout pour une vidéo personnelle. Ne renvoie un résultat que s'il correspond vraiment.
+     */
+    suspend fun searchLocalMedia(parsed: com.example.besoplayer.util.LocalMediaTitle.Parsed): Result<TmdbItem?> {
+        if (!parsed.canSearchOnline) return Result.success(null)
+        return try {
+            val key = tmdbSettings.apiKey.first() ?: return Result.failure(Exception("Clé API TMDB manquante"))
+            suspend fun search(year: Int?): List<TmdbItem> =
+                if (parsed.isEpisode) tmdbApiService.searchTv(key, parsed.title, year).results
+                else tmdbApiService.searchMovie(key, parsed.title, year).results
+
+            var best = com.example.besoplayer.util.LocalMediaTitle.pickBest(parsed, search(parsed.year))
+            // Une sortie datée d'une autre année selon les pays : nouvel essai sans l'année, toujours vérifié
+            if (best == null && parsed.year != null) {
+                best = com.example.besoplayer.util.LocalMediaTitle.pickBest(parsed, search(null))
+            }
+            Result.success(best)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun findMediaByImdbId(imdbId: String): Result<com.example.besoplayer.data.model.TmdbItem?> {
         return try {
             val key = tmdbSettings.apiKey.first() ?: return Result.failure(Exception("Clé API TMDB manquante"))
