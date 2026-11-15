@@ -58,6 +58,9 @@ class MainActivity : AppCompatActivity() {
     @javax.inject.Inject
     lateinit var besoLink: com.example.besoplayer.service.BesoLinkManager
 
+    // Rapport du dernier plantage en attente (carnet local), proposé une fois l'écran prêt
+    private var rapportPlantage by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         
@@ -132,6 +135,13 @@ class MainActivity : AppCompatActivity() {
         handleBesoLinkIntent(intent)
         handleSyncIntent(intent)
 
+        // Carnet de plantages : lu hors du fil principal, le rapport en attente s'affiche ensuite
+        lifecycleScope.launch {
+            rapportPlantage = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.example.besoplayer.util.CrashJournal.pendingReport(applicationContext)
+            }
+        }
+
         // Écouter l'ouverture/fermeture du clavier virtuel (IME) sur TV et notifier la télécommande
         val rootView = window.decorView.rootView
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(rootView) { _, insets ->
@@ -176,6 +186,20 @@ class MainActivity : AppCompatActivity() {
                                     onSelectMode = { mode ->
                                         viewModel.setTvModeOverride(mode)
                                         selectedMode = mode
+                                    }
+                                )
+                            }
+
+                            // Rapport du dernier plantage, après le choix du mode s'il est demandé
+                            val rapport = rapportPlantage
+                            if (!showDialog && rapport != null) {
+                                com.example.besoplayer.ui.components.CrashReportDialog(
+                                    report = rapport,
+                                    onDismiss = {
+                                        rapportPlantage = null
+                                        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                            com.example.besoplayer.util.CrashJournal.markSeen(applicationContext)
+                                        }
                                     }
                                 )
                             }

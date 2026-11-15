@@ -7,7 +7,10 @@ import android.content.Context
 import android.os.Build
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import com.example.besoplayer.util.CrashJournal
 import com.example.besoplayer.util.DeviceUtils
+import android.content.pm.ApplicationInfo
+import android.os.StrictMode
 import com.google.android.gms.cast.tv.CastReceiverContext
 import dagger.hilt.android.HiltAndroidApp
 import okhttp3.OkHttpClient
@@ -46,7 +49,10 @@ class VideoStreamerApp : Application(), ImageLoaderFactory {
     }
 
     override fun onCreate() {
+        // Carnet de plantages avant tout le reste, pour noter aussi un plantage au démarrage
+        CrashJournal.install(this)
         super.onCreate()
+        activerControleAndroidEnEssai()
         createNotificationChannel()
 
         // Initialisation de Cast Connect pour Android TV (sécurisée contre les crashs sur Sony TV/Play Services)
@@ -62,6 +68,31 @@ class VideoStreamerApp : Application(), ImageLoaderFactory {
                 android.util.Log.e("VideoStreamerApp", "Failed to initialize CastReceiverContext on TV", t)
             }
         }
+    }
+
+    /**
+     * Versions d'essai seulement : le mode de contrôle d'Android (StrictMode) note dans le journal
+     * tout accès au disque ou au réseau qui bloque l'affichage, et les ressources jamais refermées.
+     * Il ne fait que noter, sauf le réseau sur le fil principal, refusé comme d'habitude par Android.
+     */
+    private fun activerControleAndroidEnEssai() {
+        if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) == 0) return
+        StrictMode.setThreadPolicy(
+            StrictMode.ThreadPolicy.Builder()
+                .detectAll()
+                .penaltyLog()
+                .penaltyDeathOnNetwork()
+                .build()
+        )
+        StrictMode.setVmPolicy(
+            StrictMode.VmPolicy.Builder()
+                .detectLeakedClosableObjects()
+                .detectLeakedRegistrationObjects()
+                .detectLeakedSqlLiteObjects()
+                .detectActivityLeaks()
+                .penaltyLog()
+                .build()
+        )
     }
 
     private fun createNotificationChannel() {
