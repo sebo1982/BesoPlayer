@@ -59,7 +59,9 @@ object LocalMediaTitle {
 
     private val SITE_PREFIX =
         Regex("(?i)^\\s*(www\\.)?[a-z0-9-]+\\.(com|net|org|to|cc|ws|tv|io|me|fr|co|cx|lol|ru|xyz|nl|be|ch)\\s*[-–_]+\\s*")
-    private val BRACKETS = Regex("\\[[^\\]]*]|\\{[^}]*}")
+    // Crochet et accolade fermants toujours échappés : Android (moteur ICU) refuse « } » seul,
+    // alors que le PC l'accepte, si bien que les tests unitaires ne voient pas l'erreur.
+    private val BRACKETS = Regex("\\[[^\\]]*\\]|\\{[^}]*\\}")
     private val SEASON_EPISODE = Regex("(?i)\\bs(\\d{1,2}) ?e(\\d{1,3})\\b|\\b(\\d{1,2})x(\\d{2,3})\\b")
     private val YEAR = Regex("\\b(19\\d\\d|20\\d\\d)\\b")
     private val SPACES = Regex("\\s+")
