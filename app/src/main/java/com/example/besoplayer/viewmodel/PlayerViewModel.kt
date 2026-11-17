@@ -6343,6 +6343,12 @@ class PlayerViewModel @Inject constructor(
         } else {
             null
         }
+        // Xtream : le replay se cale sur l'émission telle que le serveur la connaît (lot 4b3).
+        val calage = if (fournisseur == Rattrapage.Fournisseur.XTREAM) {
+            emissionServeurXtream(account.url, username, password, item.url, program.startTime, program.endTime)
+        } else {
+            null
+        }
         return Rattrapage.adresse(
             Rattrapage.Demande(
                 urlChaine = item.url,
@@ -6352,16 +6358,31 @@ class PlayerViewModel @Inject constructor(
                 urlCompte = account.url,
                 utilisateur = username,
                 motDePasse = password,
-                debutMs = program.startTime,
-                finMs = program.endTime,
+                debutMs = calage?.let { it.debutSec * 1000 } ?: program.startTime,
+                finMs = calage?.let { it.finSec * 1000 } ?: program.endTime,
                 maintenantMs = System.currentTimeMillis(),
-                fuseauServeur = fuseauServeur
+                fuseauServeur = calage?.let { Rattrapage.fuseauDuServeur(null, it.debutLocal, it.debutSec) } ?: fuseauServeur
             )
         )
     }
 
     // Fuseau horaire annoncé par chaque serveur Xtream, lu une fois par serveur à la première demande de replay.
     private val fuseauxServeursXtream = java.util.concurrent.ConcurrentHashMap<String, java.util.TimeZone>()
+
+    // Émission du serveur Xtream qui correspond à celle choisie (lot 4b3, 17/11/2026) : le guide affiché vient
+    // souvent d'une autre source (xmltvfr.fr), dont les heures peuvent différer de celles du serveur qui enregistre.
+    private suspend fun emissionServeurXtream(urlCompte: String?, username: String, password: String, urlChaine: String, debutMs: Long, finMs: Long): Rattrapage.EmissionServeur? {
+        val base = Rattrapage.adresseDeBase(urlCompte) ?: return null
+        val id = Rattrapage.identifiantFlux(urlChaine).takeIf { it != "0" } ?: return null
+        val emissions = try {
+            xtreamRepository.getEmissionsChaine(base, username, password, id)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+        return Rattrapage.emissionCorrespondante(emissions, debutMs, finMs)
+    }
 
     private suspend fun fuseauServeurXtream(urlCompte: String?, username: String, password: String): java.util.TimeZone? {
         val base = Rattrapage.adresseDeBase(urlCompte) ?: return null

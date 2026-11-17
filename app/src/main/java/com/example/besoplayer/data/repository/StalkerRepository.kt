@@ -410,17 +410,54 @@ class StalkerRepository @Inject constructor(
 
     private fun extractJsonArray(json: JSONObject): JSONArray = json.optJSONArray("js") ?: json.optJSONArray("data") ?: json.optJSONObject("js")?.optJSONArray("data") ?: JSONArray()
 
+    // Replay (lot 4b3, 17/11/2026) : le portail ne rejoue une émission que par son numéro dans son propre guide
+    // ("auto /media/<numéro>.mpg"). Son guide se lit par jour (AAAA-MM-JJ) et par pages : le jour, la veille, le lendemain.
+    private suspend fun emissionArchiveStalker(cleanUrl: String, mac: String, chId: String, debutSec: Long, finSec: Long): com.example.besoplayer.util.Rattrapage.EmissionServeur? {
+        val jour = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("Europe/Paris") }
+        for (decalage in listOf(0L, -86400L, 86400L)) {
+            val date = jour.format(java.util.Date((debutSec + decalage) * 1000))
+            val emissions = mutableListOf<com.example.besoplayer.util.Rattrapage.EmissionServeur>()
+            var page = 1
+            var pages = 1
+            while (page <= pages && page <= 20) {
+                val url = "$cleanUrl$portalPath?type=epg&action=get_simple_data_table&ch_id=${URLEncoder.encode(chId, "UTF-8")}&date=$date&p=$page&JsHttpRequest=1-xml"
+                val res = fetchGet(url, mac, sessionToken)
+                val js = res.optJSONObject("js") ?: res
+                val data = js.optJSONArray("data") ?: break
+                if (data.length() == 0) break
+                for (i in 0 until data.length()) {
+                    val o = data.optJSONObject(i) ?: continue
+                    val debut = o.optString("start_timestamp").trim().toLongOrNull() ?: continue
+                    val fin = o.optString("stop_timestamp").trim().toLongOrNull() ?: continue
+                    val marque = o.opt("mark_archive")?.toString()?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
+                    emissions.add(com.example.besoplayer.util.Rattrapage.EmissionServeur(o.optString("id").trim(), debut, fin, null, marque?.let { it == "1" }))
+                }
+                val parPage = js.optInt("max_page_items", data.length()).coerceAtLeast(1)
+                pages = (js.optInt("total_items", 0) + parPage - 1) / parPage
+                if (emissions.isNotEmpty() && emissions.maxOf { it.debutSec } >= finSec) break
+                page++
+            }
+            com.example.besoplayer.util.Rattrapage.emissionCorrespondante(emissions.filter { it.id.isNotEmpty() }, debutSec * 1000, finSec * 1000, 0.0)?.let { return it }
+        }
+        return null
+    }
+
     suspend fun createStreamLink(baseUrl: String, mac: String, cmd: String, rawId: String, contentType: String = "itv", archiveTime: Long? = null, archiveDuration: Long? = null): Result<String> = withContext(Dispatchers.IO) {
         if (mac.isBlank()) return@withContext Result.failure(IllegalStateException("Adresse MAC manquante pour ce compte Stalker"))
         try {
             val cleanUrl = baseUrl.trim().removeSuffix("/").removeSuffix("/c")
             ensureAuthenticated(cleanUrl, mac)
 
-            val finalCmd = if (contentType == "archive" && archiveTime != null) {
-                "/media/${archiveTime}_${rawId}.mpg"
+            // Replay : numéro de l'émission dans le guide du portail (lot 4b3). Avant : "/media/<début>_<chaîne>.mpg", refusé par les portails.
+            val archiveCmd = if (contentType == "archive" && archiveTime != null) {
+                val emission = emissionArchiveStalker(cleanUrl, mac, rawId, archiveTime, archiveTime + (archiveDuration ?: 3600L))
+                    ?: return@withContext Result.failure(Exception("Émission introuvable dans le guide du portail : replay impossible"))
+                if (emission.archive == false) return@withContext Result.failure(Exception("Le portail n'a pas d'enregistrement de cette émission"))
+                "auto /media/${emission.id}.mpg"
             } else {
-                cmd
+                null
             }
+            val finalCmd = archiveCmd ?: cmd
 
             val type = when (contentType) {
                 "vod" -> "vod"
@@ -437,7 +474,7 @@ class StalkerRepository @Inject constructor(
             var streamUrl = js.optString("cmd", "").ifBlank { js.optString("url", "") }
             if (streamUrl.contains("http")) streamUrl = streamUrl.substringAfter("http").let { "http$it" }.substringBefore(" ").trim()
             if (streamUrl.isBlank() || (streamUrl.lowercase().let { it.endsWith(".png") || it.endsWith(".jpg") })) {
-                if (cmd.startsWith("http")) streamUrl = cmd.substringBefore(" ").trim() else return@withContext Result.failure(Exception("Flux introuvable"))
+                if (archiveCmd == null && cmd.startsWith("http")) streamUrl = cmd.substringBefore(" ").trim() else return@withContext Result.failure(Exception(if (archiveCmd != null) "Le portail n'a pas donné d'adresse de replay" + js.optString("error").let { if (it.isBlank()) "" else " ($it)" } else "Flux introuvable"))
             }
             Result.success(streamUrl.replace("\\/", "/").trim())
         } catch (e: Exception) { Result.failure(e) }

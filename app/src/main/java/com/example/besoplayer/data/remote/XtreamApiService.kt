@@ -98,6 +98,14 @@ interface XtreamApiService {
         @Query("action") action: String = "get_short_epg",
         @Query("stream_id") streamId: Int
     ): XtreamEpgResponse
+
+    @GET("player_api.php")
+    suspend fun getSimpleDataTable(
+        @Query("username") username: String,
+        @Query("password") password: String,
+        @Query("action") action: String = "get_simple_data_table",
+        @Query("stream_id") streamId: String
+    ): JsonElement
 }
 
 data class XtreamAuthResponse(val user_info: XtreamUserInfo?, val server_info: XtreamServerInfo?)

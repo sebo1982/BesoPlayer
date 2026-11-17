@@ -180,6 +180,46 @@ object Rattrapage {
         return null
     }
 
+    /**
+     * Une émission telle que le serveur Xtream ou le portail Stalker la connaît (lot 4b3, 17/11/2026) :
+     * pour le replay, ce sont ses heures et son numéro qui font foi, pas ceux du guide affiché.
+     * debutLocal : début à l'heure du serveur ("2026-11-17 20:00:00"), quand le serveur le donne.
+     */
+    data class EmissionServeur(
+        val id: String,
+        val debutSec: Long,
+        val finSec: Long,
+        val debutLocal: String? = null,
+        val archive: Boolean? = null
+    )
+
+    /**
+     * L'émission du serveur qui correspond à celle choisie dans le guide : la part commune la plus grande
+     * (rapportée à la durée totale des deux), puis le début le plus proche. Retenue si cette part atteint
+     * le seuil, ou si elle commence à 10 minutes près ; sinon null.
+     */
+    fun emissionCorrespondante(emissions: List<EmissionServeur>, debutMs: Long, finMs: Long, seuil: Double = 0.5): EmissionServeur? {
+        val debut = debutMs / 1000
+        val fin = finMs / 1000
+        var meilleure: EmissionServeur? = null
+        var meilleurePart = -1.0
+        var meilleurEcart = Long.MAX_VALUE
+        for (e in emissions) {
+            if (e.finSec <= e.debutSec) continue
+            val commun = minOf(e.finSec, fin) - maxOf(e.debutSec, debut)
+            val total = maxOf(e.finSec, fin) - minOf(e.debutSec, debut)
+            val part = if (commun > 0 && total > 0) commun.toDouble() / total else 0.0
+            val ecart = Math.abs(e.debutSec - debut)
+            if (!((commun > 0 && part >= seuil) || ecart <= 600)) continue
+            if (part > meilleurePart || (part == meilleurePart && ecart < meilleurEcart)) {
+                meilleure = e
+                meilleurePart = part
+                meilleurEcart = ecart
+            }
+        }
+        return meilleure
+    }
+
     private fun adresseStalker(url: String, d: Demande): String? {
         val parts = url.removePrefix("stalker://").split("|")
         if (parts.size < 4) return null

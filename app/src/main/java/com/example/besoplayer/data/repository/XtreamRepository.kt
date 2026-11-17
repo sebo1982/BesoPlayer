@@ -389,4 +389,28 @@ class XtreamRepository @Inject constructor(
     fun buildM3uUrl(baseUrl: String, username: String, password: String): String {
         return "${baseUrl.removeSuffix("/")}/get.php?username=$username&password=$password"
     }
+
+    /** Émissions du guide du serveur pour une chaîne (get_simple_data_table), heures exactes : sert à caler le replay (lot 4b3). */
+    suspend fun getEmissionsChaine(baseUrl: String, username: String, password: String, streamId: String): List<com.example.besoplayer.util.Rattrapage.EmissionServeur> = withContext(Dispatchers.IO) {
+        val json = createService(baseUrl).getSimpleDataTable(username, password, streamId = streamId)
+        val liste = if (json.isJsonObject) json.asJsonObject.get("epg_listings") else json
+        if (liste == null || !liste.isJsonArray) return@withContext emptyList()
+        liste.asJsonArray.mapNotNull { element ->
+            val o = if (element.isJsonObject) element.asJsonObject else return@mapNotNull null
+            val debut = champTexte(o, "start_timestamp")?.toLongOrNull() ?: return@mapNotNull null
+            val fin = (champTexte(o, "stop_timestamp") ?: champTexte(o, "end_timestamp"))?.toLongOrNull() ?: return@mapNotNull null
+            com.example.besoplayer.util.Rattrapage.EmissionServeur(
+                id = champTexte(o, "id").orEmpty(),
+                debutSec = debut,
+                finSec = fin,
+                debutLocal = champTexte(o, "start"),
+                archive = champTexte(o, "has_archive")?.let { it == "1" }
+            )
+        }
+    }
+
+    private fun champTexte(o: JsonObject, cle: String): String? {
+        val v = o.get(cle) ?: return null
+        return if (v.isJsonPrimitive) v.asString.trim().takeIf { it.isNotEmpty() } else null
+    }
 }
