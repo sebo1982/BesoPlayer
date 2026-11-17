@@ -1037,7 +1037,77 @@ class PlayerViewModel @Inject constructor(
 
     fun isTvChannel(item: PlaylistItem): Boolean = TitresMedia.isTvChannel(item)
 
-    val playbackProgressMap: StateFlow<Map<String, com.example.besoplayer.data.model.PlaybackProgress>> = progressDao.getAllProgress()
+    val userProfiles: StateFlow<List<com.example.besoplayer.data.model.UserProfile>> = settingsDataStore.userProfiles
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), listOf(com.example.besoplayer.data.model.UserProfile.DEFAULT_USER))
+
+    val activeProfileId: StateFlow<String> = settingsDataStore.activeProfileId
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.example.besoplayer.data.model.UserProfile.DEFAULT_USER.id)
+
+    val activeProfile: StateFlow<com.example.besoplayer.data.model.UserProfile> = combine(userProfiles, activeProfileId) { profiles, id ->
+        profiles.find { it.id == id } ?: profiles.firstOrNull() ?: com.example.besoplayer.data.model.UserProfile.DEFAULT_USER
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.example.besoplayer.data.model.UserProfile.DEFAULT_USER)
+
+    val askProfileOnStartup: StateFlow<Boolean> = settingsDataStore.askProfileOnStartup
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun setAskProfileOnStartup(ask: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setAskProfileOnStartup(ask)
+        }
+    }
+
+    fun switchProfile(profileId: String) {
+        viewModelScope.launch {
+            settingsDataStore.setActiveProfileId(profileId)
+            _favorites.value = loadFavorites(profileId)
+            _history.value = loadHistory(profileId)
+        }
+    }
+
+    fun addProfile(name: String, iconName: String = "Person", colorHex: String = "#3F51B5") {
+        viewModelScope.launch {
+            val currentProfiles = userProfiles.value.toMutableList()
+            val newProfile = com.example.besoplayer.data.model.UserProfile(
+                id = "profile_" + System.currentTimeMillis(),
+                name = name.ifBlank { "Profil ${currentProfiles.size + 1}" },
+                iconName = iconName,
+                avatarColorHex = colorHex
+            )
+            currentProfiles.add(newProfile)
+            settingsDataStore.saveUserProfiles(currentProfiles)
+            switchProfile(newProfile.id)
+        }
+    }
+
+    fun renameProfile(profileId: String, newName: String, iconName: String? = null, colorHex: String? = null) {
+        viewModelScope.launch {
+            val updated = userProfiles.value.map { profile ->
+                if (profile.id == profileId) {
+                    profile.copy(
+                        name = newName.ifBlank { profile.name },
+                        iconName = iconName ?: profile.iconName,
+                        avatarColorHex = colorHex ?: profile.avatarColorHex
+                    )
+                } else profile
+            }
+            settingsDataStore.saveUserProfiles(updated)
+        }
+    }
+
+    fun deleteProfile(profileId: String) {
+        if (profileId == com.example.besoplayer.data.model.UserProfile.DEFAULT_USER.id) return
+        viewModelScope.launch {
+            val current = userProfiles.value.filterNot { it.id == profileId }
+            settingsDataStore.saveUserProfiles(current)
+            if (activeProfileId.value == profileId) {
+                switchProfile(com.example.besoplayer.data.model.UserProfile.DEFAULT_USER.id)
+            }
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val playbackProgressMap: StateFlow<Map<String, com.example.besoplayer.data.model.PlaybackProgress>> = activeProfile
+        .flatMapLatest { profile -> progressDao.getAllProgressForProfile(profile.id) }
         .map { list -> list.associateBy { it.mediaId } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
@@ -1057,7 +1127,9 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    val seriesProgressMap: StateFlow<Map<String, List<com.example.besoplayer.data.model.PlaybackProgress>>> = progressDao.getAllProgress()
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val seriesProgressMap: StateFlow<Map<String, List<com.example.besoplayer.data.model.PlaybackProgress>>> = activeProfile
+        .flatMapLatest { profile -> progressDao.getAllProgressForProfile(profile.id) }
         .map { list -> 
             list.filter { it.seriesTitle != null }
                 .groupBy { it.seriesTitle!!.uppercase(java.util.Locale.ROOT) } 
@@ -4721,6 +4793,7 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             val universalId = getUniversalId(item)
             progressDao.saveProgress(com.example.besoplayer.data.model.PlaybackProgress(
+                profileId = activeProfile.value.id,
                 mediaId = universalId,
                 positionMs = pos,
                 durationMs = duration,
@@ -5466,9 +5539,12 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    private fun loadFavorites(): List<PlaylistItem> {
-        val json = context.getSharedPreferences("besoplayer_favorites", Context.MODE_PRIVATE)
-            .getString("favorite_items_json", null) ?: return emptyList()
+    private fun loadFavorites(profileId: String = activeProfileId.value): List<PlaylistItem> {
+        val prefKey = if (profileId == "default") "favorite_items_json" else "favorite_items_json_$profileId"
+        val prefs = context.getSharedPreferences("besoplayer_favorites", Context.MODE_PRIVATE)
+        val json = prefs.getString(prefKey, null)
+            ?: if (profileId != "default") null else prefs.getString("favorite_items_json", null)
+            ?: return emptyList()
         return try {
             gson.fromJson(json, object : TypeToken<List<PlaylistItem>>() {}.type)
         } catch (e: Exception) {
@@ -5476,17 +5552,21 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    private fun saveFavorites(favs: List<PlaylistItem>) {
+    private fun saveFavorites(favs: List<PlaylistItem>, profileId: String = activeProfileId.value) {
         val json = gson.toJson(favs)
+        val prefKey = if (profileId == "default") "favorite_items_json" else "favorite_items_json_$profileId"
         context.getSharedPreferences("besoplayer_favorites", Context.MODE_PRIVATE)
             .edit()
-            .putString("favorite_items_json", json)
+            .putString(prefKey, json)
             .apply()
     }
 
-    private fun loadHistory(): List<PlaylistItem> {
-        val json = context.getSharedPreferences("besoplayer_history", Context.MODE_PRIVATE)
-            .getString("history_items_json", null) ?: return emptyList()
+    private fun loadHistory(profileId: String = activeProfileId.value): List<PlaylistItem> {
+        val prefKey = if (profileId == "default") "history_items_json" else "history_items_json_$profileId"
+        val prefs = context.getSharedPreferences("besoplayer_history", Context.MODE_PRIVATE)
+        val json = prefs.getString(prefKey, null)
+            ?: if (profileId != "default") null else prefs.getString("history_items_json", null)
+            ?: return emptyList()
         return try {
             gson.fromJson(json, object : TypeToken<List<PlaylistItem>>() {}.type)
         } catch (e: Exception) {
@@ -5494,11 +5574,12 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    private fun saveHistory(items: List<PlaylistItem>) {
+    private fun saveHistory(items: List<PlaylistItem>, profileId: String = activeProfileId.value) {
         val json = gson.toJson(items)
+        val prefKey = if (profileId == "default") "history_items_json" else "history_items_json_$profileId"
         context.getSharedPreferences("besoplayer_history", Context.MODE_PRIVATE)
             .edit()
-            .putString("history_items_json", json)
+            .putString(prefKey, json)
             .apply()
     }
 

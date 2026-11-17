@@ -158,6 +158,18 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
     val discoveredTvs by viewModel.discoveredTvs.collectAsStateWithLifecycle()
     var showBesoLinkDialog by remember { mutableStateOf(false) }
 
+    val activeProfile by viewModel.activeProfile.collectAsStateWithLifecycle()
+    val userProfiles by viewModel.userProfiles.collectAsStateWithLifecycle()
+    val activeProfileId by viewModel.activeProfileId.collectAsStateWithLifecycle()
+    val askProfileOnStartup by viewModel.askProfileOnStartup.collectAsStateWithLifecycle()
+    var showProfileSelectionOverlay by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (askProfileOnStartup) {
+            showProfileSelectionOverlay = true
+        }
+    }
+
 
     // ========== LOGGING KEY STATE CHANGES (throttled) ==========
     LaunchedEffect(playerState) {
@@ -697,8 +709,23 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                 menuPosition = MenuPosition.TOP,
                 indexingStatuses = indexingStatuses,
                 homeFocusRequester = homeNavFocusRequester,
+                activeProfile = activeProfile,
                 onNavigate = { resetTimer(); viewModel.navigateTo(it); viewModel.showFullMenu() },
                 onDismiss = { viewModel.hideMenu() }
+            )
+        }
+
+        if (showProfileSelectionOverlay) {
+            com.example.besoplayer.ui.components.ProfileSelectionOverlay(
+                profiles = userProfiles,
+                activeProfileId = activeProfileId,
+                askProfileOnStartup = askProfileOnStartup,
+                onSelectProfile = { viewModel.switchProfile(it) },
+                onAddProfile = { name, color -> viewModel.addProfile(name = name, colorHex = color) },
+                onRenameProfile = { id, name, color -> viewModel.renameProfile(id, name, colorHex = color) },
+                onDeleteProfile = { viewModel.deleteProfile(it) },
+                onToggleAskOnStartup = { viewModel.setAskProfileOnStartup(it) },
+                onDismiss = { showProfileSelectionOverlay = false }
             )
         }
 

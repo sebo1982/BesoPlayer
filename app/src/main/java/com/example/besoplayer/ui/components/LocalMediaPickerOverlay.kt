@@ -359,11 +359,11 @@ fun LocalMediaPickerOverlay(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.VideoLibrary,
-                                contentDescription = null,
+                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                                 tint = MaterialTheme.colorScheme.primary
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                                                               Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "Sélecteur médias",
                                 fontSize = 12.sp,

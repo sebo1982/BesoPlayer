@@ -301,6 +301,54 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
+                val activeProfile by viewModel.activeProfile.collectAsStateWithLifecycle()
+                var showProfileOverlayInSettings by remember { mutableStateOf(false) }
+
+                SettingsFolder(
+                    title = "Profils Utilisateurs (${activeProfile.name})",
+                    icon = Icons.Default.SwitchAccount,
+                    isExpanded = expandedCategory == "PROFILES",
+                    onClick = { expandedCategory = if (expandedCategory == "PROFILES") null else "PROFILES" }
+                ) {
+                    Column(modifier = Modifier.padding(bottom = 16.dp)) {
+                        Text(
+                            "Chaque profil possède son propre historique de lecture et ses favoris distincts. Les comptes et radios sont partagés.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.Gray,
+                            modifier = Modifier.padding(bottom = 12.dp)
+                        )
+                        ScaledButton(
+                            onClick = { showProfileOverlayInSettings = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Icon(Icons.Default.SwitchAccount, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Changer ou gérer les profils")
+                        }
+                    }
+
+                    if (showProfileOverlayInSettings) {
+                        val userProfiles by viewModel.userProfiles.collectAsStateWithLifecycle()
+                        val activeProfileId by viewModel.activeProfileId.collectAsStateWithLifecycle()
+                        val askProfileOnStartup by viewModel.askProfileOnStartup.collectAsStateWithLifecycle()
+
+                        com.example.besoplayer.ui.components.ProfileSelectionOverlay(
+                            profiles = userProfiles,
+                            activeProfileId = activeProfileId,
+                            askProfileOnStartup = askProfileOnStartup,
+                            onSelectProfile = { viewModel.switchProfile(it) },
+                            onAddProfile = { name, color -> viewModel.addProfile(name = name, colorHex = color) },
+                            onRenameProfile = { id, name, color -> viewModel.renameProfile(id, name, colorHex = color) },
+                            onDeleteProfile = { viewModel.deleteProfile(it) },
+                            onToggleAskOnStartup = { viewModel.setAskProfileOnStartup(it) },
+                            onDismiss = { showProfileOverlayInSettings = false }
+                        )
+                    }
+                }
+            }
+
+            item {
                 SettingsFolder(
                     title = "Mes Comptes IPTV",
                     icon = Icons.Default.AccountCircle,

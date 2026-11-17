@@ -7,6 +7,10 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
+import com.example.besoplayer.data.model.UserProfile
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+
 val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
 enum class MenuPosition {
@@ -14,6 +18,8 @@ enum class MenuPosition {
 }
 
 class SettingsDataStore(private val context: Context) {
+
+    private val gson = Gson()
 
     companion object {
         val MENU_POSITION = stringPreferencesKey("menu_position")
@@ -37,6 +43,9 @@ class SettingsDataStore(private val context: Context) {
         val LAST_PLAYING_DURATION = longPreferencesKey("last_playing_duration")
         val PINNED_HOME_FOLDERS = stringSetPreferencesKey("pinned_home_folders")
         val ASPECT_RATIO_MODE = stringPreferencesKey("aspect_ratio_mode")
+        val USER_PROFILES_JSON = stringPreferencesKey("user_profiles_json")
+        val ACTIVE_PROFILE_ID = stringPreferencesKey("active_profile_id")
+        val ASK_PROFILE_ON_STARTUP = booleanPreferencesKey("ask_profile_on_startup")
     }
 
     val pinnedHomeFolders: Flow<Set<String>> = context.dataStore.data.map { prefs ->
@@ -200,5 +209,40 @@ class SettingsDataStore(private val context: Context) {
             prefs[LAST_PLAYING_POSITION] = position
             prefs[LAST_PLAYING_DURATION] = duration
         }
+    }
+
+    val activeProfileId: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[ACTIVE_PROFILE_ID] ?: UserProfile.DEFAULT_USER.id
+    }
+
+    suspend fun setActiveProfileId(id: String) {
+        context.dataStore.edit { it[ACTIVE_PROFILE_ID] = id }
+    }
+
+    val userProfiles: Flow<List<UserProfile>> = context.dataStore.data.map { prefs ->
+        val json = prefs[USER_PROFILES_JSON]
+        if (json.isNullOrBlank()) {
+            listOf(UserProfile.DEFAULT_USER)
+        } else {
+            try {
+                val type = object : TypeToken<List<UserProfile>>() {}.type
+                gson.fromJson<List<UserProfile>>(json, type) ?: listOf(UserProfile.DEFAULT_USER)
+            } catch (e: Exception) {
+                listOf(UserProfile.DEFAULT_USER)
+            }
+        }
+    }
+
+    suspend fun saveUserProfiles(profiles: List<UserProfile>) {
+        val json = gson.toJson(profiles)
+        context.dataStore.edit { it[USER_PROFILES_JSON] = json }
+    }
+
+    val askProfileOnStartup: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[ASK_PROFILE_ON_STARTUP] ?: false
+    }
+
+    suspend fun setAskProfileOnStartup(ask: Boolean) {
+        context.dataStore.edit { it[ASK_PROFILE_ON_STARTUP] = ask }
     }
 }

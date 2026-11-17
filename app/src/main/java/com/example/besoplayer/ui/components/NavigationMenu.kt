@@ -44,10 +44,21 @@ fun NavigationMenu(
     menuPosition: MenuPosition, // Conservé pour la compatibilité d'appel
     indexingStatuses: Map<Screen, String> = emptyMap(),
     homeFocusRequester: FocusRequester? = null,
+    activeProfile: com.example.besoplayer.data.model.UserProfile? = null,
     onNavigate: (Screen) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val profileColor = remember(activeProfile?.avatarColorHex) {
+        activeProfile?.avatarColorHex?.let { hex ->
+            try {
+                Color(android.graphics.Color.parseColor(hex))
+            } catch (e: Exception) {
+                null
+            }
+        }
+    }
+
     val menuItems = listOf(
         MenuItem(Screen.HOME, "Accueil", Icons.Default.Home),
         MenuItem(Screen.CHANNELS, "Chaînes", Icons.Default.LiveTv),
@@ -80,6 +91,7 @@ fun NavigationMenu(
                     MenuButton(
                         item = item,
                         selected = currentScreen == item.screen,
+                        profileColor = profileColor,
                         statusText = indexingStatuses[item.screen],
                         modifier = if (item.screen == Screen.HOME && homeFocusRequester != null) Modifier.focusRequester(homeFocusRequester) else Modifier,
                         onClick = { onNavigate(item.screen) }
@@ -94,6 +106,7 @@ fun NavigationMenu(
 private fun MenuButton(
     item: MenuItem,
     selected: Boolean,
+    profileColor: Color? = null,
     statusText: String? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
@@ -102,16 +115,16 @@ private fun MenuButton(
     
     val scale by animateFloatAsState(if (isFocused) 1.15f else 1f)
     
-    // Contraste amélioré : l'élément focalisé devient blanc sur fond primaire
-    // L'élément sélectionné (mais non focalisé) reste en couleur primaire
+    val themeColor = profileColor ?: MaterialTheme.colorScheme.primary
+
     val contentColor = when {
         isFocused -> Color.White
-        selected -> MaterialTheme.colorScheme.primary
+        selected -> themeColor
         else -> Color.White.copy(alpha = 0.6f)
     }
 
     val backgroundColor = if (isFocused) {
-        MaterialTheme.colorScheme.primary
+        themeColor
     } else {
         Color.Transparent
     }
@@ -164,12 +177,12 @@ private fun MenuButton(
                     .padding(top = 2.dp)
                     .size(4.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary)
+                    .background(themeColor)
             )
         } else {
             Spacer(modifier = Modifier.height(6.dp))
         }
-        
+
         // Indicateur d'indexation sous le texte du menu
         AnimatedVisibility(
             visible = statusText != null,
@@ -179,13 +192,13 @@ private fun MenuButton(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 LinearProgressIndicator(
                     modifier = Modifier.width(30.dp).height(2.dp).padding(top = 2.dp),
-                    color = if (isFocused) Color.White else MaterialTheme.colorScheme.primary,
+                    color = if (isFocused) Color.White else themeColor,
                     trackColor = Color.Transparent
                 )
                 Text(
                     text = "Sync...",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
-                    color = if (isFocused) Color.White else MaterialTheme.colorScheme.primary
+                    color = if (isFocused) Color.White else themeColor
                 )
             }
         }

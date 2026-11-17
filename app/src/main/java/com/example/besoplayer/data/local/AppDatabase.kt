@@ -22,7 +22,7 @@ import com.example.besoplayer.data.model.PlaylistItemFtsEntity
         PlaylistItemEntity::class,
         PlaylistItemFtsEntity::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

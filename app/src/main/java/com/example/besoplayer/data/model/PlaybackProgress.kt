@@ -1,11 +1,14 @@
 package com.example.besoplayer.data.model
 
 import androidx.room.Entity
-import androidx.room.PrimaryKey
 
-@Entity(tableName = "playback_progress")
+@Entity(
+    tableName = "playback_progress",
+    primaryKeys = ["profileId", "mediaId"]
+)
 data class PlaybackProgress(
-    @PrimaryKey val mediaId: String,
+    val profileId: String = "default",
+    val mediaId: String,
     val positionMs: Long,
     val durationMs: Long,
     val lastUpdated: Long = System.currentTimeMillis(),
