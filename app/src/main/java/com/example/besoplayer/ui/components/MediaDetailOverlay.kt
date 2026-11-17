@@ -32,6 +32,7 @@ import com.example.besoplayer.ui.WatchStatus
 import com.example.besoplayer.ui.getWatchStatus
 import com.example.besoplayer.viewmodel.MediaDetail
 import com.example.besoplayer.util.TitresMedia
+import com.example.besoplayer.util.ProchainEpisode
 
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.draw.scale
@@ -154,56 +155,9 @@ private fun findNextEpisodeToWatch(
     playbackProgressMap: Map<String, PlaybackProgress>,
     getUniversalId: (PlaylistItem) -> String
 ): PlaylistItem? {
-    if (detail.episodes.isEmpty()) return null
-
-    val seasonsAscending = detail.seasons.sortedWith(
-        compareBy<PlaylistItem> { TitresMedia.parseSeasonSortKey(it) }.thenBy { it.title }
-    )
-
-    val allEpisodesChronological = if (seasonsAscending.isNotEmpty()) {
-        seasonsAscending.flatMap { season ->
-            detail.episodes[season.title] ?: emptyList()
-        }
-    } else {
-        detail.episodes.values.flatten()
-    }
-
-    if (allEpisodesChronological.isEmpty()) return null
-
-    val inProgressEpisodes = allEpisodesChronological.filter { ep ->
-        val uId = getUniversalId(ep)
-        val progress = playbackProgressMap[uId] ?: playbackProgressMap[ep.id]
-        if (progress != null && progress.positionMs > 10000) {
-            val duration = progress.durationMs
-            duration <= 0 || progress.positionMs < (duration * 0.90f)
-        } else false
-    }
-
-    if (inProgressEpisodes.isNotEmpty()) {
-        return inProgressEpisodes.maxByOrNull { ep ->
-            val uId = getUniversalId(ep)
-            (playbackProgressMap[uId] ?: playbackProgressMap[ep.id])?.lastUpdated ?: 0L
-        } ?: inProgressEpisodes.last()
-    }
-
-    val lastFinishedIndex = allEpisodesChronological.indexOfLast { ep ->
-        val uId = getUniversalId(ep)
-        val progress = playbackProgressMap[uId] ?: playbackProgressMap[ep.id]
-        if (progress != null && progress.durationMs > 0) {
-            progress.positionMs >= (progress.durationMs * 0.90f)
-        } else false
-    }
-
-    if (lastFinishedIndex != -1) {
-        val nextIndex = lastFinishedIndex + 1
-        if (nextIndex < allEpisodesChronological.size) {
-            return allEpisodesChronological[nextIndex]
-        } else {
-            return allEpisodesChronological.last()
-        }
-    }
-
-    return allEpisodesChronological.first()
+    // Règle testée dans util/ProchainEpisode (lot 4b4) : l'épisode regardé le plus récemment décide.
+    val dansLOrdre = ProchainEpisode.dansLOrdre(detail.seasons, detail.episodes)
+    return ProchainEpisode.choisir(dansLOrdre) { ep -> playbackProgressMap[getUniversalId(ep)] ?: playbackProgressMap[ep.id] }
 }
 
 @Composable
@@ -225,6 +179,9 @@ private fun DetailContent(
     onClose: () -> Unit
 ) {
     var selectedSeason by remember(detail.item.id) { mutableStateOf("") }
+    // Tant que la personne n'a pas choisi de saison, la fiche suit l'épisode à reprendre
+    // (sur Stalker, les épisodes arrivent après les saisons).
+    var saisonTouchee by remember(detail.item.id) { mutableStateOf(false) }
     
     val sortedSeasons = remember(detail.seasons) {
         detail.seasons.sortedWith(compareByDescending<PlaylistItem> { TitresMedia.parseSeasonSortKey(it) }.thenByDescending { it.title })
@@ -243,7 +200,7 @@ private fun DetailContent(
     }
     
     LaunchedEffect(detail.item.id, sortedSeasons, nextEpisode, hasProgressInSeries) {
-        if (sortedSeasons.isNotEmpty() && (selectedSeason.isBlank() || sortedSeasons.none { it.title == selectedSeason })) {
+        if (sortedSeasons.isNotEmpty() && (!saisonTouchee || selectedSeason.isBlank() || sortedSeasons.none { it.title == selectedSeason })) {
             if (hasProgressInSeries && nextEpisode != null) {
                 val matchingSeason = sortedSeasons.find { s ->
                     val epList = detail.episodes[s.title] ?: emptyList()
@@ -267,11 +224,11 @@ private fun DetailContent(
     val updatedDetail = remember(detail, sortedSeasons) { detail.copy(seasons = sortedSeasons) }
 
     if (isTv) {
-        TvLayout(updatedDetail, playbackProgressMap, getUniversalId, selectedSeason, episodes, nextEpisode, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it }, showSearchButton, onSearch, onPlay, onPlayExternal, onDownload, onClose)
+        TvLayout(updatedDetail, playbackProgressMap, getUniversalId, selectedSeason, episodes, nextEpisode, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it; saisonTouchee = true }, showSearchButton, onSearch, onPlay, onPlayExternal, onDownload, onClose)
     } else if (isLandscape) {
-        LandscapeLayout(updatedDetail, playbackProgressMap, getUniversalId, selectedSeason, episodes, nextEpisode, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it }, showSearchButton, isFavorite, onToggleFavorite, onSearch, onPlay, onPlayExternal, onDownload, onClose)
+        LandscapeLayout(updatedDetail, playbackProgressMap, getUniversalId, selectedSeason, episodes, nextEpisode, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it; saisonTouchee = true }, showSearchButton, isFavorite, onToggleFavorite, onSearch, onPlay, onPlayExternal, onDownload, onClose)
     } else {
-        PortraitLayout(updatedDetail, playbackProgressMap, getUniversalId, selectedSeason, episodes, nextEpisode, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it }, showSearchButton, isFavorite, onToggleFavorite, onSearch, onPlay, onPlayExternal, onDownload, onClose)
+        PortraitLayout(updatedDetail, playbackProgressMap, getUniversalId, selectedSeason, episodes, nextEpisode, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it; saisonTouchee = true }, showSearchButton, isFavorite, onToggleFavorite, onSearch, onPlay, onPlayExternal, onDownload, onClose)
     }
 }
 
@@ -440,7 +397,7 @@ private fun TvLayout(
                             )
                         } else if (nextEpisode != null) {
                             TvActionButton(
-                                text = "VISIONNER LE PROCHAIN ÉPISODE",
+                                text = ProchainEpisode.libelle(nextEpisode, playbackProgressMap[getUniversalId(nextEpisode)] ?: playbackProgressMap[nextEpisode.id]),
                                 icon = Icons.Default.PlayArrow,
                                 isPrimary = true,
                                 modifier = Modifier.focusRequester(firstItemFocusRequester),
@@ -820,6 +777,9 @@ private fun LandscapeLayout(
 
                 if (detail.seasons.isNotEmpty()) {
                     item {
+                        if (nextEpisode != null && !detail.item.url.startsWith("tmdb://")) {
+                            BoutonProchainEpisode(nextEpisode, playbackProgressMap[getUniversalId(nextEpisode)] ?: playbackProgressMap[nextEpisode.id], onPlay)
+                        }
                         Text("Saisons", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
                         SeasonSelector(detail.seasons, selectedSeason, onSeasonSelect)
                         Spacer(modifier = Modifier.height(8.dp))
@@ -970,6 +930,9 @@ private fun PortraitLayout(
 
                 if (detail.seasons.isNotEmpty()) {
                     item {
+                        if (nextEpisode != null && !detail.item.url.startsWith("tmdb://")) {
+                            BoutonProchainEpisode(nextEpisode, playbackProgressMap[getUniversalId(nextEpisode)] ?: playbackProgressMap[nextEpisode.id], onPlay)
+                        }
                         Text("Saisons", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
                         SeasonSelector(detail.seasons, selectedSeason, onSeasonSelect)
                         Spacer(modifier = Modifier.height(8.dp))
@@ -1022,6 +985,26 @@ private fun PortraitLayout(
             }
         }
     }
+}
+
+/** Bouton du téléphone : reprendre ou continuer la série (règle dans util/ProchainEpisode, lot 4b4). */
+@Composable
+private fun BoutonProchainEpisode(
+    episode: PlaylistItem,
+    progression: PlaybackProgress?,
+    onPlay: (PlaylistItem) -> Unit
+) {
+    Button(
+        onClick = { onPlay(episode) },
+        modifier = Modifier.fillMaxWidth().height(48.dp),
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+    ) {
+        Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(ProchainEpisode.libelle(episode, progression), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+    }
+    Spacer(modifier = Modifier.height(16.dp))
 }
 
 @Composable
