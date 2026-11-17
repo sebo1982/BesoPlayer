@@ -102,7 +102,7 @@ interface XtreamApiService {
 
 data class XtreamAuthResponse(val user_info: XtreamUserInfo?, val server_info: XtreamServerInfo?)
 data class XtreamUserInfo(val username: String?, val password: String?, val message: String?, val auth: Int?, val status: String?, val exp_date: String?)
-data class XtreamServerInfo(val url: String?, val port: String?)
+data class XtreamServerInfo(val url: String?, val port: String?, val timezone: String? = null, val time_now: String? = null, val timestamp_now: Any? = null)
 
 data class XtreamCategory(
     @SerializedName("category_id", alternate = ["id"]) val category_id: Any?,

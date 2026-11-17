@@ -75,6 +75,8 @@ import com.example.besoplayer.util.CacheManager
 import com.example.besoplayer.util.CrashJournal
 import com.example.besoplayer.util.MessageErreur
 import com.example.besoplayer.util.TitresMedia
+import com.example.besoplayer.util.GuideProgrammes
+import com.example.besoplayer.util.Rattrapage
 import java.net.URLEncoder
 import java.util.Collections
 import java.util.LinkedHashMap
@@ -3000,10 +3002,10 @@ class PlayerViewModel @Inject constructor(
                 }
                 return
             }
-            if (program.startTime <= now) {
+            if (program.endTime <= now) { // Émission terminée : replay. En cours : direct (lot 4b2)
                 viewModelScope.launch {
                     val account = getAccountForItem(item) ?: _currentAccount.value
-                    val isSupportedAccount = account?.getAccountType() in listOf(AccountType.XTREAM, AccountType.STALKER, AccountType.ENIGMA)
+                    val isSupportedAccount = account?.getAccountType() in listOf(AccountType.XTREAM, AccountType.STALKER)
                     val hasCatchup = isSupportedAccount || !item.catchup.isNullOrBlank() || (item.catchupDays != null && item.catchupDays > 0)
                     if (hasCatchup) {
                         val catchupUrl = getCatchupUrl(item, program)
@@ -5756,11 +5758,8 @@ class PlayerViewModel @Inject constructor(
 
     private suspend fun updateEpgSnapshot() {
         val items = withContext(Dispatchers.Default) {
-            // Uniquement ce qui est potentiellement visible ou dans la playlist active
-            val base = if (_isInsideFolder.value) _currentFolderItems.value else _playlist.value
-            base.filter { !it.id.startsWith("folder_") && !it.id.startsWith("radio_") }
-                .distinctBy { it.id }
-                .take(2000) // Augmentation de la limite pour les bouquets massifs
+            // Uniquement ce qui est potentiellement visible ou dans la playlist active (util/GuideProgrammes, lot 4b2)
+            GuideProgrammes.elementsPourInstantane(_isInsideFolder.value, _currentFolderItems.value, _playlist.value)
         }
 
         if (items.isEmpty()) {
@@ -5772,7 +5771,7 @@ class PlayerViewModel @Inject constructor(
 
         withContext(Dispatchers.IO) {
             for (item in items) {
-                val channelId = item.tvgId ?: item.title
+                val channelId = GuideProgrammes.cleCanal(item)
                 epgRepository.getCurrentProgram(channelId)?.let { program ->
                     newEpgMap[item.id] = program
                 }
@@ -5792,45 +5791,9 @@ class PlayerViewModel @Inject constructor(
         val account = _currentAccount.value
         val currentAccId = account?.id
         
-        val baseItems = when {
-            _isInsideFolder.value && _currentFolderItems.value.isNotEmpty() -> {
-                val title = _currentFolderTitle.value
-                if (!title.isNullOrBlank()) {
-                    val matching = _currentFolderItems.value.filter { 
-                        it.group.equals(title, ignoreCase = true) || it.group?.contains(title, ignoreCase = true) == true 
-                    }
-                    if (matching.isNotEmpty()) matching else _currentFolderItems.value
-                } else {
-                    _currentFolderItems.value
-                }
-            }
-            _isInsideFolder.value && !_currentFolderTitle.value.isNullOrBlank() -> {
-                _playlist.value.filter { 
-                    it.group.equals(_currentFolderTitle.value, ignoreCase = true) ||
-                    it.group?.contains(_currentFolderTitle.value, ignoreCase = true) == true
-                }
-            }
-            else -> _playlist.value
-        }
-        val rawItems = if (baseItems.isNotEmpty()) baseItems else _allLiveItems.value
-
-        val activeItems = if (currentAccId != null) {
-            rawItems.filter { it.accountId == currentAccId || it.accountId == null || it.accountId == 0L }
-        } else {
-            rawItems
-        }
-            
-        val fallbackItems = if (activeItems.isNotEmpty()) activeItems else rawItems
-        val playing = _currentChannel.value
-
-        var itemsToCheck = (if (playing != null) listOf(playing) else emptyList()) + 
-                          fallbackItems + 
-                          _allLiveItems.value
-        
-        itemsToCheck = itemsToCheck
-            .filter { !it.id.startsWith("folder_") && !it.id.startsWith("radio_") }
-            .distinctBy { it.id }
-            .take(1000)
+        // Choix des chaînes du guide : calcul sorti dans util/GuideProgrammes (16/11/2026, lot 4b2).
+        val baseItems = GuideProgrammes.elementsDeBase(_isInsideFolder.value, _currentFolderItems.value, _currentFolderTitle.value, _playlist.value)
+        val itemsToCheck = GuideProgrammes.elementsAVerifier(baseItems, _allLiveItems.value, currentAccId, _currentChannel.value)
 
         if (itemsToCheck.isEmpty()) {
             if (_upcomingEpg.value.isEmpty()) {
@@ -5839,26 +5802,17 @@ class PlayerViewModel @Inject constructor(
             return
         }
 
-        val calendar = java.util.Calendar.getInstance().apply {
-            add(java.util.Calendar.DAY_OF_YEAR, -3)
-            set(java.util.Calendar.HOUR_OF_DAY, 0)
-            set(java.util.Calendar.MINUTE, 0)
-            set(java.util.Calendar.SECOND, 0)
-            set(java.util.Calendar.MILLISECOND, 0)
-        }
-        val weekStart = calendar.timeInMillis
+        val weekStart = GuideProgrammes.debutFenetre(System.currentTimeMillis())
 
         // Récupération groupée pour performance maximale
-        val channelIds = itemsToCheck.map { it.tvgId ?: it.title }
+        val channelIds = itemsToCheck.map { GuideProgrammes.cleCanal(it) }
         val epgData = withContext(Dispatchers.IO) {
             epgRepository.getProgramsForMultipleChannels(channelIds, weekStart)
         }
 
         val newUpcomingMap = mutableMapOf<PlaylistItem, List<com.example.besoplayer.data.model.EpgProgram>>()
         for (item in itemsToCheck) {
-            val key = item.tvgId ?: item.title
-            val programs = epgData[key] ?: epgData[item.title] ?: epgData[normalizeNameForEpg(item.title)] ?: emptyList()
-            newUpcomingMap[item] = programs
+            newUpcomingMap[item] = GuideProgrammes.programmesPour(item, epgData)
         }
 
         if (newUpcomingMap.isNotEmpty()) {
@@ -6371,113 +6325,63 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    // Rattrapage : l'adresse est construite par util/Rattrapage (sortie d'ici le 16/11/2026, lot 4b2).
+    // Ici, on réunit seulement le compte, les identifiants et, pour Xtream, le fuseau horaire du serveur.
     private suspend fun getCatchupUrl(item: PlaylistItem, program: com.example.besoplayer.data.model.EpgProgram): String? {
         val account = getAccountForItem(item) ?: _currentAccount.value ?: return null
         val (effUser, effPass) = getEffectiveCredentials(account)
         val username = effUser ?: ""
         val password = effPass ?: ""
-
-        if (item.url.startsWith("stalker://")) {
-            val parts = item.url.removePrefix("stalker://").split("|")
-            val baseUrl = parts[0]
-            val mac = parts[1]
-            val cmd = parts[2]
-            val rawId = parts[3]
-            val startSec = program.startTime / 1000
-            val durationSec = (program.endTime - program.startTime) / 1000
-            
-            // Format: stalker://baseUrl|mac|cmd|rawId|archive|startSec|durationSec
-            return "stalker://$baseUrl|$mac|$cmd|$rawId|archive|$startSec|$durationSec"
+        val fournisseur = when (account.getAccountType()) {
+            AccountType.STALKER -> Rattrapage.Fournisseur.STALKER
+            AccountType.XTREAM -> Rattrapage.Fournisseur.XTREAM
+            AccountType.ENIGMA -> Rattrapage.Fournisseur.ENIGMA
+            else -> Rattrapage.Fournisseur.M3U
         }
-
-        // Case 1: M3U with catchupSource
-        if (!item.catchupSource.isNullOrBlank()) {
-            val startSec = program.startTime / 1000
-            val endSec = program.endTime / 1000
-            val durationSec = (program.endTime - program.startTime) / 1000
-            val nowSec = System.currentTimeMillis() / 1000
-            val offsetSec = nowSec - startSec
-
-            var resolved = item.catchupSource
-                .replace("\${start}", startSec.toString())
-                .replace("{utc}", startSec.toString())
-                .replace("\${end}", endSec.toString())
-                .replace("{utcend}", endSec.toString())
-                .replace("\${duration}", durationSec.toString())
-                .replace("{duration}", durationSec.toString())
-                .replace("\${offset}", offsetSec.toString())
-                .replace("{offset}", offsetSec.toString())
-                .replace("\${timestamp}", nowSec.toString())
-                .replace("\${now}", nowSec.toString())
-
-            val cal = java.util.Calendar.getInstance().apply { timeInMillis = program.startTime }
-            val year = cal.get(java.util.Calendar.YEAR).toString()
-            val month = String.format("%02d", cal.get(java.util.Calendar.MONTH) + 1)
-            val day = String.format("%02d", cal.get(java.util.Calendar.DAY_OF_MONTH))
-            val hour = String.format("%02d", cal.get(java.util.Calendar.HOUR_OF_DAY))
-            val minute = String.format("%02d", cal.get(java.util.Calendar.MINUTE))
-            val second = String.format("%02d", cal.get(java.util.Calendar.SECOND))
-
-            resolved = resolved
-                .replace("{Y}", year)
-                .replace("{m}", month)
-                .replace("{d}", day)
-                .replace("{H}", hour)
-                .replace("{M}", minute)
-                .replace("{S}", second)
-
-            resolved = resolved.replace("\${username}", username)
-            resolved = resolved.replace("\${password}", password)
-            
-            val streamId = extractQueryParam(item.url, "stream_id") 
-            ?: extractQueryParam(item.url, "id") 
-            ?: item.url.substringAfterLast("/").substringBefore(".").takeIf { it.toIntOrNull() != null } 
-            ?: "0"
-            resolved = resolved.replace("\${id}", streamId).replace("{id}", streamId)
-
-            return if (resolved.startsWith("?")) {
-                item.url + resolved
-            } else {
-                resolved
-            }
+        val fuseauServeur = if (fournisseur == Rattrapage.Fournisseur.XTREAM) {
+            fuseauServeurXtream(account.url, username, password)
+        } else {
+            null
         }
+        return Rattrapage.adresse(
+            Rattrapage.Demande(
+                urlChaine = item.url,
+                mode = item.catchup,
+                modele = item.catchupSource,
+                fournisseur = fournisseur,
+                urlCompte = account.url,
+                utilisateur = username,
+                motDePasse = password,
+                debutMs = program.startTime,
+                finMs = program.endTime,
+                maintenantMs = System.currentTimeMillis(),
+                fuseauServeur = fuseauServeur
+            )
+        )
+    }
 
-        // Case 2: Xtream Codes account (and no specific catchupSource)
-        if (account.getAccountType() == AccountType.XTREAM) {
-            val baseUrl = extractBaseUrl(account.url) ?: ""
-            val streamId = extractQueryParam(item.url, "stream_id") 
-            ?: extractQueryParam(item.url, "id") 
-            ?: item.url.substringAfterLast("/").substringBefore(".").takeIf { it.toIntOrNull() != null } 
-            ?: "0"
-            val durationMin = (program.endTime - program.startTime) / 60000
-            
-            val dateFormat = java.text.SimpleDateFormat("yyyy-MM-dd:HH-mm", java.util.Locale.US)
-            dateFormat.timeZone = java.util.TimeZone.getTimeZone("UTC") // UTC time for Xtream servers
-            val startTimeStr = dateFormat.format(java.util.Date(program.startTime))
-            
-            return "${baseUrl.removeSuffix("/")}/timeshift/$username/$password/$durationMin/$startTimeStr/$streamId.ts"
+    // Fuseau horaire annoncé par chaque serveur Xtream, lu une fois par serveur à la première demande de replay.
+    private val fuseauxServeursXtream = java.util.concurrent.ConcurrentHashMap<String, java.util.TimeZone>()
+
+    private suspend fun fuseauServeurXtream(urlCompte: String?, username: String, password: String): java.util.TimeZone? {
+        val base = Rattrapage.adresseDeBase(urlCompte) ?: return null
+        fuseauxServeursXtream[base]?.let { return it }
+        val info = try {
+            withContext(Dispatchers.IO) { xtreamRepository.authenticate(base, username, password).getOrNull()?.server_info }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
         }
-
-        // Case 3: Standard M3U fallback
-        val type = account.getAccountType()
-        if ((type == AccountType.M3U || type == AccountType.ENIGMA) && item.url.contains("username=") && item.url.contains("password=")) {
-            val u = extractQueryParam(item.url, "username") ?: extractQueryParam(account.url, "username") ?: ""
-            val p = extractQueryParam(item.url, "password") ?: extractQueryParam(account.url, "password") ?: ""
-            val baseUrl = extractBaseUrl(item.url) ?: extractBaseUrl(account.url) ?: ""
-            val streamId = extractQueryParam(item.url, "stream_id") 
-            ?: extractQueryParam(item.url, "id") 
-            ?: item.url.substringAfterLast("/").substringBefore(".").takeIf { it.toIntOrNull() != null } 
-            ?: "0"
-            val durationMin = (program.endTime - program.startTime) / 60000
-            
-            val dateFormat = java.text.SimpleDateFormat("yyyy-MM-dd:HH-mm", java.util.Locale.US)
-            dateFormat.timeZone = java.util.TimeZone.getDefault()
-            val startTimeStr = dateFormat.format(java.util.Date(program.startTime))
-            
-            return "${baseUrl.removeSuffix("/")}/timeshift/$u/$p/$durationMin/$startTimeStr/$streamId.ts"
+        if (info == null) return null
+        val horodatage = when (val v = info.timestamp_now) {
+            is Number -> v.toLong()
+            is String -> v.trim().toLongOrNull()
+            else -> null
         }
-
-        return null
+        val fuseau = Rattrapage.fuseauDuServeur(info.timezone, info.time_now, horodatage) ?: return null
+        fuseauxServeursXtream[base] = fuseau
+        return fuseau
     }
 
     private fun extractQueryParam(url: String, param: String): String? {
