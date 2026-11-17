@@ -86,6 +86,19 @@ class TitresMediaTest {
     }
 
     @Test
+    fun triSaisonsOrdreDecroissant() {
+        val s1 = PlaylistItem(title = "Saison 1", seasonNumber = "1", id = "s_1", url = "folder://1")
+        val s2 = PlaylistItem(title = "Saison 2", seasonNumber = "2", id = "s_2", url = "folder://2")
+        val s11 = PlaylistItem(title = "Saison 11", seasonNumber = "11", id = "s_11", url = "folder://11")
+        val s6 = PlaylistItem(title = "Star Academy S06", id = "s_6", url = "folder://6")
+
+        val seasons = listOf(s1, s2, s11, s6)
+        val sorted = seasons.sortedWith(compareByDescending<PlaylistItem> { TitresMedia.parseSeasonSortKey(it) }.thenByDescending { it.title })
+
+        assertEquals(listOf(s11, s6, s2, s1), sorted)
+    }
+
+    @Test
     fun episodeLuDansLeTitre() {
         assertEquals("02", TitresMedia.parseEpisodeNumber("Breaking Bad S01E02"))
         assertEquals("05", TitresMedia.parseEpisodeNumber("Lost 2x05"))

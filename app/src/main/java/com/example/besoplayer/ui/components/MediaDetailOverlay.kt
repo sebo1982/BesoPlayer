@@ -31,6 +31,7 @@ import com.example.besoplayer.data.model.PlaybackProgress
 import com.example.besoplayer.ui.WatchStatus
 import com.example.besoplayer.ui.getWatchStatus
 import com.example.besoplayer.viewmodel.MediaDetail
+import com.example.besoplayer.util.TitresMedia
 
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.draw.scale
@@ -148,6 +149,63 @@ fun MediaDetailOverlay(
     }
 }
 
+private fun findNextEpisodeToWatch(
+    detail: MediaDetail,
+    playbackProgressMap: Map<String, PlaybackProgress>,
+    getUniversalId: (PlaylistItem) -> String
+): PlaylistItem? {
+    if (detail.episodes.isEmpty()) return null
+
+    val seasonsAscending = detail.seasons.sortedWith(
+        compareBy<PlaylistItem> { TitresMedia.parseSeasonSortKey(it) }.thenBy { it.title }
+    )
+
+    val allEpisodesChronological = if (seasonsAscending.isNotEmpty()) {
+        seasonsAscending.flatMap { season ->
+            detail.episodes[season.title] ?: emptyList()
+        }
+    } else {
+        detail.episodes.values.flatten()
+    }
+
+    if (allEpisodesChronological.isEmpty()) return null
+
+    val inProgressEpisodes = allEpisodesChronological.filter { ep ->
+        val uId = getUniversalId(ep)
+        val progress = playbackProgressMap[uId] ?: playbackProgressMap[ep.id]
+        if (progress != null && progress.positionMs > 10000) {
+            val duration = progress.durationMs
+            duration <= 0 || progress.positionMs < (duration * 0.90f)
+        } else false
+    }
+
+    if (inProgressEpisodes.isNotEmpty()) {
+        return inProgressEpisodes.maxByOrNull { ep ->
+            val uId = getUniversalId(ep)
+            (playbackProgressMap[uId] ?: playbackProgressMap[ep.id])?.lastUpdated ?: 0L
+        } ?: inProgressEpisodes.last()
+    }
+
+    val lastFinishedIndex = allEpisodesChronological.indexOfLast { ep ->
+        val uId = getUniversalId(ep)
+        val progress = playbackProgressMap[uId] ?: playbackProgressMap[ep.id]
+        if (progress != null && progress.durationMs > 0) {
+            progress.positionMs >= (progress.durationMs * 0.90f)
+        } else false
+    }
+
+    if (lastFinishedIndex != -1) {
+        val nextIndex = lastFinishedIndex + 1
+        if (nextIndex < allEpisodesChronological.size) {
+            return allEpisodesChronological[nextIndex]
+        } else {
+            return allEpisodesChronological.last()
+        }
+    }
+
+    return allEpisodesChronological.first()
+}
+
 @Composable
 private fun DetailContent(
     detail: MediaDetail,
@@ -168,20 +226,52 @@ private fun DetailContent(
 ) {
     var selectedSeason by remember(detail.item.id) { mutableStateOf("") }
     
-    LaunchedEffect(detail.seasons) {
-        if (detail.seasons.isNotEmpty() && (selectedSeason.isBlank() || detail.seasons.none { it.title == selectedSeason })) {
-            selectedSeason = detail.seasons.first().title
+    val sortedSeasons = remember(detail.seasons) {
+        detail.seasons.sortedWith(compareByDescending<PlaylistItem> { TitresMedia.parseSeasonSortKey(it) }.thenByDescending { it.title })
+    }
+
+    val nextEpisode = remember(detail, playbackProgressMap) {
+        findNextEpisodeToWatch(detail, playbackProgressMap, getUniversalId)
+    }
+
+    val hasProgressInSeries = remember(detail, playbackProgressMap) {
+        detail.episodes.values.flatten().any { ep ->
+            val uId = getUniversalId(ep)
+            val progress = playbackProgressMap[uId] ?: playbackProgressMap[ep.id]
+            progress != null && progress.positionMs > 10000
+        }
+    }
+    
+    LaunchedEffect(detail.item.id, sortedSeasons, nextEpisode, hasProgressInSeries) {
+        if (sortedSeasons.isNotEmpty() && (selectedSeason.isBlank() || sortedSeasons.none { it.title == selectedSeason })) {
+            if (hasProgressInSeries && nextEpisode != null) {
+                val matchingSeason = sortedSeasons.find { s ->
+                    val epList = detail.episodes[s.title] ?: emptyList()
+                    epList.any { it.id == nextEpisode.id || it.url == nextEpisode.url }
+                }
+                selectedSeason = matchingSeason?.title ?: sortedSeasons.first().title
+            } else {
+                val itemSeasonNum = detail.item.seasonNumber ?: TitresMedia.parseSeasonNumber(detail.item.title, detail.item.group, detail.item.id)
+                val matchingSeason = if (!itemSeasonNum.isNullOrBlank()) {
+                    sortedSeasons.find { s ->
+                        val sNum = s.seasonNumber ?: TitresMedia.parseSeasonNumber(s.title, s.group, s.id)
+                        sNum == itemSeasonNum
+                    }
+                } else null
+                selectedSeason = matchingSeason?.title ?: sortedSeasons.first().title
+            }
         }
     }
     
     val episodes = detail.episodes[selectedSeason] ?: emptyList()
+    val updatedDetail = remember(detail, sortedSeasons) { detail.copy(seasons = sortedSeasons) }
 
     if (isTv) {
-        TvLayout(detail, playbackProgressMap, getUniversalId, selectedSeason, episodes, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it }, showSearchButton, onSearch, onPlay, onPlayExternal, onDownload, onClose)
+        TvLayout(updatedDetail, playbackProgressMap, getUniversalId, selectedSeason, episodes, nextEpisode, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it }, showSearchButton, onSearch, onPlay, onPlayExternal, onDownload, onClose)
     } else if (isLandscape) {
-        LandscapeLayout(detail, playbackProgressMap, getUniversalId, selectedSeason, episodes, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it }, showSearchButton, isFavorite, onToggleFavorite, onSearch, onPlay, onPlayExternal, onDownload, onClose)
+        LandscapeLayout(updatedDetail, playbackProgressMap, getUniversalId, selectedSeason, episodes, nextEpisode, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it }, showSearchButton, isFavorite, onToggleFavorite, onSearch, onPlay, onPlayExternal, onDownload, onClose)
     } else {
-        PortraitLayout(detail, playbackProgressMap, getUniversalId, selectedSeason, episodes, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it }, showSearchButton, isFavorite, onToggleFavorite, onSearch, onPlay, onPlayExternal, onDownload, onClose)
+        PortraitLayout(updatedDetail, playbackProgressMap, getUniversalId, selectedSeason, episodes, nextEpisode, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it }, showSearchButton, isFavorite, onToggleFavorite, onSearch, onPlay, onPlayExternal, onDownload, onClose)
     }
 }
 
@@ -231,6 +321,7 @@ private fun TvLayout(
     getUniversalId: (PlaylistItem) -> String,
     selectedSeason: String,
     episodes: List<PlaylistItem>,
+    nextEpisode: PlaylistItem?,
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
     onSeasonSelect: (String) -> Unit,
@@ -347,13 +438,13 @@ private fun TvLayout(
                                 modifier = Modifier.focusRequester(firstItemFocusRequester),
                                 onClick = { onSearch(detail.item) }
                             )
-                        } else if (episodes.isNotEmpty()) {
+                        } else if (nextEpisode != null) {
                             TvActionButton(
                                 text = "VISIONNER LE PROCHAIN ÉPISODE",
                                 icon = Icons.Default.PlayArrow,
                                 isPrimary = true,
                                 modifier = Modifier.focusRequester(firstItemFocusRequester),
-                                onClick = { onPlay(episodes.first()) }
+                                onClick = { onPlay(nextEpisode) }
                             )
                         }
                         
@@ -643,6 +734,7 @@ private fun LandscapeLayout(
     getUniversalId: (PlaylistItem) -> String,
     selectedSeason: String,
     episodes: List<PlaylistItem>,
+    nextEpisode: PlaylistItem?,
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
     onSeasonSelect: (String) -> Unit,
@@ -793,6 +885,7 @@ private fun PortraitLayout(
     getUniversalId: (PlaylistItem) -> String,
     selectedSeason: String,
     episodes: List<PlaylistItem>,
+    nextEpisode: PlaylistItem?,
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
     onSeasonSelect: (String) -> Unit,

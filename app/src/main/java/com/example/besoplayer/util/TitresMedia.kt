@@ -118,6 +118,26 @@ object TitresMedia {
         return null
     }
 
+    /**
+     * Calcule la clé numérique de tri d'une saison pour afficher les saisons dans l'ordre décroissant
+     * (de la plus récente à la plus ancienne).
+     */
+    fun parseSeasonSortKey(item: PlaylistItem): Int {
+        val fromProp = item.seasonNumber?.toIntOrNull()
+        if (fromProp != null) return fromProp
+
+        val fromParse = parseSeasonNumber(item.title, item.group, item.id)?.toIntOrNull()
+        if (fromParse != null) return fromParse
+
+        val fromId = item.id.substringAfterLast("_").toIntOrNull()
+        if (fromId != null) return fromId
+
+        val fromTitleDigits = item.title.filter { it.isDigit() }.toIntOrNull()
+        if (fromTitleDigits != null) return fromTitleDigits
+
+        return 0
+    }
+
     fun parseEpisodeNumber(title: String): String {
         for (p in EPISODE_PATTERNS) {
             val m = p.find(title)

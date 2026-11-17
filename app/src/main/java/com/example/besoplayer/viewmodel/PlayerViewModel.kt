@@ -3602,7 +3602,7 @@ class PlayerViewModel @Inject constructor(
                                 seriesId = seriesIdStr,
                                 seriesTitle = item.seriesTitle ?: item.title
                             ))
-                            detail = detail.copy(seasons = seasonsList.distinctBy { it.id }.sortedBy { it.id.substringAfterLast("_").toIntOrNull() ?: 0 }, episodes = episodesMap)
+                            detail = detail.copy(seasons = seasonsList.distinctBy { it.id }.sortedWith(compareByDescending<PlaylistItem> { TitresMedia.parseSeasonSortKey(it) }.thenByDescending { it.title }), episodes = episodesMap)
                         }
                     } else if (isMovieItem(item)) {
                         val vodId = if (item.id.contains("xtream_vod_")) item.id.substringAfter("xtream_vod_").substringAfter("_") else item.id.substringAfterLast("_")
@@ -3637,7 +3637,7 @@ class PlayerViewModel @Inject constructor(
                                     accountId = account.id,
                                     seasonNumber = season
                                 )
-                            }.sortedBy { it.title }
+                            }.sortedWith(compareByDescending<PlaylistItem> { TitresMedia.parseSeasonSortKey(it) }.thenByDescending { it.title })
 
                         val episodesMap = mutableMapOf<String, List<PlaylistItem>>()
                         seasons.forEach { seasonFolder ->
@@ -3677,7 +3677,8 @@ class PlayerViewModel @Inject constructor(
                                         seasonNumber = it.id.substringAfterLast("_")
                                     ) 
                                 }
-                                detail = detail.copy(seasons = mappedSeasons)
+                                val sortedStalkerSeasons = mappedSeasons.sortedWith(compareByDescending<PlaylistItem> { TitresMedia.parseSeasonSortKey(it) }.thenByDescending { it.title })
+                                detail = detail.copy(seasons = sortedStalkerSeasons)
                                 val episodesMap = java.util.concurrent.ConcurrentHashMap<String, List<PlaylistItem>>()
                                 kotlinx.coroutines.coroutineScope {
                                     mappedSeasons.map { seasonFolder ->
@@ -4047,7 +4048,7 @@ class PlayerViewModel @Inject constructor(
                             accountId = account.id,
                             seasonNumber = season
                         )
-                    }.sortedBy { it.title }
+                    }.sortedWith(compareByDescending<PlaylistItem> { TitresMedia.parseSeasonSortKey(it) }.thenByDescending { it.title })
                 _currentFolderItems.value = seasons
             }
             folder.id.startsWith("folder_m3u_series_season_") -> {
@@ -4121,7 +4122,7 @@ class PlayerViewModel @Inject constructor(
                         accountId = account.id, seasonNumber = sNum
                     )
                 } else null
-            } ?: emptyList()
+            }?.sortedWith(compareByDescending<PlaylistItem> { TitresMedia.parseSeasonSortKey(it) }.thenByDescending { it.title }) ?: emptyList()
         } else if (folder.id.contains("_season_")) {
             val seriesIdStr = folder.seriesId ?: extractTechnicalId(folder.id, "folder_series_season_", account.id)
             val seasonNum = folder.id.substringAfterLast("_")
