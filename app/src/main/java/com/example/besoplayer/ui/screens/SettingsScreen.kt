@@ -1,3 +1,5 @@
+@file:androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+
 package com.example.besoplayer.ui.screens
 
 import androidx.compose.animation.*
@@ -56,7 +58,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.foundation.border
 import com.example.besoplayer.util.DeviceUtils
 
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class, androidx.media3.common.util.UnstableApi::class)
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun SettingsScreen(
     viewModel: PlayerViewModel,

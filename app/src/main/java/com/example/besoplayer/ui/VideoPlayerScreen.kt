@@ -2,7 +2,7 @@ package com.example.besoplayer.ui
 
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.media3.common.util.UnstableApi
 import com.example.besoplayer.ui.screens.MainPlayerScreen
 import com.example.besoplayer.viewmodel.PlayerViewModel

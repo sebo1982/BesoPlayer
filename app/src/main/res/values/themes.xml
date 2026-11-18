@@ -3,6 +3,6 @@
     <style name="Theme.BesoPlayer" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="android:windowFullscreen">true</item>
         <item name="android:windowNoTitle">true</item>
-        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <!-- L'affichage sous l'encoche (Android 8.1 et plus) est réglé dans values-v27/themes.xml. -->
     </style>
 </resources>

@@ -1,3 +1,5 @@
+@file:androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+
 package com.example.besoplayer.ui.components
 
 import androidx.compose.animation.animateColorAsState
@@ -34,13 +36,11 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.C
-import androidx.media3.common.util.UnstableApi
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.besoplayer.viewmodel.PlayerViewModel
 import com.example.besoplayer.viewmodel.AspectRatioMode
 import kotlinx.coroutines.delay
 
-@OptIn(UnstableApi::class)
 @Composable
 fun TvPlaybackControls(
     player: Player,
@@ -184,7 +184,6 @@ fun TvPlaybackControls(
     }
 }
 
-@OptIn(UnstableApi::class)
 @Composable
 fun TvTrackSelectionDialog(
     player: Player,

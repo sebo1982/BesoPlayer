@@ -54,3 +54,12 @@
 
 # Hilt
 -keep class dagger.hilt.** { *; }
+
+# Version finale : journaux de mise au point retirés (Log.v, Log.d, Log.i).
+# Ils écrivaient des adresses de flux, identifiants compris, dans le journal du téléphone.
+# Les avertissements et les erreurs (Log.w, Log.e) restent, pour le diagnostic.
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}

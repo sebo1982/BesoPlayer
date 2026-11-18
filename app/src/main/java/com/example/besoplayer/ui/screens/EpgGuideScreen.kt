@@ -25,8 +25,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import com.example.besoplayer.data.model.EpgProgram
 import com.example.besoplayer.data.model.PlaylistItem
 import com.example.besoplayer.ui.components.ScaledIconButton
@@ -76,6 +78,12 @@ fun EpgGuideScreen(
     
     val horizontalScrollState = rememberScrollState()
     val density = LocalDensity.current
+
+    // Jour visible, recalculé seulement quand il change (pas à chaque image du défilement).
+    val dayPxWidth = with(density) { dayWidth.toPx() }
+    val currentVisibleDayIndex by remember(dayPxWidth, days.size) {
+        derivedStateOf { (horizontalScrollState.value / dayPxWidth).toInt().coerceIn(0, days.size - 1) }
+    }
 
     LaunchedEffect(upcomingEpg) {
         if (upcomingEpg.isNotEmpty() && horizontalScrollState.value == 0) {
@@ -143,10 +151,7 @@ fun EpgGuideScreen(
                 val date = days[index]
                 val isToday = index == 3 // Aujourd'hui est à l'index 3 (après 3 jours passés)
                 
-                // Déterminer si ce jour est celui actuellement "visible" (approximativement)
-                val scrollValue = horizontalScrollState.value
-                val dayPxWidth = with(density) { dayWidth.toPx() }
-                val currentVisibleDayIndex = (scrollValue / dayPxWidth).toInt().coerceIn(0, days.size - 1)
+                // Ce jour est-il celui actuellement "visible" (approximativement)
                 val isSelected = index == currentVisibleDayIndex
 
                 FilterChip(
@@ -262,14 +267,15 @@ fun EpgGuideScreen(
                 if (now >= weekStart && now < weekStart + (days.size * 86400000L)) {
                     val minutesSinceStart = (now - weekStart) / 60000
                     val offsetPx = with(density) { (minutesSinceStart.toFloat() * minuteWidth.value).dp.toPx() }
-                    val scrollPx = horizontalScrollState.value.toFloat()
-                    
+                    val channelColumnPx = with(density) { channelColumnWidth.toPx() }
+
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
                             .width(2.dp)
                             .padding(top = 30.dp)
-                            .offset(x = channelColumnWidth + with(density) { (offsetPx - scrollPx).toDp() })
+                            // Défilement lu au placement, pas à la composition : la grille ne se redessine plus à chaque image.
+                            .offset { IntOffset((channelColumnPx + offsetPx - horizontalScrollState.value).roundToInt(), 0) }
                             .background(Color.Red)
                     )
                 }
