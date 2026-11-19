@@ -73,6 +73,7 @@ import java.io.FileOutputStream
 import com.example.besoplayer.util.DeviceUtils
 import com.example.besoplayer.util.CacheManager
 import com.example.besoplayer.util.CrashJournal
+import com.example.besoplayer.util.Identifiants
 import com.example.besoplayer.util.MessageErreur
 import com.example.besoplayer.util.TitresMedia
 import com.example.besoplayer.util.GuideProgrammes
@@ -3972,7 +3973,7 @@ class PlayerViewModel @Inject constructor(
                 
                 val (effUser, effPass) = getEffectiveCredentials(account)
 
-                val listResult: List<PlaylistItem> = when {
+                val listeBrute: List<PlaylistItem> = when {
                     account.getAccountType() == AccountType.XTREAM -> {
                         loadXtreamFolderItems(account, folder, type, effUser, effPass)
                     }
@@ -3983,6 +3984,8 @@ class PlayerViewModel @Inject constructor(
                         loadStalkerFolderItems(account, folder, type)
                     }
                 }
+                // Deux éléments au même identifiant font planter la liste de l'écran (plantage du 19/11/2026)
+                val listResult = Identifiants.sansDoublons(listeBrute, "Ouverture du dossier ${folder.id}")
 
                 if (_isInsideFolder.value) {
                     if (folderItemsStack.size >= 8) folderItemsStack.removeAt(0)

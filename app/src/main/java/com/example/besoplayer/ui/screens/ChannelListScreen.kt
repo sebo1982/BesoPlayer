@@ -53,6 +53,7 @@ import com.example.besoplayer.ui.getWatchStatus
 import com.example.besoplayer.ui.getSeriesWatchStatus
 import com.example.besoplayer.viewmodel.MediaDetail
 import com.example.besoplayer.util.DeviceUtils
+import com.example.besoplayer.util.Identifiants
 import kotlinx.coroutines.launch
 
 @androidx.media3.common.util.UnstableApi
@@ -104,11 +105,16 @@ fun ChannelListScreen(
     val pendingFocusId by viewModel.pendingFocusId.collectAsStateWithLifecycle()
     val isWorkInProgress by viewModel.isWorkInProgress.collectAsStateWithLifecycle()
     
+    // Chaque ligne de la liste a son identifiant pour clé : un doublon ferait planter l'écran (19/11/2026)
+    val elementsHorsDossiers = remember(channels) {
+        Identifiants.sansDoublons(channels.filter { !it.id.startsWith("folder_") })
+    }
     val groupedChannels = remember(channels, groupedChannelsInput) {
-        groupedChannelsInput ?: channels.filter { !it.id.startsWith("folder_") }.groupBy { it.group ?: "Liste" }
+        groupedChannelsInput?.mapValues { Identifiants.sansDoublons(it.value) }
+            ?: elementsHorsDossiers.groupBy { it.group ?: "Liste" }
     }
     val folders = remember(channels, foldersInput) {
-        foldersInput ?: channels.filter { it.id.startsWith("folder_") }
+        Identifiants.sansDoublons(foldersInput ?: channels.filter { it.id.startsWith("folder_") })
     }
     val expandedGroups = remember(channels) {
         val map = mutableStateMapOf<String, Boolean>()
@@ -314,8 +320,8 @@ fun ChannelListScreen(
                 } else if (targetFocusId != null) {
                     val isSearching = searchQuery.isNotBlank() && isSearchExpanded
                     val isInsideFolderOrSearching = onBackToFolders != null || isSearching
-                    val flatList = channels.filter { !it.id.startsWith("folder_") }
-                    
+                    val flatList = elementsHorsDossiers
+
                     val lazyIdx = findAndPrepareLazyColumnIndex(
                         targetId = targetFocusId,
                         folders = folders,
@@ -365,7 +371,7 @@ fun ChannelListScreen(
                         if (targetId != null) {
                             val isSearching = searchQuery.isNotBlank() && isSearchExpanded
                             val isInsideFolderOrSearching = onBackToFolders != null || isSearching
-                            val flatList = channels.filter { !it.id.startsWith("folder_") }
+                            val flatList = elementsHorsDossiers
                             val lazyIdx = findAndPrepareLazyColumnIndex(
                                 targetId = targetId,
                                 folders = folders,
@@ -651,7 +657,7 @@ fun ChannelListScreen(
                 if (groupedChannels.isNotEmpty()) {
                     val isSearching = searchQuery.isNotBlank() && isSearchExpanded
                     if (onBackToFolders != null || isSearching) {
-                        items(channels.filter { !it.id.startsWith("folder_") }, key = { it.id }) { channel ->
+                        items(elementsHorsDossiers, key = { it.id }) { channel ->
                             val uId = getUniversalId(channel)
                             val watchStatus = getWatchStatus(playbackProgressMap[uId] ?: playbackProgressMap[channel.id])
                             ChannelItem(

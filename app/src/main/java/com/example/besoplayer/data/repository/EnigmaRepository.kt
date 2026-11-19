@@ -320,6 +320,9 @@ class EnigmaRepository @Inject constructor(
                             if (streamId.isBlank() && playlistUrl.isNotBlank()) {
                                 streamId = extractIdFromUrl(playlistUrl)
                             }
+                            if (streamId.isBlank()) {
+                                streamId = com.example.besoplayer.util.Identifiants.deSecours(playlistUrl.ifBlank { "$catId|$title" })
+                            }
                             streams.add(XtreamVodStream(
                                 name = decodeBase64(title),
                                 stream_id = streamId,
@@ -370,7 +373,10 @@ class EnigmaRepository @Inject constructor(
                     org.xmlpull.v1.XmlPullParser.END_TAG -> {
                         if (parser.name == "channel" || parser.name == "series") {
                             if (sId.isBlank() && playlistUrl.isNotBlank()) {
-                                sId = extractIdFromUrl(playlistUrl)
+                                sId = extractIdFromUrl(playlistUrl, com.example.besoplayer.util.Identifiants.CLES_SERIE)
+                            }
+                            if (sId.isBlank()) {
+                                sId = com.example.besoplayer.util.Identifiants.deSecours(playlistUrl.ifBlank { "$catId|$title" })
                             }
                             series.add(XtreamSeries(
                                 name = decodeBase64(title),
@@ -393,19 +399,11 @@ class EnigmaRepository @Inject constructor(
         return series
     }
 
-    private fun extractIdFromUrl(url: String): String {
+    // Numéro lu dans l'adresse : paramètres d'abord (series_id, stream_id…), puis …/553596.ts.
+    // Avant le 19/11/2026, une adresse …/enigma2.php?…&series_id=N donnait « enigma2 » pour toutes les séries.
+    private fun extractIdFromUrl(url: String, cles: List<String> = com.example.besoplayer.util.Identifiants.CLES_FLUX): String {
         return try {
-            if (url.contains("stream_id=")) {
-                url.substringAfter("stream_id=").substringBefore("&")
-            } else {
-                // Pour les URLs de type .../553596.ts
-                val lastPart = url.substringAfterLast("/")
-                if (lastPart.contains(".")) {
-                    lastPart.substringBefore(".")
-                } else {
-                    lastPart
-                }
-            }
+            com.example.besoplayer.util.Identifiants.depuisAdresse(url, cles)
         } catch (e: Exception) {
             ""
         }
