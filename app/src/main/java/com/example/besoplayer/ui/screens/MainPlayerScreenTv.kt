@@ -9,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -34,6 +35,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.onFocusedBoundsChanged
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.zIndex
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -92,6 +95,12 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
     val rootFocusRequester = remember { FocusRequester() }
     val sidebarFocusRequester = remember { FocusRequester() }
     val contentFocusRequester = remember { FocusRequester() }
+    // Une cible par entrée du menu de gauche, et l'état du focus dans le contenu (PassageCurseur, 21/11/2026)
+    val menuFocusRequesters = remember { com.example.besoplayer.util.PassageCurseur.ENTREES.associateWith { FocusRequester() } }
+    val focusContenu = remember { com.example.besoplayer.util.EtatFocus() }
+    // Entrée du menu qui a le curseur, et la dernière qui l'a eu : c'est là qu'il revient depuis le contenu
+    val entreeMenu = remember { com.example.besoplayer.util.EntreeFocalisee() }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val playbackFocusRequester = remember { FocusRequester() }
     val skipIntroFocusRequester = remember { FocusRequester() }
 
@@ -148,6 +157,51 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
     var showExitConfirmation by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
+
+    // Ramène un curseur perdu (sur la racine invisible) : d'abord l'entrée ouverte du menu, toujours affichée
+    // avec le menu, puis un vrai déplacement vers la droite pour entrer dans le contenu. S'il n'y entre pas,
+    // il reste visible sur le menu.
+    fun ramenerCurseur() {
+        scope.launch {
+            kotlinx.coroutines.delay(50)
+            val entree = menuFocusRequesters[entreeMenu.retour(currentScreen)]
+            try { entree?.requestFocus() } catch (_: Exception) { return@launch }
+            kotlinx.coroutines.delay(80)
+            try { contentFocusRequester.requestFocus() } catch (_: Exception) {}
+            kotlinx.coroutines.delay(150)
+            if (!focusContenu.actif) {
+                try { entree?.requestFocus() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    // Filet de sécurité : curseur dans le contenu mais sur aucun élément visible (pas de position à l'écran)
+    // pendant une demi-seconde : retour sur l'entrée ouverte du menu, où il se voit toujours.
+    val surveillanceCurseur = remember { object { var job: kotlinx.coroutines.Job? = null } }
+    fun surveillerCurseurVisible() {
+        if (surveillanceCurseur.job?.isActive == true) return
+        surveillanceCurseur.job = scope.launch {
+            kotlinx.coroutines.delay(500)
+            if (focusContenu.actif && !focusContenu.visible) {
+                // Un nouvel essai par la règle d'entrée de l'écran, puis le menu s'il le faut
+                // (en repassant par le menu : une demande à un écran qui croit déjà avoir le curseur ne fait rien)
+                Log.w("TV", "Curseur : dans le contenu sans élément visible, nouvel essai")
+                val entree = menuFocusRequesters[entreeMenu.retour(currentScreen)]
+                try { entree?.requestFocus() } catch (_: Exception) {}
+                kotlinx.coroutines.delay(80)
+                try { contentFocusRequester.requestFocus() } catch (_: Exception) {}
+                kotlinx.coroutines.delay(500)
+                if (focusContenu.actif && !focusContenu.visible) {
+                    Log.w("TV", "Curseur : toujours invisible, retour au menu")
+                    try { entree?.requestFocus() } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
+    // Taille de la fenêtre, pour savoir si l'élément qui a le curseur est bien à l'écran
+    val vueAndroid = androidx.compose.ui.platform.LocalView.current
+
     BackHandler(enabled = true) {
         val handled = viewModel.handleBack()
         if (!handled) {
@@ -157,14 +211,14 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                 (context as? Activity)?.finish()
             }
         } else {
-            // Si le retour a été géré, forcer le focus sur le contenu
+            // Si le retour a été géré, poser le focus sur le contenu, en insistant tant qu'aucun élément ne l'a
+            // (un seul essai après 200 ms laissait parfois le curseur nulle part, voir PassageCurseur)
             scope.launch {
                 delay(200)
-                try {
-                    contentFocusRequester.requestFocus()
-                } catch (e: Exception) {
-                    Log.e("TV", "Focus request failed after back", e)
-                }
+                com.example.besoplayer.util.PassageCurseur.insister(
+                    aLeFocus = { focusContenu.actif },
+                    demander = { contentFocusRequester.requestFocus() }
+                )
             }
         }
     }
@@ -190,6 +244,16 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            // La racine elle-même prend le curseur en plein écran (touches de lecture). Menu affiché, ce curseur
+            // est invisible et les flèches ne le font pas repartir : on le ramène sur l'entrée ouverte du menu,
+            // puis dans le contenu (21/11/2026, PassageCurseur).
+            .onFocusChanged { etat ->
+                if (etat.isFocused) {
+                    val menuAffiche = isSplitMode || (isMenuVisible && isMenuContentVisible)
+                    Log.w("TV", "Curseur : racine${if (menuAffiche) ", menu affiché : je le ramène" else ""}")
+                    if (menuAffiche) ramenerCurseur()
+                }
+            }
             .focusRequester(rootFocusRequester)
             .focusable()
             .onKeyEvent { event ->
@@ -273,11 +337,16 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
             }
         ) {
             AndroidView(
-                factory = { ctx -> 
-                    PlayerView(ctx).apply { 
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
                         player = exoPlayer
-                        useController = false 
-                    } 
+                        useController = false
+                        // Le lecteur ne prend jamais le curseur : les touches passent par la racine Compose.
+                        // Sinon un focus perdu pouvait tomber sur lui, où les flèches ne font rien (21/11/2026).
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                        descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    }
                 },
                 update = { view ->
                     if (view.player != exoPlayer) {
@@ -307,6 +376,60 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
             }
         }
 
+        // Menu de gauche : quand le curseur y entre depuis l'extérieur (flèche gauche depuis le contenu, écran qui
+        // vise « Accueil » par left = sidebarFocusRequester, filets de sécurité), il va DIRECTEMENT sur la dernière
+        // entrée où il se trouvait, ou sur l'entrée de l'écran ouvert (PassageCurseur.entreeDeRetour).
+        // La demande est faite dans la règle d'entrée elle-même, sans attendre : Compose (1.12.1, FocusTargetNode.
+        // fetchCustomEnterOrExit) voit le curseur changer de cible et abandonne l'entrée qu'il visait, qui ne
+        // s'allume donc jamais (Sébastien, 21/11/2026 : « le curseur passe par un menu intermédiaire »).
+        // Les déplacements haut et bas DANS le menu ne passent pas par cette règle. Si la demande échoue,
+        // l'entrée choisie par Compose garde le curseur. Ordre voulu : règle, puis groupe (elle s'applique au groupe).
+        val retourMenu = Modifier
+            .focusProperties {
+                onEnter = {
+                    val cible = menuFocusRequesters[entreeMenu.retour(currentScreen)]
+                    try { cible?.requestFocus() } catch (_: Exception) {}
+                }
+            }
+            .focusGroup()
+
+        // Contenu à droite du menu : on suit son focus (PassageCurseur). La flèche gauche qui en sort est
+        // dirigée par la règle d'entrée du menu (retourMenu) ; filet 60 ms plus tard si le curseur s'est perdu.
+        @OptIn(ExperimentalFoundationApi::class)
+        val suiviFocusContenu = Modifier
+            // Position à l'écran de l'élément du contenu qui a le curseur (filet de sécurité ci-dessus)
+            .onFocusedBoundsChanged { coordonnees ->
+                val r = coordonnees?.takeIf { it.isAttached }?.boundsInRoot()
+                val visible = r != null && r.width > 1f && r.height > 1f && r.right > 0f && r.bottom > 0f &&
+                    r.left < vueAndroid.width && r.top < vueAndroid.height
+                focusContenu.visible = visible
+                if (!visible && focusContenu.actif && surveillanceCurseur.job?.isActive != true) surveillerCurseurVisible()
+            }
+            .onFocusChanged {
+                val vientDEntrer = it.hasFocus && !focusContenu.actif
+                focusContenu.actif = it.hasFocus
+                if (!it.hasFocus) focusContenu.visible = false
+                // Une seule surveillance à la fois : son propre nouvel essai ne doit pas la relancer
+                // (constaté le 21/11 : boucle d'essais toutes les 0,6 s sur l'accueil, curseur qui clignote)
+                if (vientDEntrer && surveillanceCurseur.job?.isActive != true) surveillerCurseurVisible()
+            }
+            .onKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft) {
+                    if (focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Left)) {
+                        scope.launch {
+                            delay(60)
+                            // Seulement si le curseur n'est ni dans le contenu ni sur le menu : sinon la règle
+                            // d'entrée l'a déjà posé au bon endroit, et le redemander le ferait sauter.
+                            if (!focusContenu.actif && entreeMenu.ecran == null) {
+                                Log.w("TV", "Curseur : sorti du contenu sans être sur le menu, je le ramène")
+                                try { menuFocusRequesters[entreeMenu.retour(currentScreen)]?.requestFocus() } catch (_: Exception) {}
+                            }
+                        }
+                    }
+                    true
+                } else false
+            }
+
         // 2. Interface TV : Menu Complet
         if (isSplitMode) {
             // Mode Split : Menu complet à gauche (500.dp sur fond noir opaque)
@@ -317,12 +440,15 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                     .background(Color.Black)
             ) {
                 Row(modifier = Modifier.fillMaxSize()) {
-                    // Sidebar de navigation
-                    Box(modifier = Modifier.fillMaxHeight()) {
+                    // Sidebar de navigation (règle d'entrée : retour direct sur la bonne entrée)
+                    Box(modifier = Modifier.fillMaxHeight().then(retourMenu)) {
                         TvNavigationRail(
                             viewModel = viewModel,
                             sidebarFocusRequester = sidebarFocusRequester,
-                            contentFocusRequester = contentFocusRequester
+                            contentFocusRequester = contentFocusRequester,
+                            menuFocusRequesters = menuFocusRequesters,
+                            focusContenu = focusContenu,
+                            entreeFocalisee = entreeMenu
                         )
                     }
 
@@ -330,6 +456,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                     Box(modifier = Modifier
                         .fillMaxSize()
                         .padding(PaddingValues(start = 0.dp, top = 8.dp, bottom = 8.dp, end = 8.dp))
+                        .then(suiviFocusContenu)
                     ) {
                         TvMenuContent(
                             currentScreen = currentScreen,
@@ -355,12 +482,21 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                     // Sidebar de navigation
                     Box(modifier = Modifier
                         .fillMaxHeight()
-                        .focusProperties { canFocus = !isGlobalSearchOpen && selectedMediaDetail == null }
+                        // Règle d'entrée du menu (retour direct sur la bonne entrée), AVANT le blocage : le blocage
+                        // placé après le groupe s'applique ainsi toujours aux entrées elles-mêmes, comme avant
+                        .then(retourMenu)
+                        // Bloque seulement (recherche ou fiche ouverte) : « canFocus = vrai » ici rendait le cadre
+                        // de l'écran enfant lui-même sélectionnable, à la place de ses éléments (curseur invisible,
+                        // 21/11/2026 : les propriétés d'un parent s'appliquent après celles du focusGroup de l'enfant)
+                        .focusProperties { if (isGlobalSearchOpen || selectedMediaDetail != null) canFocus = false }
                     ) {
                         TvNavigationRail(
                             viewModel = viewModel,
                             sidebarFocusRequester = sidebarFocusRequester,
-                            contentFocusRequester = contentFocusRequester
+                            contentFocusRequester = contentFocusRequester,
+                            menuFocusRequesters = menuFocusRequesters,
+                            focusContenu = focusContenu,
+                            entreeFocalisee = entreeMenu
                         )
                     }
 
@@ -368,7 +504,11 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                     Box(modifier = Modifier
                         .fillMaxSize()
                         .padding(16.dp)
-                        .focusProperties { canFocus = !isGlobalSearchOpen && selectedMediaDetail == null }
+                        // Bloque seulement (recherche ou fiche ouverte) : « canFocus = vrai » ici rendait le cadre
+                        // de l'écran enfant lui-même sélectionnable, à la place de ses éléments (curseur invisible,
+                        // 21/11/2026 : les propriétés d'un parent s'appliquent après celles du focusGroup de l'enfant)
+                        .focusProperties { if (isGlobalSearchOpen || selectedMediaDetail != null) canFocus = false }
+                        .then(suiviFocusContenu)
                     ) {
                         TvMenuContent(
                             currentScreen = currentScreen,
@@ -394,7 +534,8 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                     .fillMaxSize()
                     .padding(bottom = 48.dp)
                     .focusProperties {
-                        canFocus = !isGlobalSearchOpen && selectedMediaDetail == null
+                        // Bloque seulement, sans rendre sélectionnable le cadre de la barre de lecture (21/11/2026)
+                        if (isGlobalSearchOpen || selectedMediaDetail != null) canFocus = false
                         up = if (showSkipIntro) skipIntroFocusRequester else FocusRequester.Default
                     },
                 contentAlignment = Alignment.BottomCenter
@@ -721,19 +862,57 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
 fun TvNavigationRail(
     viewModel: PlayerViewModel,
     sidebarFocusRequester: FocusRequester,
-    contentFocusRequester: FocusRequester
+    contentFocusRequester: FocusRequester,
+    menuFocusRequesters: Map<Screen, FocusRequester>,
+    focusContenu: com.example.besoplayer.util.EtatFocus,
+    // Entrée du menu qui a le curseur (null si aucune) : on cesse d'insister si la personne bouge dans le menu.
+    // Tenue par MainPlayerScreenTv, dont la règle d'entrée du menu ramène le curseur sur la dernière entrée.
+    entreeFocalisee: com.example.besoplayer.util.EntreeFocalisee
 ) {
     val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    
-    val onNavItemClick = { s: Screen ->
-        viewModel.navigateTo(s)
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+
+    // Passe le curseur au contenu en vérifiant qu'il s'y pose vraiment (PassageCurseur, 21/11/2026), au lieu de
+    // l'ancien right = contentFocusRequester sans vérification. En dernier recours, il reste visible sur le menu.
+    fun passerAuContenu(depuis: Screen, attente: Long) {
         scope.launch {
-            kotlinx.coroutines.delay(150)
-            try { contentFocusRequester.requestFocus() } catch (e: Exception) {}
+            if (attente > 0) kotlinx.coroutines.delay(attente)
+            val entree = menuFocusRequesters[depuis]
+            val fini = com.example.besoplayer.util.PassageCurseur.insister(
+                aLeFocus = {
+                    val ailleurs = entreeFocalisee.ecran
+                    focusContenu.actif || (ailleurs != null && ailleurs != depuis)
+                },
+                // Le cadre de l'écran applique sa règle d'entrée (HomeDashboard, ChannelListScreen, SettingsScreen,
+                // AccountMenuScreen) : c'est elle qui choisit le bon élément.
+                demander = { contentFocusRequester.requestFocus() },
+                // 3 s : pendant un chargement, l'écran retient le curseur sur le menu (jusqu'à 2,5 s, util/MemoireCurseur)
+                // puis le prend dès que ses lignes arrivent. L'insistance cesse dès qu'on bouge dans le menu.
+                essais = 30
+            )
+            if (!fini) {
+                Log.w("TV", "Curseur : le contenu n'a pas pris le focus, il reste sur le menu")
+                try { entree?.requestFocus() } catch (_: Exception) {}
+            }
         }
     }
-    
+
+    val onNavItemClick = { s: Screen ->
+        viewModel.navigateTo(s)
+        passerAuContenu(s, 150)
+    }
+
+    val entrees = listOf(
+        Triple(Screen.HOME, Icons.Default.Home, "Accueil"),
+        Triple(Screen.CHANNELS, Icons.Default.LiveTv, "Chaînes"),
+        Triple(Screen.MOVIES, Icons.Default.Movie, "Films"),
+        Triple(Screen.SERIES, Icons.Default.Tv, "Séries"),
+        Triple(Screen.RADIO, Icons.Default.Radio, "Radio"),
+        Triple(Screen.ACCOUNTS, Icons.Default.AccountCircle, "Comptes"),
+        Triple(Screen.SETTINGS, Icons.Default.Settings, "Réglages")
+    )
+
     NavigationRail(
         containerColor = Color.Transparent,
         contentColor = Color.White,
@@ -742,65 +921,25 @@ fun TvNavigationRail(
             .fillMaxHeight()
     ) {
         Spacer(Modifier.height(16.dp))
-        
-        TvNavigationItem(
-            selected = currentScreen == Screen.HOME,
-            icon = Icons.Default.Home,
-            label = "Accueil",
-            onClick = { onNavItemClick(Screen.HOME) },
-            modifier = Modifier.focusRequester(sidebarFocusRequester),
-            contentFocusRequester = contentFocusRequester
-        )
-        
-        TvNavigationItem(
-            selected = currentScreen == Screen.CHANNELS,
-            icon = Icons.Default.LiveTv,
-            label = "Chaînes",
-            onClick = { onNavItemClick(Screen.CHANNELS) },
-            contentFocusRequester = contentFocusRequester
-        )
-        
-        TvNavigationItem(
-            selected = currentScreen == Screen.MOVIES,
-            icon = Icons.Default.Movie,
-            label = "Films",
-            onClick = { onNavItemClick(Screen.MOVIES) },
-            contentFocusRequester = contentFocusRequester
-        )
 
-        TvNavigationItem(
-            selected = currentScreen == Screen.SERIES,
-            icon = Icons.Default.Tv,
-            label = "Séries",
-            onClick = { onNavItemClick(Screen.SERIES) },
-            contentFocusRequester = contentFocusRequester
-        )
-
-        TvNavigationItem(
-            selected = currentScreen == Screen.RADIO,
-            icon = Icons.Default.Radio,
-            label = "Radio",
-            onClick = { onNavItemClick(Screen.RADIO) },
-            contentFocusRequester = contentFocusRequester
-        )
-        
-        Spacer(Modifier.weight(1f))
-
-        TvNavigationItem(
-            selected = currentScreen == Screen.ACCOUNTS,
-            icon = Icons.Default.AccountCircle,
-            label = "Comptes",
-            onClick = { onNavItemClick(Screen.ACCOUNTS) },
-            contentFocusRequester = contentFocusRequester
-        )
-        
-        TvNavigationItem(
-            selected = currentScreen == Screen.SETTINGS,
-            icon = Icons.Default.Settings,
-            label = "Réglages",
-            onClick = { onNavItemClick(Screen.SETTINGS) },
-            contentFocusRequester = contentFocusRequester
-        )
+        entrees.forEach { (ecran, icone, libelle) ->
+            if (ecran == Screen.ACCOUNTS) Spacer(Modifier.weight(1f))
+            val cible = menuFocusRequesters.getValue(ecran)
+            TvNavigationItem(
+                selected = currentScreen == ecran,
+                icon = icone,
+                label = libelle,
+                onClick = { onNavItemClick(ecran) },
+                onDroite = { passerAuContenu(ecran, 0) },
+                onFocusChange = { focalise ->
+                    if (focalise) entreeFocalisee.prise(ecran, currentScreen)
+                    else entreeFocalisee.quittee(ecran)
+                },
+                // « Accueil » garde aussi la cible historique du menu (sidebarFocusRequester, utilisée ailleurs)
+                modifier = if (ecran == Screen.HOME) Modifier.focusRequester(sidebarFocusRequester).focusRequester(cible)
+                           else Modifier.focusRequester(cible)
+            )
+        }
     }
 }
 
@@ -811,7 +950,8 @@ fun TvNavigationItem(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    contentFocusRequester: FocusRequester
+    onDroite: () -> Unit,
+    onFocusChange: (Boolean) -> Unit = {}
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by androidx.compose.animation.core.animateFloatAsState(if (isFocused) 1.2f else 1f)
@@ -826,10 +966,15 @@ fun TvNavigationItem(
         onClick = onClick,
         modifier = modifier
             .scale(scale)
-            .focusProperties {
-                right = contentFocusRequester
+            // Flèche droite : passage vérifié vers le contenu (PassageCurseur), au lieu de right = contentFocusRequester
+            // qui confiait le focus au cadre de l'écran et le perdait quand l'élément visé n'était pas prêt
+            .onPreviewKeyEvent { event ->
+                if (event.key == Key.DirectionRight) {
+                    if (event.type == KeyEventType.KeyDown) onDroite()
+                    true
+                } else false
             }
-            .onFocusChanged { isFocused = it.isFocused }
+            .onFocusChanged { isFocused = it.isFocused; onFocusChange(it.isFocused) }
             .padding(horizontal = 8.dp, vertical = 4.dp)
             .background(containerColor, RoundedCornerShape(12.dp))
             .then(

@@ -142,6 +142,9 @@ dependencies {
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.appcompat:appcompat:1.8.0")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    // Codes QR fabriqués sur l'appareil (jumelage BesoLink, Trakt), au lieu du service en ligne api.qrserver.com.
+    // Project Nayuki, licence MIT, sans dépendance. Version figée : ne pas monter sans relire le code.
+    implementation("io.nayuki:qrcodegen:1.8.0")
     
     // UI TV (si nécessaire)
     implementation("androidx.tv:tv-foundation:1.0.0")

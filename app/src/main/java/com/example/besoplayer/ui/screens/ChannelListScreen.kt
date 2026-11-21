@@ -48,6 +48,7 @@ import com.example.besoplayer.data.model.EpgProgram
 import com.example.besoplayer.data.model.PlaybackProgress
 import com.example.besoplayer.ui.components.ChannelItem
 import com.example.besoplayer.ui.components.ScaledIconButton
+import com.example.besoplayer.ui.components.memoireCurseur
 import com.example.besoplayer.ui.WatchStatus
 import com.example.besoplayer.ui.getWatchStatus
 import com.example.besoplayer.ui.getSeriesWatchStatus
@@ -132,6 +133,11 @@ fun ChannelListScreen(
     val epgFocusRequester = remember { FocusRequester() }
     val clearHistoryFocusRequester = remember { FocusRequester() }
     val listFocusRequester = remember { FocusRequester() }
+    // Lignes affichées, par identifiant, pour y poser le curseur sans attendre (util/MemoireCurseur, 21/11/2026)
+    val memoireListe = remember { com.example.besoplayer.ui.components.MemoireCurseurTele() }
+    val entreeDifferee = remember { com.example.besoplayer.util.EntreeDifferee() }
+    // Liste encore vide : un premier chargement chez le fournisseur prend environ 1,5 s sur la Bravia (Films, 21/11)
+    val entreeChargement = remember { com.example.besoplayer.util.EntreeDifferee(delaiMs = 2_500L) }
 
     var isSearchExpanded by remember { mutableStateOf(searchQuery.isNotBlank()) }
     var showSearchHistory by remember { mutableStateOf(false) }
@@ -354,42 +360,77 @@ fun ChannelListScreen(
         }
     }
     
+    // Règle d'entrée de la liste : la ligne retenue pour ce dossier (getFocusForContext), sinon la chaîne en cours,
+    // sinon la première. 21/11/2026 (Sébastien : « il repasse toujours par le premier item avant de se rendre sur le
+    // dernier ») : si la ligne est déjà à l'écran, le curseur y va TOUT DE SUITE (demande faite dans la règle même,
+    // Compose abandonne l'élément qu'il visait) ; sinon la liste défile puis la ligne est demandée, en retenant le
+    // curseur où il est (cancelFocusChange) pour qu'aucun autre élément ne s'allume entre-temps (EntreeDifferee
+    // borne cette attente). Posée sur le groupe de l'écran (entrée depuis le menu) ET, comme avant, sur ses enfants
+    // directs (entrée dans la liste depuis l'en-tête).
+    val entreeListe: androidx.compose.ui.focus.FocusEnterExitScope.() -> Unit = {
+        val savedId = viewModel.getFocusForContext(screenTitle)
+        val activeId = currentChannel?.id
+        val targetId = when {
+            savedId != null && (folders.any { it.id == savedId } || channels.any { it.id == savedId } || (savedId.startsWith("group_") && groupedChannels.containsKey(savedId.removePrefix("group_")))) -> savedId
+            activeId != null && channels.any { it.id == activeId } -> activeId
+            else -> folders.firstOrNull()?.id ?: channels.firstOrNull()?.id
+        }
+        val maintenant = android.os.SystemClock.uptimeMillis()
+        val pose = targetId != null && memoireListe.restaurer(targetId) { it.demander() }
+        // Attente de chargement : liste vide, ou ligne introuvable pendant qu'un chargement tourne (constaté le 21/11 à
+        // l'ouverture de Films par OK : le bouton « actualiser » s'allumait 0,5 s, la liste se remplissant 1,5 s plus
+        // tard). Le curseur reste sur le menu, au plus 2,5 s (entreeChargement) ; MainPlayerScreenTv redemande
+        // l'entrée, qui trouvera alors la bonne ligne. isWorkInProgress reste vrai longtemps (travail de fond, trace
+        // du 21/11) : il ne sert qu'en dernier recours, jamais quand la ligne est trouvée et peut défiler.
+        fun attendreChargement(): Boolean =
+            entreeChargement.decider(CHARGEMENT_LISTE, maintenant) != com.example.besoplayer.util.EntreeDifferee.Decision.LAISSER
+        if (pose) {
+            entreeDifferee.terminer()
+            entreeChargement.terminer()
+        } else if (targetId == null) {
+            if (attendreChargement()) cancelFocusChange()
+        } else {
+            run {
+                val isSearching = searchQuery.isNotBlank() && isSearchExpanded
+                val isInsideFolderOrSearching = onBackToFolders != null || isSearching
+                val flatList = elementsHorsDossiers
+                val lazyIdx = findAndPrepareLazyColumnIndex(
+                    targetId = targetId,
+                    folders = folders,
+                    groupedChannels = groupedChannels,
+                    expandedGroups = expandedGroups,
+                    isInsideFolderOrSearching = isInsideFolderOrSearching,
+                    flatChannels = flatList
+                )
+                val retenir = when (entreeDifferee.decider(targetId, maintenant)) {
+                    com.example.besoplayer.util.EntreeDifferee.Decision.LANCER -> {
+                        // On remet la cible à zéro puis on la repose une fois la liste en place, pour que l'élément
+                        // demande le focus même si la même cible était restée posée sans avoir été appliquée.
+                        localFocusTargetId = null
+                        scope.launch {
+                            if (lazyIdx >= 0) listState.scrollToItem(lazyIdx)
+                            kotlinx.coroutines.delay(50)
+                            localFocusTargetId = targetId
+                        }
+                        lazyIdx >= 0
+                    }
+                    com.example.besoplayer.util.EntreeDifferee.Decision.ATTENDRE -> lazyIdx >= 0
+                    com.example.besoplayer.util.EntreeDifferee.Decision.LAISSER -> false
+                }
+                if (retenir || (isWorkInProgress && attendreChargement())) cancelFocusChange()
+            }
+        }
+        // Sinon (rien à retenir) : Compose choisit, comme avant
+    }
+
     Row(
         modifier = modifier
             .fillMaxSize()
+            // Règle d'entrée AVANT focusGroup : elle s'applique au groupe de l'écran (entrée depuis le menu)
+            .focusProperties { if (isTv) onEnter = entreeListe }
             .focusGroup()
-            .focusProperties {
-                if (isTv) {
-                    onEnter = {
-                        val savedId = viewModel.getFocusForContext(screenTitle)
-                        val activeId = currentChannel?.id
-                        val targetId = when {
-                            savedId != null && (folders.any { it.id == savedId } || channels.any { it.id == savedId } || (savedId.startsWith("group_") && groupedChannels.containsKey(savedId.removePrefix("group_")))) -> savedId
-                            activeId != null && channels.any { it.id == activeId } -> activeId
-                            else -> folders.firstOrNull()?.id ?: channels.firstOrNull()?.id
-                        }
-                        if (targetId != null) {
-                            val isSearching = searchQuery.isNotBlank() && isSearchExpanded
-                            val isInsideFolderOrSearching = onBackToFolders != null || isSearching
-                            val flatList = elementsHorsDossiers
-                            val lazyIdx = findAndPrepareLazyColumnIndex(
-                                targetId = targetId,
-                                folders = folders,
-                                groupedChannels = groupedChannels,
-                                expandedGroups = expandedGroups,
-                                isInsideFolderOrSearching = isInsideFolderOrSearching,
-                                flatChannels = flatList
-                            )
-                            if (lazyIdx >= 0) {
-                                scope.launch { listState.scrollToItem(lazyIdx) }
-                            }
-                            localFocusTargetId = targetId
-                        } else {
-                            try { listFocusRequester.requestFocus() } catch (_: Exception) {}
-                        }
-                    }
-                }
-            }
+            // Et après : à ses enfants directs, dont la liste (entrée depuis l'en-tête), comme avant
+            .focusProperties { if (isTv) onEnter = entreeListe }
     ) {
         Column(
             modifier = Modifier
@@ -649,7 +690,8 @@ fun ChannelListScreen(
                             onLongClick = { selectedFolderForMenu = item },
                             onFocus = { onFocusItem(item); viewModel.saveFocusForContext(screenTitle, item.id) },
                             shouldRequestFocus = item.id == localFocusTargetId,
-                            onFocusApplied = { localFocusTargetId = null }
+                            onFocusApplied = { localFocusTargetId = null; entreeDifferee.terminer() },
+                            modifier = Modifier.memoireCurseur(memoireListe, item.id)
                         )
                     }
                 }
@@ -672,7 +714,8 @@ fun ChannelListScreen(
                                 onLongClick = { onItemLongClick?.invoke(channel, screenTitle.contains("HISTORIQUE", ignoreCase = true) || screenTitle.contains("Dernières", ignoreCase = true)) },
                                 onFocus = { onFocusItem(channel); viewModel.saveFocusForContext(screenTitle, channel.id) },
                                 shouldRequestFocus = channel.id == localFocusTargetId,
-                                onFocusApplied = { localFocusTargetId = null }
+                                onFocusApplied = { localFocusTargetId = null; entreeDifferee.terminer() },
+                                modifier = Modifier.memoireCurseur(memoireListe, channel.id)
                             )
                         }
                     } else {
@@ -684,7 +727,8 @@ fun ChannelListScreen(
                                     count = groupChannels.size, 
                                     isExpanded = isExpanded, 
                                     onClick = { expandedGroups[group] = !isExpanded; viewModel.saveFocusForContext(screenTitle, "group_$group") },
-                                    onLongClick = { selectedGroupForMenu = group }
+                                    onLongClick = { selectedGroupForMenu = group },
+                                    modifier = Modifier.memoireCurseur(memoireListe, "group_$group")
                                 )
                             }
                             if (isExpanded) {
@@ -704,7 +748,8 @@ fun ChannelListScreen(
                                         onLongClick = { onItemLongClick?.invoke(channel, screenTitle.contains("HISTORIQUE", ignoreCase = true) || screenTitle.contains("Dernières", ignoreCase = true)) },
                                         onFocus = { onFocusItem(channel); viewModel.saveFocusForContext(screenTitle, channel.id) },
                                         shouldRequestFocus = channel.id == localFocusTargetId,
-                                        onFocusApplied = { localFocusTargetId = null }
+                                        onFocusApplied = { localFocusTargetId = null; entreeDifferee.terminer() },
+                                        modifier = Modifier.memoireCurseur(memoireListe, channel.id)
                                     )
                                 }
                             }
@@ -833,6 +878,9 @@ fun ChannelListScreen(
     }
 }
 
+/** Cible du garde-fou d'entrée quand la liste est encore vide (EntreeDifferee). */
+private const val CHARGEMENT_LISTE = "__chargement_liste__"
+
 @Composable
 fun FolderItem(
     folder: PlaylistItem, 
@@ -843,7 +891,8 @@ fun FolderItem(
     onClick: () -> Unit,
     onFocus: (() -> Unit)? = null,
     shouldRequestFocus: Boolean = false,
-    onFocusApplied: () -> Unit = {}
+    onFocusApplied: () -> Unit = {},
+    modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
@@ -853,7 +902,7 @@ fun FolderItem(
             onFocus?.invoke()
         }
     }
-    
+
     LaunchedEffect(shouldRequestFocus) {
         if (shouldRequestFocus) {
             try {
@@ -864,7 +913,7 @@ fun FolderItem(
     }
 
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp, horizontal = 4.dp)
+        modifier = modifier.fillMaxWidth().padding(vertical = 2.dp, horizontal = 4.dp)
             .focusRequester(focusRequester)
             .onFocusChanged { isFocused = it.isFocused }
             .scale(if (isFocused) 1.05f else 1f)
@@ -934,11 +983,12 @@ private fun FolderHeader(
     count: Int, 
     isExpanded: Boolean, 
     onClick: () -> Unit,
-    onLongClick: (() -> Unit)? = null
+    onLongClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp, horizontal = 4.dp)
+        modifier = modifier.fillMaxWidth().padding(vertical = 2.dp, horizontal = 4.dp)
             .onFocusChanged { isFocused = it.isFocused }
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyUp && isFocused) {

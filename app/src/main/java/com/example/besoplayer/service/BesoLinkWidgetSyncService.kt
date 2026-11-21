@@ -55,9 +55,10 @@ class BesoLinkWidgetSyncService : Service() {
         const val ACTION_NOTIF_COMMAND = "com.example.besoplayer.action.NOTIF_COMMAND"
         const val EXTRA_COMMAND_KEY = "extra_command_key"
 
-        // Interrogation de la télé toutes les 5 s ; arrêt après 3 min sans réponse
-        // (télé éteinte, autre réseau ou aucune télé reliée)
-        private const val INTERVALLE_MS = 5_000L
+        // Interrogation de la télé une fois par minute (avant : toutes les 5 s, mesure du 21/11/2026) :
+        // la télé prévient d'elle-même à chaque changement, la question dit seulement « j'écoute ».
+        // Arrêt après 3 min sans réponse (télé éteinte, autre réseau ou aucune télé reliée)
+        private val INTERVALLE_MS = com.example.besoplayer.util.RythmeBesoLink.QUESTION_ARRIERE_PLAN_MS
         private const val SANS_REPONSE_MAX_MS = 3 * 60_000L
     }
 

@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SettingsRemote
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +49,7 @@ import com.example.besoplayer.data.model.PlaylistItem
 import com.example.besoplayer.data.model.TmdbItem
 import com.example.besoplayer.ui.components.*
 import com.example.besoplayer.util.DeviceUtils
+import com.example.besoplayer.ui.components.memoireCurseur
 import com.example.besoplayer.ui.WatchStatus
 import com.example.besoplayer.ui.getWatchStatus
 import com.example.besoplayer.ui.getSeriesWatchStatus
@@ -143,6 +145,10 @@ fun HomeDashboard(
     val trendingSeriesFocusRequester = remember { FocusRequester() }
     val pinnedFoldersFocusRequester = remember { FocusRequester() }
     val searchButtonFocusRequester = remember { FocusRequester() }
+    // Dernière carte (ou bouton) de l'accueil qui a eu le curseur : c'est là qu'il revient depuis le menu
+    val memoireAccueil = remember { com.example.besoplayer.ui.components.MemoireCurseurTele() }
+    val entreeAccueil = remember { com.example.besoplayer.util.EntreeDifferee() }
+    val boutonsEnTete = remember { setOf("recherche", "media_local", "fermer") }
 
     val activeSections = remember(recentChannels, recentMovies, recentSeries, trendingMovies, trendingSeries, pinnedFolders, tmdbKey) {
         val list = mutableListOf<FocusRequester>()
@@ -181,12 +187,36 @@ fun HomeDashboard(
         }
     }
 
+    // Entrée dans l'accueil (depuis le menu, après un retour) : le curseur va DIRECTEMENT sur la dernière carte où il
+    // était, sinon sur la première carte de « Dernières chaînes ». Demande faite dans la règle d'entrée, sans attendre,
+    // et posée sur le groupe de l'écran lui-même (règle AVANT focusGroup) : Compose abandonne l'élément qu'il visait,
+    // qui ne s'allume plus (21/11/2026, voir util/MemoireCurseur). En dernier recours (cartes pas encore là),
+    // l'ancienne demande lancée juste après l'entrée. Accueil encore en chargement (aucune carte, seulement l'en-tête) :
+    // le curseur reste sur le menu le temps que les cartes arrivent (constaté le 21/11 à l'ouverture par OK : un
+    // bouton de l'en-tête s'allumait une demi-seconde), au plus 0,8 s (EntreeDifferee), puis Compose choisit.
+    val scopeFocus = rememberCoroutineScope()
     Column(
         modifier = modifier
             .fillMaxSize()
-            .then(if (isTv) Modifier.focusGroup().focusProperties { 
-                onEnter = { firstSectionFocusRequester.requestFocus() } 
-            } else Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { })
+            .then(if (isTv) Modifier.focusProperties {
+                onEnter = {
+                    val pose = memoireAccueil.restaurer { it.demander() } ||
+                        (try { firstSectionFocusRequester.requestFocus() } catch (_: Exception) { false })
+                    if (pose) {
+                        entreeAccueil.terminer()
+                    } else if (!memoireAccueil.aDesElementsHors(boutonsEnTete)) {
+                        when (entreeAccueil.decider("accueil", android.os.SystemClock.uptimeMillis())) {
+                            com.example.besoplayer.util.EntreeDifferee.Decision.LANCER -> {
+                                scopeFocus.launch { try { firstSectionFocusRequester.requestFocus() } catch (_: Exception) {} }
+                                cancelFocusChange()
+                            }
+                            com.example.besoplayer.util.EntreeDifferee.Decision.ATTENDRE -> cancelFocusChange()
+                            com.example.besoplayer.util.EntreeDifferee.Decision.LAISSER -> {}
+                        }
+                    }
+                    // Sinon (cartes là, mais pas d'historique) : Compose choisit, comme avant
+                }
+            }.focusGroup() else Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { })
     ) {
         LazyColumn(
             modifier = Modifier
@@ -212,7 +242,7 @@ fun HomeDashboard(
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         ScaledIconButton(
-                            modifier = Modifier.focusRequester(searchButtonFocusRequester),
+                            modifier = Modifier.focusRequester(searchButtonFocusRequester).memoireCurseur(memoireAccueil, "recherche"),
                             onClick = { viewModel.openGlobalSearch() }
                         ) {
                             Icon(
@@ -230,14 +260,14 @@ fun HomeDashboard(
                                 )
                             }
                         }
-                        ScaledIconButton(onClick = { isLocalMediaPickerVisible = true }) {
+                        ScaledIconButton(onClick = { isLocalMediaPickerVisible = true }, modifier = Modifier.memoireCurseur(memoireAccueil, "media_local")) {
                             Icon(
                                 imageVector = Icons.Default.Folder,
                                 contentDescription = "Média local",
                                 tint = Color.White
                             )
                         }
-                        ScaledIconButton(onClick = onClose) {
+                        ScaledIconButton(onClick = onClose, modifier = Modifier.memoireCurseur(memoireAccueil, "fermer")) {
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Fermer",
@@ -253,14 +283,14 @@ fun HomeDashboard(
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                     HomeSection(title = "Dernières chaînes") {
                         if (recentChannels.isEmpty()) {
+                            // Ne reçoit plus le curseur (21/11/2026) : affiché le temps que l'historique charge, il
+                            // prenait le curseur au démarrage, sans surbrillance, puis disparaissait avec lui
+                            // (journal de la Bravia). Le curseur va aux vraies cartes dès qu'elles sont là.
                             Text(
-                                text = "Aucun historique", 
-                                style = MaterialTheme.typography.bodySmall, 
-                                color = Color.Gray, 
-                                modifier = Modifier
-                                    .padding(start = 4.dp)
-                                    .focusRequester(firstSectionFocusRequester)
-                                    .focusable()
+                                text = "Aucun historique",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.Gray,
+                                modifier = Modifier.padding(start = 4.dp)
                             )
                         } else {
                             LazyRow(
@@ -290,7 +320,8 @@ fun HomeDashboard(
                             ) {
                                 itemsIndexed(recentChannels) { index, channel ->
                                     RecentChannelItem(
-                                        modifier = if (index == 0) Modifier.focusRequester(firstSectionFocusRequester) else Modifier,
+                                        modifier = (if (index == 0) Modifier.focusRequester(firstSectionFocusRequester) else Modifier)
+                                            .memoireCurseur(memoireAccueil, "chaines_${index}_${channel.id}"),
                                         channel = channel,
                                         isTv = isTv,
                                         onClick = { viewModel.playChannel(channel, forceFullscreen = true) },
@@ -340,7 +371,8 @@ fun HomeDashboard(
                                     val uId = viewModel.getUniversalId(movie)
                                     val watchStatus = getWatchStatus(playbackProgressMap[uId] ?: playbackProgressMap[movie.id])
                                     val displayTitle = viewModel.getFormattedTitleForItem(movie)
-                                    val itemModifier = if (index == 0) Modifier.focusRequester(recentMoviesFocusRequester) else Modifier
+                                    val itemModifier = (if (index == 0) Modifier.focusRequester(recentMoviesFocusRequester) else Modifier)
+                                        .memoireCurseur(memoireAccueil, "films_a_terminer_${index}_${movie.id}")
                                     
                                     if (isTv) {
                                         TvMediaVignetteItem(
@@ -420,7 +452,8 @@ fun HomeDashboard(
                                         getWatchStatus(playbackProgressMap[uId] ?: playbackProgressMap[series.id])
                                     }
                                     val displayTitle = viewModel.getFormattedTitleForItem(series)
-                                    val itemModifier = if (index == 0) Modifier.focusRequester(recentSeriesFocusRequester) else Modifier
+                                    val itemModifier = (if (index == 0) Modifier.focusRequester(recentSeriesFocusRequester) else Modifier)
+                                        .memoireCurseur(memoireAccueil, "series_a_terminer_${index}_${series.id}")
                                     
                                     if (isTv) {
                                         TvMediaVignetteItem(
@@ -511,7 +544,8 @@ fun HomeDashboard(
                                 itemsIndexed(trendingMovies) { index, movie ->
                                     val movieItem = movie.toPlaylistItem(isSeries = false)
                                     val rating = movie.voteAverage?.let { "%.1f".format(it) }
-                                    val itemModifier = if (index == 0) Modifier.focusRequester(trendingMoviesFocusRequester) else Modifier
+                                    val itemModifier = (if (index == 0) Modifier.focusRequester(trendingMoviesFocusRequester) else Modifier)
+                                        .memoireCurseur(memoireAccueil, "films_tendance_${index}_${movie.id}")
                                     
                                     if (isTv) {
                                         TvMediaPosterItem(
@@ -597,7 +631,8 @@ fun HomeDashboard(
                                 itemsIndexed(trendingSeries) { index, series ->
                                     val seriesItem = series.toPlaylistItem(isSeries = true)
                                     val rating = series.voteAverage?.let { "%.1f".format(it) }
-                                    val itemModifier = if (index == 0) Modifier.focusRequester(trendingSeriesFocusRequester) else Modifier
+                                    val itemModifier = (if (index == 0) Modifier.focusRequester(trendingSeriesFocusRequester) else Modifier)
+                                        .memoireCurseur(memoireAccueil, "series_tendance_${index}_${series.id}")
                                     
                                     if (isTv) {
                                         TvMediaPosterItem(
@@ -673,7 +708,8 @@ fun HomeDashboard(
                             ) {
                                 itemsIndexed(pinnedFolders) { index, folder ->
                                     PinnedFolderCard(
-                                        modifier = if (index == 0) Modifier.focusRequester(pinnedFoldersFocusRequester) else Modifier,
+                                        modifier = (if (index == 0) Modifier.focusRequester(pinnedFoldersFocusRequester) else Modifier)
+                                            .memoireCurseur(memoireAccueil, "epingles_${index}_${folder.id}"),
                                         folder = folder,
                                         isTv = isTv,
                                         onClick = { viewModel.openPinnedFolder(folder) },

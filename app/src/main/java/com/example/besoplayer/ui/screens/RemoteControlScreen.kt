@@ -32,15 +32,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import com.example.besoplayer.viewmodel.PlayerViewModel
 import com.example.besoplayer.viewmodel.LocalPlayerViewModel
-import kotlinx.coroutines.flow.filterIsInstance
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
 import android.content.Intent
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
+import androidx.lifecycle.repeatOnLifecycle
 
 @androidx.media3.common.util.UnstableApi
 @Composable
@@ -112,11 +110,8 @@ fun RemoteControlScreen(
     var sliderValue by remember { mutableFloatStateOf(0f) }
     var textInput by remember { mutableStateOf("") }
     
-    val tvPlaybackState by (viewModel?.tvPlaybackState ?: remember(besoLink) {
-        besoLink.receivedCommand
-            .filterIsInstance<BesoLinkManager.BesoLinkCommand.State>()
-            .stateIn(scope, SharingStarted.WhileSubscribed(5000), null)
-    }).collectAsState()
+    // Dernier état gardé par BesoLink : la liaison ne rejoue plus le dernier ordre (20/11/2026)
+    val tvPlaybackState by (viewModel?.tvPlaybackState ?: besoLink.lastState).collectAsState()
 
     LaunchedEffect(Unit) {
         besoLink.startDiscovery()
@@ -219,21 +214,29 @@ fun RemoteControlScreen(
         }
     }
 
-    // Demander régulièrement l'état de lecture à la TV sélectionnée
-    LaunchedEffect(selectedTv) {
+    // Demander l'état de lecture à la TV sélectionnée : tout de suite, puis toutes les 15 s (avant : 3 s).
+    // La télé prévient d'elle-même à chaque changement, et la barre avance seule chaque seconde.
+    // Seulement quand l'écran est visible (mesure du 21/11/2026 : téléphone verrouillé sur cet écran, la boucle
+    // questionnait encore la télé toutes les 15 s ; elle ne s'arrêtait pas avec l'appli). Écran éteint ou autre
+    // appli : la boucle s'arrête, le service de l'écran verrouillé prend le relais (une question par minute) ;
+    // au retour, une question part tout de suite.
+    val cycleDeVie = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(selectedTv, cycleDeVie) {
         val tv = selectedTv
         if (tv != null) {
-            while (isActive) {
-                if (tv.host != null) {
-                    besoLink.sendGetStateCommand(tv)
-                } else {
-                    val hostIp = viewModel?.settingsDataStore?.lastTvIp?.firstOrNull()
-                    val hostPort = viewModel?.settingsDataStore?.lastTvPort?.firstOrNull() ?: 8080
-                    if (!hostIp.isNullOrBlank()) {
-                        besoLink.sendGetStateCommandToHost(hostIp, hostPort)
+            cycleDeVie.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                while (isActive) {
+                    if (tv.host != null) {
+                        besoLink.sendGetStateCommand(tv)
+                    } else {
+                        val hostIp = viewModel?.settingsDataStore?.lastTvIp?.firstOrNull()
+                        val hostPort = viewModel?.settingsDataStore?.lastTvPort?.firstOrNull() ?: 8080
+                        if (!hostIp.isNullOrBlank()) {
+                            besoLink.sendGetStateCommandToHost(hostIp, hostPort)
+                        }
                     }
+                    delay(com.example.besoplayer.util.RythmeBesoLink.QUESTION_TELECOMMANDE_MS)
                 }
-                delay(3000)
             }
         }
     }

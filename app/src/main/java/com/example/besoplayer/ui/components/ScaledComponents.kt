@@ -87,11 +87,13 @@ fun ScaledIconButton(
             modifier = modifier
                 .scale(scale)
                 .onFocusChanged { isFocused = it.isFocused }
+                // 21/11/2026 : un voile blanc à 25 % ne se voyait presque pas sur la télé (curseur « perdu »).
+                // Même repère que les cartes et le menu : couleur principale et contour blanc.
                 .then(
-                    if (isFocused) Modifier.background(
-                        Color.White.copy(alpha = 0.25f),
-                        RoundedCornerShape(50)
-                    ) else Modifier
+                    if (isFocused) Modifier
+                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(50))
+                        .border(2.dp, Color.White, RoundedCornerShape(50))
+                    else Modifier
                 ),
             enabled = enabled,
             colors = colors,

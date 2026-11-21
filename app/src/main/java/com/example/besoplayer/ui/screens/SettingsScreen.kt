@@ -9,6 +9,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,10 +24,12 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -78,8 +81,8 @@ fun SettingsScreen(
     val traktHasKey by viewModel.traktHasClientCredentials.collectAsStateWithLifecycle(false)
     val traktKeyHint by viewModel.traktClientIdHint.collectAsStateWithLifecycle(null)
     val traktDeviceCode by viewModel.traktDeviceCode.collectAsStateWithLifecycle()
-    val traktQrCodeUrl by viewModel.traktQrCodeUrl.collectAsStateWithLifecycle()
-    val syncQrCodeUrl by viewModel.syncQrCodeUrl.collectAsStateWithLifecycle()
+    val traktQrCode by viewModel.traktQrCode.collectAsStateWithLifecycle()
+    val syncQrCode by viewModel.syncQrCode.collectAsStateWithLifecycle()
     val isBesoLinkServerActive by viewModel.isBesoLinkServerActive.collectAsStateWithLifecycle(false)
     val pendingBackupData by viewModel.pendingBackupData.collectAsStateWithLifecycle()
     val availableLocalBackups by viewModel.availableLocalBackups.collectAsStateWithLifecycle()
@@ -236,12 +239,16 @@ fun SettingsScreen(
         )
     }
 
+    // Entrée dans les réglages (21/11/2026, Sébastien : « il repasse toujours par le premier item avant de se rendre
+    // sur le dernier ») : retour DIRECT sur la dernière ligne où était le curseur, sinon sur la liste. Outil officiel
+    // focusRestorer, sur le groupe de l'écran (AVANT focusGroup) et sur la liste : chacun retient son enfant qui avait
+    // le curseur quand il le perd, et le redemande sans attendre à l'entrée (les lignes sont des enfants directs de
+    // la liste). Remplace la demande lancée juste après l'entrée, qui laissait d'abord s'allumer un autre élément.
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.9f))
-            .then(if (isTv) Modifier.focusGroup().focusProperties {
-                onEnter = { try { listFocusRequester.requestFocus() } catch (_: Exception) {} }
+            .then(if (isTv) Modifier.focusRestorer(listFocusRequester).focusGroup().focusProperties {
                 left = sidebarFocusRequester ?: FocusRequester.Default
             } else Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { })
             .padding(16.dp)
@@ -299,7 +306,8 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(16.dp))
 
         LazyColumn(
-            modifier = Modifier.fillMaxSize().focusRequester(listFocusRequester),
+            // focusRestorer : la liste retient sa dernière ligne (voir l'entrée de l'écran ci-dessus)
+            modifier = Modifier.fillMaxSize().focusRequester(listFocusRequester).focusRestorer(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
@@ -918,7 +926,7 @@ fun SettingsScreen(
                                                     }
                                                     Text(fullUrl, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
                                                 
-                                                    traktQrCodeUrl?.let { url ->
+                                                    traktQrCode?.let { code ->
                                                         Box(
                                                             modifier = Modifier
                                                                 .size(180.dp)
@@ -926,18 +934,11 @@ fun SettingsScreen(
                                                                 .padding(8.dp),
                                                             contentAlignment = Alignment.Center
                                                         ) {
-                                                            coil.compose.SubcomposeAsyncImage(
-                                                                model = url,
+                                                            // Fabriqué sur l'appareil (CodeQr) : rien à charger, bords nets.
+                                                            Image(
+                                                                bitmap = remember(code) { code.asImageBitmap() },
                                                                 contentDescription = "QR Code Trakt",
-                                                                loading = {
-                                                                    CircularProgressIndicator(modifier = Modifier.size(40.dp))
-                                                                },
-                                                                error = {
-                                                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                                        Icon(Icons.Default.Error, contentDescription = null, tint = Color.Red)
-                                                                        Text("Erreur de chargement", style = MaterialTheme.typography.labelSmall, color = Color.Red)
-                                                                    }
-                                                                },
+                                                                filterQuality = androidx.compose.ui.graphics.FilterQuality.None,
                                                                 modifier = Modifier.fillMaxSize()
                                                             )
                                                         }
@@ -1181,7 +1182,7 @@ fun SettingsScreen(
                                         color = Color.Gray
                                     )
 
-                                    syncQrCodeUrl?.let { url ->
+                                    syncQrCode?.let { code ->
                                         Box(
                                             modifier = Modifier
                                                 .size(200.dp)
@@ -1189,15 +1190,11 @@ fun SettingsScreen(
                                                 .padding(8.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            coil.compose.SubcomposeAsyncImage(
-                                                model = url,
+                                            // Fabriqué sur l'appareil (CodeQr) : rien à charger, bords nets.
+                                            Image(
+                                                bitmap = remember(code) { code.asImageBitmap() },
                                                 contentDescription = "QR Code Synchronisation",
-                                                loading = {
-                                                    CircularProgressIndicator(modifier = Modifier.size(40.dp))
-                                                },
-                                                error = {
-                                                    Icon(Icons.Default.Error, contentDescription = null, tint = Color.Red)
-                                                },
+                                                filterQuality = androidx.compose.ui.graphics.FilterQuality.None,
                                                 modifier = Modifier.fillMaxSize()
                                             )
                                         }
@@ -1366,7 +1363,7 @@ fun SettingsScreen(
                                     }
 
                                     if (isBesoLinkServerActive) {
-                                        syncQrCodeUrl?.let { url ->
+                                        syncQrCode?.let { code ->
                                             Box(
                                                 modifier = Modifier
                                                     .size(200.dp)
@@ -1374,15 +1371,11 @@ fun SettingsScreen(
                                                     .padding(8.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                coil.compose.SubcomposeAsyncImage(
-                                                    model = url,
+                                                // Fabriqué sur l'appareil (CodeQr) : rien à charger, bords nets.
+                                                Image(
+                                                    bitmap = remember(code) { code.asImageBitmap() },
                                                     contentDescription = "QR Code Synchronisation",
-                                                    loading = {
-                                                        CircularProgressIndicator(modifier = Modifier.size(40.dp))
-                                                    },
-                                                    error = {
-                                                        Icon(Icons.Default.Error, contentDescription = null, tint = Color.Red)
-                                                    },
+                                                    filterQuality = androidx.compose.ui.graphics.FilterQuality.None,
                                                     modifier = Modifier.fillMaxSize()
                                                 )
                                             }

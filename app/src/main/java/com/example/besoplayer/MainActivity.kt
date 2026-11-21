@@ -30,7 +30,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import android.os.Build
 import android.app.AppOpsManager
 import android.Manifest
@@ -51,6 +54,11 @@ import dagger.hilt.android.AndroidEntryPoint
 @androidx.media3.common.util.UnstableApi
 @AndroidEntryPoint
 class MainActivity : AppCompatActivity() {
+
+    private companion object {
+        /** Autorisation « réseau local » d'Android 17 (Manifest.permission.ACCESS_LOCAL_NETWORK). */
+        const val PERMISSION_RESEAU_LOCAL = "android.permission.ACCESS_LOCAL_NETWORK"
+    }
 
     private val viewModel: PlayerViewModel by viewModels()
     private var lastInjectedText = ""
@@ -79,7 +87,10 @@ class MainActivity : AppCompatActivity() {
         modeTeleActif = isTvModeActive
         
         lifecycleScope.launch {
-            viewModel.tvModeOverride.collect { override ->
+            // tvModeOverride (DataStore) est réémis à CHAQUE enregistrement d'un réglage : sans distinctUntilChanged,
+            // chaque enregistrement ajoutait une écoute BesoLink de plus (une touche du téléphone appliquée plusieurs
+            // fois). collectLatest + coroutineScope : les écoutes du mode précédent s'arrêtent quand le mode change.
+            viewModel.tvModeOverride.distinctUntilChanged().collectLatest { override -> coroutineScope {
                 val newIsTv = DeviceUtils.isTv(this@MainActivity, override)
                 if (newIsTv != isTvModeActive) {
                     isTvModeActive = newIsTv
@@ -134,7 +145,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-            }
+            } }
         }
 
         handleCastIntent(intent)
@@ -407,6 +418,15 @@ class MainActivity : AppCompatActivity() {
                     permissions.add(Manifest.permission.NEARBY_WIFI_DEVICES)
                 }
             }
+            // Android 17 (API 37) : le réseau local est bloqué par défaut pour une appli qui cible 37. Sans cette
+            // autorisation, Android ouvrait sa propre fenêtre de choix d'appareil en même temps que « Beso-Link »
+            // (constaté sur le S25 le 20/11/2026). Même groupe « Appareils à proximité » que NEARBY_WIFI_DEVICES :
+            // déjà accordée si celle-ci l'est. developer.android.com/privacy-and-security/local-network-permission
+            if (android.os.Build.VERSION.SDK_INT >= 37) {
+                if (ContextCompat.checkSelfPermission(this, PERMISSION_RESEAU_LOCAL) != PackageManager.PERMISSION_GRANTED) {
+                    permissions.add(PERMISSION_RESEAU_LOCAL)
+                }
+            }
         }
 
         if (permissions.isNotEmpty()) {
@@ -421,7 +441,8 @@ class MainActivity : AppCompatActivity() {
             try {
                 val item = com.google.gson.Gson().fromJson(json, com.example.besoplayer.data.model.PlaylistItem::class.java)
                 val position = intent.getLongExtra("EXTRA_PLAY_POSITION", 0L)
-                viewModel.playMediaDirectlyWithPosition(item, position)
+                // Envoyée depuis le téléphone : plein écran, et une seule fois (le ViewModel reçoit aussi l'ordre)
+                viewModel.lireDepuisBesoLink(item, position)
                 intent.removeExtra("EXTRA_PLAY_ITEM_JSON")
                 intent.removeExtra("EXTRA_PLAY_POSITION")
             } catch (e: Exception) {

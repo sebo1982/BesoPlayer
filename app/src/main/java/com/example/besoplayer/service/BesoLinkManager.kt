@@ -62,11 +62,18 @@ class BesoLinkManager @Inject constructor(
     private var scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var serverSocket: ServerSocket? = null
     
-    private val _receivedCommand = MutableSharedFlow<BesoLinkCommand>(replay = 1, extraBufferCapacity = 64)
+    // Pas de rejeu (replay = 0) : avec replay = 1, le dernier ordre reçu (lire, touche, sauvegarde…) était
+    // redonné à chaque nouvel auditeur (service recréé, écran relancé) et s'exécutait une seconde fois.
+    private val _receivedCommand = MutableSharedFlow<BesoLinkCommand>(replay = 0, extraBufferCapacity = 64)
     val receivedCommand = _receivedCommand.asSharedFlow()
 
-    private val _syncQrCodeUrl = MutableStateFlow<String?>(null)
-    val syncQrCodeUrl = _syncQrCodeUrl.asStateFlow()
+    // Dernier état de lecture reçu de la TV, pour un écran qui s'ouvre après coup (télécommande)
+    private val _lastState = MutableStateFlow<BesoLinkCommand.State?>(null)
+    val lastState = _lastState.asStateFlow()
+
+    // Image du code de jumelage, fabriquée sur l'appareil (CodeQr) : rien n'est envoyé à un service en ligne.
+    private val _syncQrCode = MutableStateFlow<android.graphics.Bitmap?>(null)
+    val syncQrCode = _syncQrCode.asStateFlow()
 
     private val _isServerActive = MutableStateFlow(false)
     val isServerActive = _isServerActive.asStateFlow()
@@ -94,6 +101,8 @@ class BesoLinkManager @Inject constructor(
     private var isServerRunning = false
     private var lastRemoteIp: String? = null
     private var lastRemotePort: Int = 8080
+    // Télé : un téléphone écoute-t-il encore ? (voir util/EtatTelecommande.kt, mesure du 20/11/2026)
+    private val ecouteTelephone = com.example.besoplayer.util.EcouteTelephone()
 
     fun startServer(force: Boolean = false) {
         if ((!force && !DeviceUtils.isTv(context)) || isServerRunning) return
@@ -120,23 +129,31 @@ class BesoLinkManager @Inject constructor(
                 var port = 8080
                 var bound = false
 
-                // Définir SO_REUSEADDR *AVANT* le bind pour réutiliser le port 8080 même en état TIME_WAIT sur Samsung/One UI
-                for (attempt in 1..3) {
-                    try {
-                        serverSocket = ServerSocket().apply {
-                            reuseAddress = true
-                            bind(java.net.InetSocketAddress(port))
+                // Ports fixes essayés dans l'ordre (util/RythmeBesoLink.PORTS_ECOUTE) : 8080, puis des ports de
+                // secours qui restent les mêmes d'un démarrage à l'autre (sur la Bravia, VLC garde 8080). Trois
+                // tours espacés de 300 ms pour un port encore en TIME_WAIT (Samsung/One UI), SO_REUSEADDR *AVANT* le bind.
+                tours@ for (attempt in 1..3) {
+                    for (candidat in com.example.besoplayer.util.RythmeBesoLink.PORTS_ECOUTE) {
+                        val essai = ServerSocket()
+                        try {
+                            essai.reuseAddress = true
+                            essai.bind(java.net.InetSocketAddress(candidat))
+                            serverSocket = essai
+                            port = candidat
+                            bound = true
+                            break@tours
+                        } catch (e: Exception) {
+                            // Port pris : on referme cet essai (l'ancien code le laissait ouvert) et on passe au suivant
+                            try { essai.close() } catch (_: Exception) {}
                         }
-                        bound = true
-                        break
-                    } catch (e: Exception) {
-                        Log.w("BesoLink", "Attempt $attempt: Port 8080 busy, retrying in 300ms...")
-                        delay(300)
                     }
+                    Log.w("BesoLink", "Attempt $attempt: ports ${com.example.besoplayer.util.RythmeBesoLink.PORTS_ECOUTE} busy, retrying in 300ms...")
+                    delay(300)
                 }
+                if (bound && port != 8080) Log.i("BesoLink", "Port 8080 busy, fixed fallback port $port")
 
                 if (!bound) {
-                    Log.w("BesoLink", "Port 8080 unavailable, falling back to ephemeral port")
+                    Log.w("BesoLink", "Fixed ports unavailable, falling back to ephemeral port")
                     serverSocket = ServerSocket(0).apply { reuseAddress = true }
                     port = serverSocket!!.localPort
                 }
@@ -164,13 +181,9 @@ class BesoLinkManager @Inject constructor(
 
     private fun generateSyncQrCode(port: Int) {
         val ip = DeviceUtils.getLocalIpAddress() ?: return
+        // Même contenu qu'avant : le téléphone (scanQrCodeSync) le lit sans changement.
         val data = "besolink://sync?ip=$ip&port=$port&name=${android.os.Build.MODEL}"
-        try {
-            val encodedData = java.net.URLEncoder.encode(data, "UTF-8")
-            _syncQrCodeUrl.value = "https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=$encodedData"
-        } catch (e: Exception) {
-            Log.e("BesoLink", "Error generating sync QR code", e)
-        }
+        _syncQrCode.value = com.example.besoplayer.util.CodeQr.image(data)
     }
 
     private fun registerService(port: Int) {
@@ -213,6 +226,9 @@ class BesoLinkManager @Inject constructor(
                 lastRemoteIp = socket.inetAddress.hostAddress
                 val rawInput = socket.getInputStream().bufferedReader(Charsets.UTF_8).readLine()?.trim()
                 if (!rawInput.isNullOrEmpty()) {
+                    // Tout message du téléphone (question d'état, ordre, touche) prouve qu'il écoute.
+                    // STATE est le seul message qui vient de la télé : il ne compte pas.
+                    if (!rawInput.startsWith("STATE ")) ecouteTelephone.noterMessage(android.os.SystemClock.elapsedRealtime())
                     when {
                         rawInput.startsWith("PLAY ") -> {
                             val json = rawInput.substring(5)
@@ -241,6 +257,7 @@ class BesoLinkManager @Inject constructor(
                         rawInput.startsWith("STATE ") -> {
                             val json = rawInput.substring(6)
                             val state = gson.fromJson(json, BesoLinkCommand.State::class.java)
+                            _lastState.value = state
                             _receivedCommand.emit(state)
                         }
                         rawInput.startsWith("KEYBOARD ") -> {
@@ -522,11 +539,20 @@ class BesoLinkManager @Inject constructor(
                 val state = BesoLinkCommand.State(position, duration, isPlaying, cleanTitle, item, mac)
                 val json = gson.toJson(state)
                 envoyerLigne(java.net.InetSocketAddress(ip, targetPort), "STATE $json\n")
+                ecouteTelephone.noterSucces()
             } catch (e: Exception) {
+                ecouteTelephone.noterEchec()
                 Log.e("BesoLink", "Error sending playback state to $ip:$targetPort: ${e.message}")
             }
         }
     }
+
+    /**
+     * Télé : vrai si un téléphone lui a écrit récemment (RythmeBesoLink.ECOUTE_TELE_MS) et que les envois vers lui
+     * aboutissent. Sinon l'état n'est plus poussé : il repart à la prochaine question du téléphone.
+     */
+    fun telephoneALEcoute(): Boolean =
+        lastRemoteIp != null && ecouteTelephone.aLEcoute(android.os.SystemClock.elapsedRealtime())
 
     fun sendKeyboardState(isFocused: Boolean, text: String? = null) {
         val ip = lastRemoteIp ?: return
@@ -565,7 +591,7 @@ class BesoLinkManager @Inject constructor(
         serverSocket = null
         isServerRunning = false
         _isServerActive.value = false
-        _syncQrCodeUrl.value = null
+        _syncQrCode.value = null
     }
 
     fun stopAll() {

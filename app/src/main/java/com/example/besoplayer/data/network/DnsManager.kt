@@ -31,6 +31,11 @@ class DnsManager @Inject constructor(
         .connectTimeout(15, TimeUnit.SECONDS)
         .build()
 
+    // Recherche chiffrée : adresses gardées 5 min, et en secours 1 h si le service ne répond pas
+    // (util/MemoireAdresses, mesure du 21/11/2026 : une question à Cloudflare à chaque ouverture de vidéo).
+    // Déclarée AVANT init : le réglage du service, lu en arrière-plan dès init, la vide.
+    private val memoireAdresses = com.example.besoplayer.util.MemoireAdresses<InetAddress>()
+
     // Scope pour observer les changements de paramètres sans bloquer le thread de lookup
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
 
@@ -47,7 +52,8 @@ class DnsManager @Inject constructor(
 
     override fun lookup(hostname: String): List<InetAddress> {
         return try {
-            val result = currentDns.lookup(hostname)
+            val dns = currentDns
+            val result = if (dns === Dns.SYSTEM) dns.lookup(hostname) else memoireAdresses.chercher(hostname) { dns.lookup(it) }
             _isUsingFallback.value = false
             // Sur TV, on préfère souvent l'IPv4 car l'IPv6 peut être capricieux sur certains réseaux/box
             result.filter { it is java.net.Inet4Address }.ifEmpty { result }
@@ -65,6 +71,7 @@ class DnsManager @Inject constructor(
         
         android.util.Log.d("DnsManager", "Updating DNS provider to: $providerId")
         lastProviderId = providerId
+        memoireAdresses.vider()
 
         if (providerId == DnsProvider.SYSTEM.name) {
             currentDns = Dns.SYSTEM

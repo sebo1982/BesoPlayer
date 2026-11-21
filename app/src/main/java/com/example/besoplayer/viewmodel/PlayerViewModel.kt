@@ -76,6 +76,7 @@ import com.example.besoplayer.util.CrashJournal
 import com.example.besoplayer.util.Identifiants
 import com.example.besoplayer.util.MessageErreur
 import com.example.besoplayer.util.TitresMedia
+import com.example.besoplayer.util.PositionDepart
 import com.example.besoplayer.util.GuideProgrammes
 import com.example.besoplayer.util.Rattrapage
 import java.net.URLEncoder
@@ -336,8 +337,9 @@ class PlayerViewModel @Inject constructor(
     private val _traktDeviceCode = MutableStateFlow<com.example.besoplayer.data.trakt.TraktDeviceCodeResponse?>(null)
     val traktDeviceCode: StateFlow<com.example.besoplayer.data.trakt.TraktDeviceCodeResponse?> = _traktDeviceCode.asStateFlow()
 
-    private val _traktQrCodeUrl = MutableStateFlow<String?>(null)
-    val traktQrCodeUrl: StateFlow<String?> = _traktQrCodeUrl.asStateFlow()
+    // Image du code Trakt, fabriquée sur l'appareil (CodeQr) : le code d'activation ne part plus à un service en ligne.
+    private val _traktQrCode = MutableStateFlow<android.graphics.Bitmap?>(null)
+    val traktQrCode: StateFlow<android.graphics.Bitmap?> = _traktQrCode.asStateFlow()
 
     private val _remoteText = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val remoteText = _remoteText.asSharedFlow()
@@ -345,7 +347,7 @@ class PlayerViewModel @Inject constructor(
     private val _currentInputText = MutableStateFlow("")
     val currentInputText = _currentInputText.asStateFlow()
 
-    val syncQrCodeUrl = besoLink.syncQrCodeUrl
+    val syncQrCode = besoLink.syncQrCode
     val isBesoLinkServerActive = besoLink.isServerActive
 
     private val _tvPlaybackState = MutableStateFlow<com.example.besoplayer.service.BesoLinkManager.BesoLinkCommand.State?>(null)
@@ -412,11 +414,10 @@ class PlayerViewModel @Inject constructor(
                     }
                 }
 
-                val encodedUrl = URLEncoder.encode(fullUrl, "UTF-8")
-                val qrUrl = "https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=$encodedUrl"
-                _traktQrCodeUrl.value = qrUrl
+                _traktQrCode.value = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    com.example.besoplayer.util.CodeQr.image(fullUrl)
+                }
                 Log.d("TraktAuth", "Full Verification URL: $fullUrl")
-                Log.d("TraktAuth", "QR Code URL: $qrUrl")
 
                 // Démarrer le polling
                 pollTraktDeviceToken(response)
@@ -437,7 +438,7 @@ class PlayerViewModel @Inject constructor(
                 if (tokenRes != null) {
                     traktAuth.saveTokens(tokenRes.accessToken, tokenRes.refreshToken)
                     _traktDeviceCode.value = null
-                    _traktQrCodeUrl.value = null
+                    _traktQrCode.value = null
                     _statusMessage.emit("Trakt.tv : Connecté ✅")
                     break
                 }
@@ -674,7 +675,7 @@ class PlayerViewModel @Inject constructor(
     fun clearTraktClientCredentials() {
         viewModelScope.launch {
             _traktDeviceCode.value = null
-            _traktQrCodeUrl.value = null
+            _traktQrCode.value = null
             traktAuth.clearClientCredentials()
             _statusMessage.emit("Clé Trakt supprimée")
         }
@@ -1548,6 +1549,20 @@ class PlayerViewModel @Inject constructor(
     private val activeIndexingTypes = mutableSetOf<String>()
     private var handshakeJob: kotlinx.coroutines.Job? = null
     private var retryJob: kotlinx.coroutines.Job? = null
+    // Enregistrement régulier de la progression pendant la lecture (suivreProgression)
+    private var progressionJob: kotlinx.coroutines.Job? = null
+    // Arrêt différé après une erreur de lecture : annulé dès qu'une nouvelle lecture démarre,
+    // sinon il coupait la vidéo relancée entre-temps (cas de la reprise depuis la TV)
+    private var autoStopJob: kotlinx.coroutines.Job? = null
+    // Incrémenté à chaque arrêt : une lecture lancée avant l'arrêt ne démarre plus après lui
+    private var playbackGeneration = 0
+    // Écarte le second exemplaire d'un ordre « lire » du téléphone (voir lireDepuisBesoLink)
+    private val filtreEnvoisBesoLink = com.example.besoplayer.util.FiltreDoublons(5_000)
+    // État de la télé poussé au téléphone : seulement ses changements (voir util/EtatTelecommande.kt).
+    // Déclarés ici, avant la boucle d'envoi lancée plus bas dans init, pour exister dès son premier tour.
+    private val decisionEnvoiEtat = com.example.besoplayer.util.DecisionEnvoiEtat()
+    // Adresse matérielle de la télé (réveil à distance depuis le téléphone) : lue une fois, plus à chaque envoi
+    private var macLocaleTele: String? = null
     private var detailFetchJob: kotlinx.coroutines.Job? = null
 
     private var currentRetryCount = 0
@@ -2256,12 +2271,11 @@ class PlayerViewModel @Inject constructor(
             }
         }
 
-        // BesoLink Feedback loop for Remotes
+        // BesoLink : état de la télé pour la télécommande du téléphone. Le téléphone le redemande lui-même
+        // (toutes les 15 s à 1 min, util/RythmeBesoLink) et fait avancer la progression chaque seconde : la télé ne
+        // pousse que les changements, et seulement vers un téléphone qui l'écoute (util/EtatTelecommande.kt, 20-21/11/2026).
         if (DeviceUtils.isTv(context)) {
             viewModelScope.launch {
-                var lastSentPosition = -5000L
-                var lastSentState = -1
-                var lastSentIsPlaying = false
                 
                 while (true) {
                     try {
@@ -2269,49 +2283,14 @@ class PlayerViewModel @Inject constructor(
                         val currentState = player.playbackState
                         val currentIsPlaying = player.isPlaying
                         
-                        // Déterminer si un envoi est nécessaire :
-                        // 1. Changement d'état (PLAY/PAUSE/BUFFERING)
-                        // 2. Progression régulière en lecture (toutes les 2 secondes)
-                        val posDiff = kotlin.math.abs(currentPos - lastSentPosition)
-                        val isProgressSync = currentIsPlaying && posDiff >= 2000
-                        val isStateChanged = currentState != lastSentState || currentIsPlaying != lastSentIsPlaying
+                        // Pousser seulement un changement (lecture, pause, mise en mémoire, autre chaîne, saut),
+                        // et seulement si un téléphone a écrit à la télé récemment (RythmeBesoLink.ECOUTE_TELE_MS)
+                        val doitEnvoyer = (currentState == Player.STATE_READY || currentState == Player.STATE_BUFFERING) &&
+                            besoLink.telephoneALEcoute() &&
+                            decisionEnvoiEtat.aChange(currentState, currentIsPlaying, elementTelecommande(), currentPos, android.os.SystemClock.elapsedRealtime())
                         
-                        if (isStateChanged || isProgressSync) {
-                            if (currentState == Player.STATE_READY || currentState == Player.STATE_BUFFERING) {
-                                val localMac = com.example.besoplayer.util.DeviceUtils.getLocalMacAddress()
-                                val ch = _currentChannel.value
-                                val currentTitle = if (ch != null && !ch.title.isNullOrBlank()) {
-                                    ch.title
-                                } else if (ch != null) {
-                                    getFormattedTitleForItem(ch)
-                                } else {
-                                    player.currentMediaItem?.mediaMetadata?.title?.toString()
-                                        ?: player.currentMediaItem?.localConfiguration?.uri?.lastPathSegment
-                                }
-                                val currentItem = ch ?: player.currentMediaItem?.let { mediaItem ->
-                                    PlaylistItem(
-                                        title = currentTitle ?: "Flux TV",
-                                        url = mediaItem.localConfiguration?.uri?.toString() ?: "",
-                                        id = if (mediaItem.mediaId.isNotBlank()) mediaItem.mediaId else (mediaItem.localConfiguration?.uri?.toString() ?: "tv_stream")
-                                    )
-                                }
-                                
-                                val cleanItem = currentItem?.let { 
-                                    it.copy(plot = null, cast = null, director = null) 
-                                }
-                                
-                                besoLink.sendPlaybackState(
-                                    position = currentPos,
-                                    duration = player.duration,
-                                    isPlaying = currentIsPlaying,
-                                    title = currentTitle,
-                                    item = cleanItem,
-                                    mac = localMac
-                                )
-                                lastSentPosition = currentPos
-                                lastSentState = currentState
-                                lastSentIsPlaying = currentIsPlaying
-                            }
+                        if (doitEnvoyer) {
+                            envoyerEtatTelecommande()
                         }
                     } catch (e: Exception) {
                         CrashJournal.note("Envoi de l'état à la télécommande", e)
@@ -2415,20 +2394,25 @@ class PlayerViewModel @Inject constructor(
                     retryJob = viewModelScope.launch {
                         _statusMessage.emit("⚠️ ${statusPrefix}Flux interrompu. Tentative de reconnexion $currentRetryCount/$MAX_RETRIES...")
                         kotlinx.coroutines.delay(2000)
-                        // On retente la lecture complète (nouvelle résolution de lien)
-                        startPlayback(item, player.currentPosition, isRetry = true, forceFullscreen = !_isSplitMode.value)
+                        // On retente la lecture complète (nouvelle résolution de lien).
+                        // Un direct repart au direct : une position y ferait ouvrir deux connexions (PositionDepart)
+                        startPlayback(item, PositionDepart.depart(item, player.currentPosition), isRetry = true, forceFullscreen = !_isSplitMode.value)
                     }
                 } else {
                     CrashJournal.note("Lecture", error, error.errorCodeName)
                     _playerState.value = PlayerUIState.Error("Erreur : " + MessageErreur.lecture(error.errorCode, statusCode))
                     currentRetryCount = 0
                     if (item != null) {
-                        viewModelScope.launch {
+                        autoStopJob?.cancel()
+                        autoStopJob = viewModelScope.launch {
                             // On ne fait plus d'emit ici car l'UI affiche déjà l'erreur via PlayerUIState.Error
                             // de manière plus discrète dans le coin droit, évitant le double emploi.
                             // _statusMessage.emit("${statusPrefix}Impossible de charger le flux ❌")
                             kotlinx.coroutines.delay(3000)
-                            stopAndShowMenu()
+                            // Ne pas couper une lecture qui a repris entre-temps
+                            if (_currentChannel.value?.id == item.id && !player.isPlaying) {
+                                stopAndShowMenu()
+                            }
                         }
                     }
                 }
@@ -2499,6 +2483,11 @@ class PlayerViewModel @Inject constructor(
                 reason: Int
             ) {
                 savePlaybackProgress()
+            }
+
+            // Progression enregistrée aussi pendant la lecture et à chaque pause (21/11/2026, voir suivreProgression)
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                suivreProgression(isPlaying)
             }
         })
     }
@@ -3188,7 +3177,66 @@ class PlayerViewModel @Inject constructor(
         setSearchQuery(query, tmdbId)
     }
 
-    fun playMediaDirectlyWithPosition(item: PlaylistItem, position: Long, isAutoPlay: Boolean = false) {
+    // Un ordre « lire » du téléphone arrive deux fois sur la TV : par PlaybackService (intent vers MainActivity,
+    // qui ramène l'appli au premier plan) et par l'écoute directe de handleBesoLinkCommand. Les deux passent ici,
+    // et le second est écarté par filtreEnvoisBesoLink (mesuré le 20/11/2026 : deux connexions chez le fournisseur).
+    /** Vidéo envoyée depuis le téléphone (BesoLink) : lancée une seule fois, en plein écran. */
+    fun lireDepuisBesoLink(item: PlaylistItem, position: Long) {
+        val instant = android.os.SystemClock.elapsedRealtime()
+        if (filtreEnvoisBesoLink.estDoublon(item.id to position, instant)) {
+            Log.w("BesoLink", "Ordre de lecture reçu en double, ignoré")
+            return
+        }
+        // Le téléphone envoie sa position même pour une chaîne en direct : appliquée à un direct, elle fait
+        // rouvrir le flux une seconde fois chez le fournisseur (mesure du 20/11/2026, voir PositionDepart)
+        val positionTelephone = PositionDepart.depart(item, position)
+        if (!PositionDepart.chercherProgressionTele(item)) {
+            playMediaDirectlyWithPosition(item, positionTelephone, forceFullscreen = true)
+            return
+        }
+        // Film ou épisode : le téléphone envoie la position de son propre lecteur, souvent le début s'il vient de
+        // le lancer pour l'envoyer. La télé reprend alors là où elle s'était arrêtée (21/11/2026, PositionDepart).
+        viewModelScope.launch {
+            val progression = try {
+                progressionTele(item)
+            } catch (e: Exception) {
+                Log.w("BesoLink", "Progression de la télé illisible, position du téléphone gardée", e)
+                null
+            }
+            val depart = PositionDepart.avecProgressionTele(positionTelephone, progression?.positionMs, progression?.durationMs)
+            if (depart != positionTelephone) {
+                // En avertissement : la version finale retire les journaux d'information, et cette trace sert au diagnostic
+                Log.w("BesoLink", "Reprise à la position de la télé : ${depart / 1000} s (téléphone : ${positionTelephone / 1000} s)")
+                // Les messages de statut de la télé ne s'affichent que dans la liste des chaînes, pas par-dessus
+                // une vidéo en plein écran (constaté le 21/11/2026) : un message système reste visible partout.
+                android.widget.Toast.makeText(
+                    context,
+                    "⏩ Reprise à ${PositionDepart.libelle(depart)}, là où la télé s'était arrêtée",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
+            playMediaDirectlyWithPosition(item, depart, forceFullscreen = true)
+        }
+    }
+
+    /**
+     * Progression gardée par la télé pour ce film ou cet épisode (savePlaybackProgress : profil actif, identifiant
+     * universel). Le profil enregistré et le profil affiché sont essayés tous les deux, au cas où la liste des
+     * profils n'était pas encore chargée au moment de l'enregistrement.
+     */
+    private suspend fun progressionTele(item: PlaylistItem): com.example.besoplayer.data.model.PlaybackProgress? {
+        val profils = listOf(settingsDataStore.activeProfileId.first(), activeProfile.value.id).distinct()
+        val ids = listOf(getUniversalId(item), item.id).distinct()
+        for (profil in profils) for (id in ids) {
+            progressDao.getProgressForProfile(profil, id)?.let { return it }
+        }
+        return null
+    }
+
+    // forceFullscreen : une vidéo envoyée depuis le téléphone (BesoLink) s'ouvre directement en plein écran
+    // sur la TV, au lieu de l'écran scindé réservé aux chaînes choisies dans la liste de la TV.
+    // Retour depuis le plein écran : écran scindé avec la liste, comme d'habitude (handleBack).
+    fun playMediaDirectlyWithPosition(item: PlaylistItem, position: Long, isAutoPlay: Boolean = false, forceFullscreen: Boolean = false) {
         currentRetryCount = 0
         if (!isAutoPlay) {
             currentConsecutiveEpisodesWatched = 0
@@ -3201,7 +3249,7 @@ class PlayerViewModel @Inject constructor(
                 playWithExternalPlayer(item, defPlayer)
                 return@launch
             }
-            startPlayback(item, startPositionMs = position)
+            startPlayback(item, startPositionMs = position, forceFullscreen = forceFullscreen)
         }
     }
 
@@ -3745,6 +3793,8 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun startPlayback(item: PlaylistItem, startPositionMs: Long = 0, isRetry: Boolean = false, forceFullscreen: Boolean = false) {
+        autoStopJob?.cancel()
+        val generation = playbackGeneration
         if (!isRetry) {
             currentRetryCount = 0
             retryJob?.cancel()
@@ -3888,6 +3938,7 @@ class PlayerViewModel @Inject constructor(
 
             viewModelScope.launch {
                 val account = getAccountForItem(finalItem)
+                if (generation != playbackGeneration) return@launch // arrêtée entre-temps
                 if (finalItem.url.startsWith("stalker://")) {
                     resolveStalkerStreamAndPlay(finalItem, startPositionMs, account = account)
                 } else {
@@ -4400,8 +4451,15 @@ class PlayerViewModel @Inject constructor(
                     }
                 })
 
+            // Film, épisode, série ou replay : le lecteur rouvre le fichier à chaque saut. On garde l'adresse du
+            // serveur du fichier après le renvoi du fournisseur, pour cette lecture seulement (util/RenvoiMemorise,
+            // mesure du 21/11/2026). Les directs n'ouvrent le flux qu'une fois : inchangés.
+            val memoriserRenvoi = _currentChannel.value?.let { com.example.besoplayer.util.PositionDepart.garderPosition(it) } == true
+            val usineLecture: androidx.media3.datasource.DataSource.Factory =
+                if (memoriserRenvoi) com.example.besoplayer.util.RenvoiMemorise.usine(dataSourceFactory) else dataSourceFactory
+
             val isRadioItem = _currentChannel.value?.id?.startsWith("radio_") == true || _currentChannel.value?.isRadio == true
-            
+
             // S'il s'agit d'un flux Live (non VOD / film / série), on optimise la configuration Live
             val isLive = _currentChannel.value?.let { !isMovieItem(it) && !isSeriesItem(it) } ?: true
 
@@ -4441,14 +4499,14 @@ class PlayerViewModel @Inject constructor(
                     .createMediaSource(mediaItem)
             } else if (isHls) {
                 val hlsExtractorFactory = androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory(tsFlags, true)
-                androidx.media3.exoplayer.hls.HlsMediaSource.Factory(dataSourceFactory)
+                androidx.media3.exoplayer.hls.HlsMediaSource.Factory(usineLecture)
                     .setExtractorFactory(hlsExtractorFactory)
                     .createMediaSource(mediaItem)
             } else {
                 val extractorsFactory = androidx.media3.extractor.DefaultExtractorsFactory()
                     .setTsExtractorFlags(tsFlags)
                 DefaultMediaSourceFactory(context, extractorsFactory)
-                    .setDataSourceFactory(dataSourceFactory)
+                    .setDataSourceFactory(usineLecture)
                     .createMediaSource(mediaItem)
             }
 
@@ -4786,6 +4844,35 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    /**
+     * 21/11/2026 : la progression n'était enregistrée qu'au démarrage, après un chargement ou à un saut, jamais
+     * pendant que la vidéo tournait. Un épisode coupé vers 20 min reprenait ainsi vers 17 min. Elle est
+     * maintenant enregistrée toutes les 15 s pendant la lecture et à chaque pause.
+     * Garde-fou : startPlayback note la nouvelle vidéo AVANT que playStream arrête l'ancienne ; à cet arrêt,
+     * le lecteur tient encore l'ancienne position. On n'enregistre donc que si la vidéo du lecteur est bien
+     * celle affichée (identifiant posé par playStream avec setMediaId).
+     */
+    private fun suivreProgression(enLecture: Boolean) {
+        progressionJob?.cancel()
+        progressionJob = null
+        if (enLecture) {
+            progressionJob = viewModelScope.launch {
+                while (true) {
+                    kotlinx.coroutines.delay(15_000L)
+                    sauvegarderProgressionEnCours()
+                }
+            }
+        } else {
+            sauvegarderProgressionEnCours()
+        }
+    }
+
+    private fun sauvegarderProgressionEnCours() {
+        val item = _currentChannel.value ?: return
+        if (player.currentMediaItem?.mediaId != item.id) return
+        savePlaybackProgress()
+    }
+
     private fun savePlaybackProgress() {
         val item = _currentChannel.value ?: return
         if (!isMovieItem(item) && !isSeriesItem(item)) return
@@ -4921,6 +5008,9 @@ class PlayerViewModel @Inject constructor(
 
     fun stopPlayback(shouldNavigateToHome: Boolean = false) {
         _isSplitMode.value = false
+        Log.d("PlayerViewModel", "stopPlayback(home=$shouldNavigateToHome) item=${_currentChannel.value?.title}", Throwable("origine de l'arrêt"))
+        playbackGeneration++
+        autoStopJob?.cancel()
         retryJob?.cancel()
         currentRetryCount = 0
 
@@ -6112,9 +6202,13 @@ class PlayerViewModel @Inject constructor(
                 _currentScreen.value = Screen.HOME
             }
 
-            // On lance la lecture locale à la position reçue de la TV
+            // Laisser la TV libérer le flux avant de le rouvrir ici : beaucoup de fournisseurs IPTV
+            // n'acceptent qu'une connexion à la fois, et le refus déclenchait l'arrêt automatique
+            kotlinx.coroutines.delay(1500)
+
+            // On lance la lecture locale à la position reçue de la TV (film, épisode, replay) ; un direct repart au direct
             val pos = state?.position ?: 0L
-            if (isMovieItem(item) || isSeriesItem(item)) {
+            if (PositionDepart.garderPosition(item)) {
                 startPlayback(item, startPositionMs = pos)
             } else {
                 startPlayback(item)
@@ -6279,6 +6373,45 @@ class PlayerViewModel @Inject constructor(
         currentConsecutiveEpisodesWatched = 0
     }
 
+    /** Ce qui identifie la lecture en cours pour la télécommande : la chaîne ou la vidéo. */
+    private fun elementTelecommande(): String? = _currentChannel.value?.id ?: player.currentMediaItem?.mediaId
+
+    /**
+     * Télé : envoie l'état de lecture au téléphone (poussé sur changement, ou en réponse à sa question) et le note,
+     * pour ne pas le repousser tant qu'il ne change pas.
+     */
+    private fun envoyerEtatTelecommande() {
+        val localMac = macLocaleTele ?: com.example.besoplayer.util.DeviceUtils.getLocalMacAddress().also { macLocaleTele = it }
+        val ch = _currentChannel.value
+        val currentTitle = if (ch != null && !ch.title.isNullOrBlank()) {
+            ch.title
+        } else if (ch != null) {
+            getFormattedTitleForItem(ch)
+        } else {
+            player.currentMediaItem?.mediaMetadata?.title?.toString()
+                ?: player.currentMediaItem?.localConfiguration?.uri?.lastPathSegment
+        }
+        val currentItem = ch ?: player.currentMediaItem?.let { mediaItem ->
+            PlaylistItem(
+                title = currentTitle ?: "Flux TV",
+                url = mediaItem.localConfiguration?.uri?.toString() ?: "",
+                id = if (mediaItem.mediaId.isNotBlank()) mediaItem.mediaId else (mediaItem.localConfiguration?.uri?.toString() ?: "tv_stream")
+            )
+        }
+        val cleanItem = currentItem?.copy(plot = null, cast = null, director = null)
+        val position = player.currentPosition
+        val enLecture = player.isPlaying
+        besoLink.sendPlaybackState(
+            position = position,
+            duration = player.duration,
+            isPlaying = enLecture,
+            title = currentTitle,
+            item = cleanItem,
+            mac = localMac
+        )
+        decisionEnvoiEtat.noter(player.playbackState, enLecture, elementTelecommande(), position, android.os.SystemClock.elapsedRealtime())
+    }
+
     private fun handleBesoLinkCommand(command: com.example.besoplayer.service.BesoLinkManager.BesoLinkCommand) {
         viewModelScope.launch {
             when (command) {
@@ -6287,7 +6420,7 @@ class PlayerViewModel @Inject constructor(
                     if (!command.queue.isNullOrEmpty()) {
                         _playbackPlaylist.value = command.queue
                     }
-                    playMediaDirectlyWithPosition(command.item, command.position)
+                    lireDepuisBesoLink(command.item, command.position)
                 }
                 is com.example.besoplayer.service.BesoLinkManager.BesoLinkCommand.Backup -> {
                     _pendingBackupData.value = command.data
@@ -6321,34 +6454,8 @@ class PlayerViewModel @Inject constructor(
                 is com.example.besoplayer.service.BesoLinkManager.BesoLinkCommand.GetState -> {
                     if (com.example.besoplayer.util.DeviceUtils.isTv(context)) {
                         try {
-                            val localMac = com.example.besoplayer.util.DeviceUtils.getLocalMacAddress()
-                            val ch = _currentChannel.value
-                            val currentTitle = if (ch != null && !ch.title.isNullOrBlank()) {
-                                ch.title
-                            } else if (ch != null) {
-                                getFormattedTitleForItem(ch)
-                            } else {
-                                player.currentMediaItem?.mediaMetadata?.title?.toString()
-                                    ?: player.currentMediaItem?.localConfiguration?.uri?.lastPathSegment
-                            }
-                            val currentItem = ch ?: player.currentMediaItem?.let { mediaItem ->
-                                PlaylistItem(
-                                    title = currentTitle ?: "Flux TV",
-                                    url = mediaItem.localConfiguration?.uri?.toString() ?: "",
-                                    id = if (mediaItem.mediaId.isNotBlank()) mediaItem.mediaId else (mediaItem.localConfiguration?.uri?.toString() ?: "tv_stream")
-                                )
-                            }
-                            
-                            val cleanItem = currentItem?.copy(plot = null, cast = null, director = null)
-                            
-                            besoLink.sendPlaybackState(
-                                position = player.currentPosition,
-                                duration = player.duration,
-                                isPlaying = player.isPlaying,
-                                title = currentTitle,
-                                item = cleanItem,
-                                mac = localMac
-                            )
+                            // Réponse à la question du téléphone (toutes les 15 s à 1 min) : toujours envoyée
+                            envoyerEtatTelecommande()
                         } catch (e: Exception) {
                             android.util.Log.e("BesoLink", "Error sending state on GetState", e)
                         }

@@ -15,6 +15,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -22,6 +24,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -99,7 +102,10 @@ fun AccountMenuScreen(
     viewModel: AccountViewModel = hiltViewModel(),
     playerViewModel: PlayerViewModel = hiltViewModel()
 ) {
-    val accounts by viewModel.allAccounts.collectAsState(initial = emptyList())
+    // null tant que les comptes ne sont pas lus (21/11/2026) : à l'ouverture par OK, la liste vide du départ envoyait
+    // le curseur sur « + » une demi-seconde avant la liste. Pendant la lecture, l'entrée attend sur le menu (Cancel).
+    val comptesLus by viewModel.allAccounts.collectAsState(initial = null)
+    val accounts = comptesLus ?: emptyList()
 
     var showAddM3u by remember { mutableStateOf(false) }
     var showAddLocalM3u by remember { mutableStateOf(false) }
@@ -116,24 +122,34 @@ fun AccountMenuScreen(
     // Demander le focus à l'ouverture de l'écran
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(200) // Petit délai pour laisser la transition se faire
-        if (accounts.isEmpty()) {
-            addFocusRequester.requestFocus()
-        } else {
-            listFocusRequester.requestFocus()
-        }
+        // Attendre que les comptes soient lus (comptesLus est relu à chaque fois : c'est un état)
+        val lus = androidx.compose.runtime.snapshotFlow { comptesLus }.first { it != null } ?: emptyList()
+        try {
+            if (lus.isEmpty()) {
+                addFocusRequester.requestFocus()
+            } else {
+                listFocusRequester.requestFocus()
+            }
+        } catch (_: Exception) {}
     }
 
+    // Entrée dans les comptes (21/11/2026, Sébastien : « il repasse toujours par le premier item avant de se rendre
+    // sur le dernier ») : retour DIRECT sur le dernier bouton où était le curseur, sinon sur la liste (ou sur « + »
+    // sans compte). Outil officiel focusRestorer, sur le groupe de l'écran (AVANT focusGroup) et sur la liste :
+    // chacun retient son enfant qui avait le curseur, et le redemande sans attendre à l'entrée. Remplace la demande
+    // lancée juste après l'entrée, qui laissait d'abord s'allumer un autre élément.
     Column(
         modifier = modifier
             .fillMaxSize()
+            .focusRestorer(
+                when {
+                    comptesLus == null -> FocusRequester.Cancel
+                    accounts.isEmpty() -> addFocusRequester
+                    else -> listFocusRequester
+                }
+            )
             .focusGroup()
             .focusProperties {
-                onEnter = {
-                    try {
-                        if (accounts.isEmpty()) addFocusRequester.requestFocus()
-                        else listFocusRequester.requestFocus()
-                    } catch (_: Exception) {}
-                }
                 left = sidebarFocusRequester ?: FocusRequester.Default
             }
             .background(Color.Black.copy(0.9f))
@@ -169,6 +185,8 @@ fun AccountMenuScreen(
                     .fillMaxSize()
                     .padding(horizontal = 16.dp)
                     .focusRequester(listFocusRequester)
+                    // focusRestorer : la liste retient son dernier bouton (voir l'entrée de l'écran ci-dessus)
+                    .focusRestorer()
                     .focusProperties { up = addFocusRequester },
                 contentPadding = PaddingValues(bottom = 32.dp)
             ) {
