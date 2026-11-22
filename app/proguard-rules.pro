@@ -24,7 +24,7 @@
 -keepattributes Signature, InnerClasses, EnclosingMethod, AnnotationDefault, RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations, RuntimeInvisibleAnnotations, RuntimeInvisibleParameterAnnotations, *Annotation*
 
 # Garder tout le code du projet pour éviter les problèmes d'obfuscation sur TV
--keep class com.example.besoplayer.** { *; }
+-keep class be.sebo.besoplayer.** { *; }
 
 # Retrofit 2
 -keep class retrofit2.** { *; }

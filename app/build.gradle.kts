@@ -7,12 +7,12 @@ plugins {
 }
 
 android {
-    namespace = "com.example.besoplayer"
+    namespace = "be.sebo.besoplayer"
     compileSdk = 37
 
     defaultConfig {
         // Nom de l'appli pour Android et Google Play depuis le 22/11/2026 (Play refuse « com.example »).
-        // Le code garde son espace de noms com.example.besoplayer ci-dessus : seul ce nom compte pour Play.
+        // Le code porte le même nom (namespace ci-dessus), comme Google le recommande (code renommé le 22/11/2026).
         // Changer ce nom fait une AUTRE appli : pas d'installation par-dessus, passage par la sauvegarde.
         applicationId = "be.sebo.besoplayer"
         minSdk = 24

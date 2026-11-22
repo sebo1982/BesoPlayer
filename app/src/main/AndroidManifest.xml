@@ -141,7 +141,7 @@
 
         <meta-data
             android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
-            android:value="com.example.besoplayer.service.CastOptionsProvider" />
+            android:value="be.sebo.besoplayer.service.CastOptionsProvider" />
 
         <!-- Service de synchronisation en arrière-plan pour le Widget -->
         <service
@@ -156,9 +156,9 @@
             android:label="Télécommande BesoPlayer">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.example.besoplayer.action.REMOTE_COMMAND" />
-                <action android:name="com.example.besoplayer.action.SEEK_COMMAND" />
-                <action android:name="com.example.besoplayer.action.POWER_ON" />
+                <action android:name="be.sebo.besoplayer.action.REMOTE_COMMAND" />
+                <action android:name="be.sebo.besoplayer.action.SEEK_COMMAND" />
+                <action android:name="be.sebo.besoplayer.action.POWER_ON" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
