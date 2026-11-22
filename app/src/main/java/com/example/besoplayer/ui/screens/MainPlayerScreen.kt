@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
 import com.example.besoplayer.data.model.PlaylistItem
@@ -495,44 +496,77 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                                 Icon(Icons.Default.Close, contentDescription = "Fermer l'overlay", tint = Color.White)
                             }
 
+                            // Au retour dans l'appli (ou écran rallumé), une question à la télé : l'écran montre tout
+                            // de suite ce qu'elle lit, sans attendre la question du service (une par minute)
+                            val cycleDeVieEnvoi = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                            LaunchedEffect(cycleDeVieEnvoi) {
+                                cycleDeVieEnvoi.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                                    viewModel.demanderEtatTele()
+                                }
+                            }
+
                             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
                                 Icon(Icons.Default.CastConnected, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(80.dp))
                                 Spacer(Modifier.height(16.dp))
                                 val tvState = viewModel.tvPlaybackState.collectAsStateWithLifecycle().value
-                                val displayTitle = currentChannel?.let { viewModel.getFormattedTitleForItem(it) }
+                                val titreEnvoi by viewModel.titreEnvoi.collectAsStateWithLifecycle()
+                                // Envoi BesoLink : ce que la télé dit lire (avant, toujours la vidéo du téléphone, même
+                                // quand la télé était passée sur TF1, 22/11/2026). Chromecast : la vidéo du téléphone.
+                                val displayTitle = titreEnvoi
+                                    ?: currentChannel?.let { viewModel.getFormattedTitleForItem(it) }
                                     ?: tvState?.title
                                     ?: "Lecture sur votre TV"
                                 Text("Lecture sur votre TV", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
                                 Spacer(Modifier.height(4.dp))
-                                Text(displayTitle, color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                Text(
+                                    displayTitle,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 Spacer(Modifier.height(24.dp))
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Button(
-                                        onClick = { viewModel.navigateTo(Screen.REMOTE_CONTROL) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
-                                    ) {
-                                        Icon(Icons.Default.SettingsRemote, null)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Télécommande")
+                                // Boutons l'un sous l'autre sur un téléphone tenu droit : côte à côte, « Récupérer la
+                                // vidéo » s'y coupait sur quatre lignes et « Arrêter » sortait de l'écran (22/11/2026).
+                                // Côte à côte seulement quand la place suffit (téléphone couché, tablette).
+                                BoxWithConstraints(contentAlignment = Alignment.Center) {
+                                    val coteACote = maxWidth >= 600.dp
+                                    val largeur = if (coteACote) Modifier else Modifier.fillMaxWidth()
+                                    val boutons: @Composable () -> Unit = {
+                                        BoutonEcranEnvoi(
+                                            texte = "Télécommande",
+                                            icone = Icons.Default.SettingsRemote,
+                                            couleur = MaterialTheme.colorScheme.secondary,
+                                            modifier = largeur,
+                                            onClick = { viewModel.navigateTo(Screen.REMOTE_CONTROL) }
+                                        )
+                                        BoutonEcranEnvoi(
+                                            texte = "Récupérer la vidéo",
+                                            icone = Icons.Default.Smartphone,
+                                            couleur = MaterialTheme.colorScheme.primary,
+                                            modifier = largeur,
+                                            onClick = { resetTimer(); viewModel.pullFromTv() }
+                                        )
+                                        BoutonEcranEnvoi(
+                                            texte = "Arrêter",
+                                            icone = Icons.Default.Stop,
+                                            couleur = MaterialTheme.colorScheme.error,
+                                            modifier = largeur,
+                                            onClick = { resetTimer(); viewModel.stopCasting() }
+                                        )
                                     }
-                                    Button(
-                                        onClick = { resetTimer(); viewModel.pullFromTv() },
-                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                                    ) {
-                                        Icon(Icons.Default.Smartphone, null)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Récupérer la vidéo")
-                                    }
-                                    Button(
-                                        onClick = { resetTimer(); viewModel.stopCasting() },
-                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                                    ) {
-                                        Icon(Icons.Default.Stop, null)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Arrêter")
+                                    if (coteACote) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) { boutons() }
+                                    } else {
+                                        Column(
+                                            modifier = Modifier.widthIn(max = 360.dp),
+                                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) { boutons() }
                                     }
                                 }
                             }
@@ -1341,5 +1375,25 @@ private fun GestureIndicator(
                 )
             }
         }
+    }
+}
+
+/** Bouton de l'écran « Lecture sur votre TV » : texte toujours sur une ligne. */
+@Composable
+private fun BoutonEcranEnvoi(
+    texte: String,
+    icone: ImageVector,
+    couleur: Color,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    Button(
+        onClick = onClick,
+        modifier = modifier,
+        colors = ButtonDefaults.buttonColors(containerColor = couleur)
+    ) {
+        Icon(icone, null)
+        Spacer(Modifier.width(8.dp))
+        Text(texte, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     }
 }

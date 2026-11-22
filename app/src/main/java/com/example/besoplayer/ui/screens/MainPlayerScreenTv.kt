@@ -134,6 +134,18 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
         }
     }
 
+    // Plein écran sans fiche ni recherche par-dessus : la racine reprend le curseur (touches de lecture). Quand
+    // l'élément qui l'avait disparaît (fiche refermée par une vidéo envoyée du téléphone, barre de lecture masquée),
+    // Compose ne le donne à personne et le premier appui de la télécommande se perdait (21/11/2026).
+    // Les boutons « Passer le générique » et « Épisode suivant » le reprennent ensuite, 500 ms plus tard.
+    val pleinEcranLibre = !isMenuVisible && currentChannel != null && selectedMediaDetail == null && !isGlobalSearchOpen
+    LaunchedEffect(pleinEcranLibre) {
+        if (pleinEcranLibre) {
+            delay(100)
+            try { rootFocusRequester.requestFocus() } catch (_: Exception) {}
+        }
+    }
+
     // Minuteur d'inactivité pour cacher les contrôles
     LaunchedEffect(isMenuVisible, isMenuContentVisible, currentChannel, currentScreen, isImeActive) {
         if (isMenuVisible && !isMenuContentVisible && currentChannel != null 
@@ -800,7 +812,8 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
 
         val currentStatus = screenStatuses[currentScreen]
         var showTimeout by remember { mutableStateOf(true) }
-        LaunchedEffect(isWorkInProgress, isLoading, errorMessage, currentStatus) {
+        // workMessage dans les clés : un nouveau travail se montre de nouveau après la minute d'un précédent
+        LaunchedEffect(isWorkInProgress, isLoading, errorMessage, currentStatus, workMessage) {
             if (isWorkInProgress || isLoading || errorMessage != null || currentStatus != null) {
                 showTimeout = true
                 delay(60000)

@@ -163,11 +163,11 @@ class PlayerViewModel @Inject constructor(
     private val _isCasting = MutableStateFlow(false)
     val isCasting: StateFlow<Boolean> = _isCasting.asStateFlow()
 
-    private val _workMessage = MutableStateFlow<String?>(null)
-    val workMessage: StateFlow<String?> = _workMessage.asStateFlow()
-
-    private val _isWorkInProgress = MutableStateFlow(false)
-    val isWorkInProgress: StateFlow<Boolean> = _isWorkInProgress.asStateFlow()
+    // Travaux en cours (carte en bas à droite) : chaque travail prend un jeton et le rend dans un finally.
+    // Avant le 21/11/2026, une seule case de message, vidée seulement quand plus rien ne tournait (TravauxEnCours).
+    private val travaux = com.example.besoplayer.util.TravauxEnCours()
+    val workMessage: StateFlow<String?> = travaux.message
+    val isWorkInProgress: StateFlow<Boolean> = travaux.actif
 
     private val _isAndroidTvConnected = MutableStateFlow(false)
     val isAndroidTvConnected: StateFlow<Boolean> = _isAndroidTvConnected.asStateFlow()
@@ -237,6 +237,8 @@ class PlayerViewModel @Inject constructor(
     private var castContext: CastContext? = null
     private val sessionManagerListener = object : SessionManagerListener<CastSession> {
         override fun onSessionStarted(session: CastSession, sessionId: String) {
+            // Chromecast : l'écran d'envoi montre la vidéo du téléphone, plus celle d'un envoi BesoLink d'avant
+            oublierEnvoiTele()
             _isCasting.value = true
             val device = session.castDevice
             val isTv = device?.modelName?.contains("Android TV", ignoreCase = true) == true ||
@@ -312,6 +314,9 @@ class PlayerViewModel @Inject constructor(
     private val _screenStatuses = MutableStateFlow<Map<Screen, String>>(emptyMap())
     val screenStatuses: StateFlow<Map<Screen, String>> = _screenStatuses.asStateFlow()
 
+    // Messages « en cours » (« ... ») partis par _statusMessage, par écran ; lus et écrits par leur seule écoute
+    private var messagesEnCoursEmis: Map<Screen, String> = emptyMap()
+
     private val _indexingStatuses = MutableStateFlow<Map<Screen, String>>(emptyMap())
     val indexingStatuses: StateFlow<Map<Screen, String>> = _indexingStatuses.asStateFlow()
 
@@ -352,6 +357,17 @@ class PlayerViewModel @Inject constructor(
 
     private val _tvPlaybackState = MutableStateFlow<com.example.besoplayer.service.BesoLinkManager.BesoLinkCommand.State?>(null)
     val tvPlaybackState = _tvPlaybackState.asStateFlow()
+
+    // Téléphone, écran « Lecture sur votre TV » après un envoi BesoLink (22/11/2026) : il suit ce que la télé dit
+    // lire, et se ferme quand elle ne lit plus rien (voir util/EcranEnvoi). Heures sur l'horloge monotone.
+    private var envoiTele: PlaylistItem? = null
+    private var envoiTeleCible: android.net.nsd.NsdServiceInfo? = null
+    private var envoiTeleA = 0L
+    private var etatTeleRecuA = 0L
+    private var revoirEnvoiJob: kotlinx.coroutines.Job? = null
+    private val _titreEnvoi = MutableStateFlow<String?>(null)
+    /** Titre de l'écran d'envoi : ce que la télé dit lire, sinon la vidéo envoyée ; nul hors envoi BesoLink. */
+    val titreEnvoi: StateFlow<String?> = _titreEnvoi.asStateFlow()
 
     private val _pendingBackupData = MutableStateFlow<String?>(null)
     val pendingBackupData: StateFlow<String?> = _pendingBackupData.asStateFlow()
@@ -761,9 +777,8 @@ class PlayerViewModel @Inject constructor(
 
     fun importData(inputStream: java.io.InputStream, isManual: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
+            val travail = travaux.commencer("Restauration des données en cours...")
             try {
-                _isWorkInProgress.value = true
-                _workMessage.value = "Restauration des données en cours..."
                 if (isManual) _statusMessage.emit("Restauration depuis le dossier local...")
                 else _statusMessage.emit("Restauration en cours...")
 
@@ -802,7 +817,7 @@ class PlayerViewModel @Inject constructor(
                 Log.e("PlayerViewModel", "Import error", e)
                 _statusMessage.emit("Erreur lors de la restauration ❌")
             } finally {
-                updateWorkProgressState()
+                travaux.terminer(travail)
             }
         }
     }
@@ -889,9 +904,8 @@ class PlayerViewModel @Inject constructor(
 
     fun resetApp() {
         viewModelScope.launch(Dispatchers.IO) {
+            val travail = travaux.commencer("Réinitialisation de l'application...")
             try {
-                _isWorkInProgress.value = true
-                _workMessage.value = "Réinitialisation de l'application..."
                 _statusMessage.emit("Réinitialisation en cours...")
 
                 // 1. Arrêter le player
@@ -944,7 +958,7 @@ class PlayerViewModel @Inject constructor(
                 Log.e("PlayerViewModel", "Reset error", e)
                 _statusMessage.emit("Erreur lors de la réinitialisation ❌")
             } finally {
-                updateWorkProgressState()
+                travaux.terminer(travail)
             }
         }
     }
@@ -975,8 +989,7 @@ class PlayerViewModel @Inject constructor(
 
     fun forceRefreshEpg(source: com.example.besoplayer.data.model.EpgSource) {
         viewModelScope.launch {
-            _isWorkInProgress.value = true
-            _workMessage.value = "Mise à jour EPG : ${source.name}..."
+            val travail = travaux.commencer("Mise à jour EPG : ${source.name}...")
             try {
                 epgRepository.fetchAndParseEpg(source)
                 updateEpgSnapshot()
@@ -987,15 +1000,14 @@ class PlayerViewModel @Inject constructor(
             } catch (e: Exception) {
                 _statusMessage.emit("Erreur EPG : " + MessageErreur.pour(e) + " ❌")
             } finally {
-                updateWorkProgressState()
+                travaux.terminer(travail)
             }
         }
     }
 
     fun forceRefreshEpgGuide() {
         viewModelScope.launch {
-            _isWorkInProgress.value = true
-            _workMessage.value = "Mise à jour du Guide EPG..."
+            val travail = travaux.commencer("Mise à jour du Guide EPG...")
             try {
                 epgRepository.refreshAllEnabledSources(force = true)
                 updateEpgSnapshot()
@@ -1004,7 +1016,7 @@ class PlayerViewModel @Inject constructor(
             } catch (e: Exception) {
                 _statusMessage.emit("Erreur EPG : " + MessageErreur.pour(e) + " ❌")
             } finally {
-                updateWorkProgressState()
+                travaux.terminer(travail)
             }
         }
     }
@@ -1548,6 +1560,8 @@ class PlayerViewModel @Inject constructor(
     
     private val activeIndexingTypes = mutableSetOf<String>()
     private var handshakeJob: kotlinx.coroutines.Job? = null
+    // Indexation lancée après la connexion d'un compte (loadPlaylistForAccount), annulée avec elle au compte suivant
+    private var prechargementJob: kotlinx.coroutines.Job? = null
     private var retryJob: kotlinx.coroutines.Job? = null
     // Enregistrement régulier de la progression pendant la lecture (suivreProgression)
     private var progressionJob: kotlinx.coroutines.Job? = null
@@ -1990,26 +2004,24 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.Default) {
             val activeIds = _activeAccounts.value.map { it.id }.toSet()
 
-            val newLive = cacheAllLivePerAccount.asSequence()
-                .filter { it.key in activeIds }
-                .flatMap { it.value.asSequence() }
-                .toList()
+            // Parcours sous le verrou de chaque mémoire (Collections.synchronizedMap ne protège pas un parcours) :
+            // en ordre d'accès, une simple lecture ailleurs (get) la modifie. C'était la cause des
+            // ConcurrentModificationException de la TV (11 plantages du 13 au 18/11/2026). Les listes elles-mêmes
+            // ne changent pas (remplacées en bloc) : on les aplatit hors du verrou.
+            fun listesActives(cache: MutableMap<Long, List<PlaylistItem>>): List<List<PlaylistItem>> =
+                synchronized(cache) { cache.entries.filter { it.key in activeIds }.map { it.value } }
+
+            val newLive = listesActives(cacheAllLivePerAccount).flatten()
             if (_allLiveItems.value.size != newLive.size) {
                 _allLiveItems.value = newLive
             }
 
-            val newVod = cacheAllVodPerAccount.asSequence()
-                .filter { it.key in activeIds }
-                .flatMap { it.value.asSequence() }
-                .toList()
+            val newVod = listesActives(cacheAllVodPerAccount).flatten()
             if (_allVodItems.value.size != newVod.size) {
                 _allVodItems.value = newVod
             }
 
-            val newSeries = cacheAllSeriesPerAccount.asSequence()
-                .filter { it.key in activeIds }
-                .flatMap { it.value.asSequence() }
-                .toList()
+            val newSeries = listesActives(cacheAllSeriesPerAccount).flatten()
             if (_allSeriesItems.value.size != newSeries.size) {
                 _allSeriesItems.value = newSeries
             }
@@ -2075,17 +2087,21 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             statusMessage.collect { msg ->
                 val screen = _currentScreen.value
-                _screenStatuses.update { it + (screen to msg) }
+                // Le message part sur l'écran affiché ; un message « en cours » resté sur un autre écran est retiré
+                // (sa suite tombait souvent ailleurs et il restait pour toujours, 21/11/2026 : MessagesEcrans)
+                var enCours = messagesEnCoursEmis
+                _screenStatuses.update { statuts ->
+                    val r = com.example.besoplayer.util.MessagesEcrans.apresMessage(statuts, messagesEnCoursEmis, screen, msg)
+                    enCours = r.enCoursEmis
+                    r.statuts
+                }
+                messagesEnCoursEmis = enCours
 
-                // Si c'est un message de fin (contient une coche ou erreur), on démarre un timer de 3.5s
-                if (msg.contains("✅") || msg.contains("❌") || !msg.endsWith("...")) {
-                    launch {
-                        kotlinx.coroutines.delay(3500)
-                        // On ne supprime que si le message n'a pas été remplacé entre temps
-                        _screenStatuses.update {
-                            if (it[screen] == msg) it - screen else it
-                        }
-                    }
+                // Chaque message a une durée : 3,5 s pour un message final, comme avant ; au plus 15 s pour un
+                // message « en cours » (avant : aucune). On ne retire que s'il n'a pas été remplacé entre-temps.
+                launch {
+                    kotlinx.coroutines.delay(com.example.besoplayer.util.MessagesEcrans.duree(msg))
+                    _screenStatuses.update { com.example.besoplayer.util.MessagesEcrans.retirerSiInchange(it, screen, msg) }
                 }
             }
         }
@@ -2400,7 +2416,7 @@ class PlayerViewModel @Inject constructor(
                     }
                 } else {
                     CrashJournal.note("Lecture", error, error.errorCodeName)
-                    _playerState.value = PlayerUIState.Error("Erreur : " + MessageErreur.lecture(error.errorCode, statusCode))
+                    montrerErreur("Erreur : " + MessageErreur.lecture(error.errorCode, statusCode))
                     currentRetryCount = 0
                     if (item != null) {
                         autoStopJob?.cancel()
@@ -2427,6 +2443,12 @@ class PlayerViewModel @Inject constructor(
                     currentRetryCount = 0 // Réinitialiser en cas de succès
                 }
                 else if (state == Player.STATE_BUFFERING) _playerState.value = PlayerUIState.Loading("Mise en mémoire tampon...")
+                // Lecteur arrêté ou vidéo finie pendant une mise en mémoire tampon : le message n'a plus lieu d'être
+                // (avant le 21/11/2026, « Mise en mémoire tampon... » restait sur les menus jusqu'à la vidéo suivante).
+                // Une erreur, elle, reste le temps prévu par montrerErreur.
+                else if ((state == Player.STATE_IDLE || state == Player.STATE_ENDED) && _playerState.value is PlayerUIState.Loading) {
+                    _playerState.value = PlayerUIState.Idle
+                }
 
                 // Sauvegarder la progression régulièrement
                 if (state == Player.STATE_READY || state == Player.STATE_ENDED) {
@@ -2564,14 +2586,22 @@ class PlayerViewModel @Inject constructor(
         loadPlaylistForAccount(account, forceHome = false)
     }
 
-    private fun updateWorkProgressState() {
-        val indexingActive = activeIndexingTypes.isNotEmpty()
-        val foldersActive = activeFoldersLoading.isNotEmpty()
-        val handshakeActive = handshakeJob?.isActive == true
+    // (updateWorkProgressState retiré le 21/11/2026 : chaque travail rend maintenant son jeton, voir travaux)
 
-        _isWorkInProgress.value = indexingActive || foldersActive || handshakeActive
-        if (!_isWorkInProgress.value) {
-            _workMessage.value = null
+    private var effacerErreurJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * Carte rouge d'erreur, effacée d'elle-même après MessagesEcrans.DUREE_ERREUR_LECTURE_MS si rien ne l'a
+     * remplacée. Avant le 21/11/2026, elle restait sur les menus jusqu'à la vidéo suivante (l'arrêt automatique
+     * après une erreur ne remettait pas l'état à zéro).
+     */
+    private fun montrerErreur(message: String) {
+        val erreur = PlayerUIState.Error(message)
+        _playerState.value = erreur
+        effacerErreurJob?.cancel()
+        effacerErreurJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(com.example.besoplayer.util.MessagesEcrans.DUREE_ERREUR_LECTURE_MS)
+            if (_playerState.value === erreur) _playerState.value = PlayerUIState.Idle
         }
     }
 
@@ -2642,12 +2672,11 @@ class PlayerViewModel @Inject constructor(
             }
 
             handshakeJob?.cancel()
-            handshakeJob = viewModelScope.launch {
-                _isWorkInProgress.value = true
-                _workMessage.value = "Connexion au serveur ${account.name}..."
-                try {
-                    // 1. HANDSHAKE / CONNEXION (Essentiel avant tout chargement)
-                    _statusMessage.emit("Connexion au serveur...")
+            prechargementJob?.cancel()
+            // 1. HANDSHAKE / CONNEXION (Essentiel avant tout chargement), montrée par la carte des travaux le temps
+            // qu'elle dure (plus de message d'écran « Connexion au serveur... », qui restait affiché après elle).
+            val connexion = viewModelScope.launch {
+                travaux.pendant("Connexion au serveur ${account.name}...") {
                     if (account.getAccountType() == AccountType.STALKER) {
                         stalkerRepository.testConnection(account.url, account.macAddress.orEmpty())
                         val currentExpiry = stalkerRepository.getExpirationDate()
@@ -2655,13 +2684,18 @@ class PlayerViewModel @Inject constructor(
                             accountRepository.updateAccount(account.copy(expiryDate = currentExpiry))
                         }
                     }
-
-                    // 2. DÉMARRAGE DU CHARGEMENT SÉQUENTIEL
-                    _workMessage.value = "Initialisation du contenu..."
-                    preloadAccountContent(account)
-                } finally {
-                    updateWorkProgressState()
                 }
+            }
+            handshakeJob = connexion
+
+            // 2. DÉMARRAGE DU CHARGEMENT SÉQUENTIEL, une fois connecté, À PART de la connexion.
+            // Avant le 21/11/2026, il tournait DANS la connexion, alors que preloadAccountContent et loadAllItems
+            // attendent la fin de la connexion (handshakeJob.join()) : la connexion s'attendait elle-même et ne
+            // finissait jamais. D'où le « travail en cours » allumé en permanence (message figé en bas à droite),
+            // l'indexation de plus de 24 h bloquée pour le compte courant, et l'écoute des comptes figée au démarrage.
+            prechargementJob = viewModelScope.launch {
+                connexion.join()
+                if (!connexion.isCancelled) preloadAccountContent(account)
             }
             return
         }
@@ -2826,6 +2860,18 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun handleBack(): Boolean {
+        // 1. Une fiche ouverte se ferme d'abord : elle est dessinée par-dessus tout, lecteur compris. Avant, sur la
+        // télé, le retour arrêtait d'abord la vidéo (écran scindé, ou accueil) et laissait la fiche à l'écran ;
+        // il fallait un deuxième appui pour la quitter (21/11/2026).
+        if (selectedMediaDetail.value != null) {
+            val wasInEpisodes = _isDetailsExpanded.value
+            dismissMediaDetail()
+            if (!wasInEpisodes) {
+                _pendingFocusId.value = getFocusForContext(_currentScreen.value.name)
+            }
+            return true
+        }
+
         // Si on est sur TV et qu'on est en Split Mode
         if (DeviceUtils.isTv(context) && _isSplitMode.value) {
             // Si une vidéo est en cours de lecture dans le coin, on l'arrête d'abord
@@ -2854,16 +2900,6 @@ class PlayerViewModel @Inject constructor(
         // Specific behavior for Home Screen split mode: just close the video
         if (_currentScreen.value == Screen.HOME && _currentChannel.value != null) {
             stopAndShowMenu()
-            return true
-        }
-
-        // 1. Si on a des détails affichés, on les ferme
-        if (selectedMediaDetail.value != null) {
-            val wasInEpisodes = _isDetailsExpanded.value
-            dismissMediaDetail()
-            if (!wasInEpisodes) {
-                _pendingFocusId.value = getFocusForContext(_currentScreen.value.name)
-            }
             return true
         }
 
@@ -2945,9 +2981,7 @@ class PlayerViewModel @Inject constructor(
         _playlist.value = emptyList()
 
         viewModelScope.launch {
-            val loadingMsg = "Chargement des dossiers ${type.uppercase()}..."
-            _isWorkInProgress.value = true
-            _workMessage.value = loadingMsg
+            val travail = travaux.commencer("Chargement des dossiers ${type.uppercase()}...")
             try {
                 val (effUser, effPass) = getEffectiveCredentials(account)
 
@@ -3037,10 +3071,10 @@ class PlayerViewModel @Inject constructor(
                     val label = if (account.getAccountType() == AccountType.ENIGMA) "Enigma" else "Xtream"
                     _statusMessage.emit("❌ Erreur $label : $error") 
                 }
-            } catch (e: Exception) { _statusMessage.emit("Exception dossiers ❌") }
+            } catch (e: Exception) { if (!MessageErreur.estAnnulation(e)) _statusMessage.emit("Exception dossiers ❌") }
             finally {
                 activeFoldersLoading.remove(cacheKey)
-                updateWorkProgressState()
+                travaux.terminer(travail)
             }
         }
     }
@@ -3187,6 +3221,7 @@ class PlayerViewModel @Inject constructor(
             Log.w("BesoLink", "Ordre de lecture reçu en double, ignoré")
             return
         }
+        libererEcranPourEnvoi()
         // Le téléphone envoie sa position même pour une chaîne en direct : appliquée à un direct, elle fait
         // rouvrir le flux une seconde fois chez le fournisseur (mesure du 20/11/2026, voir PositionDepart)
         val positionTelephone = PositionDepart.depart(item, position)
@@ -3217,6 +3252,19 @@ class PlayerViewModel @Inject constructor(
             }
             playMediaDirectlyWithPosition(item, depart, forceFullscreen = true)
         }
+    }
+
+    /**
+     * Une vidéo envoyée par le téléphone passe devant tout. La fiche d'un film ou d'une série et la recherche globale
+     * sont dessinées par-dessus le lecteur : restées ouvertes sur la télé, elles cachaient la vidéo, le curseur
+     * restait coincé dessous et le retour arrêtait la vidéo au lieu de fermer la fiche (21/11/2026).
+     * La fiche ne se rouvre pas à l'arrêt de cette vidéo, même si la télé lisait avant un épisode lancé depuis une
+     * fiche : la vidéo du téléphone remplace ce qu'elle faisait.
+     */
+    private fun libererEcranPourEnvoi() {
+        if (_isGlobalSearchOpen.value) closeGlobalSearch()
+        if (_selectedMediaDetail.value != null) dismissMediaDetail(forPlayback = false)
+        _lastMediaDetailItemBeforePlayback = null
     }
 
     /**
@@ -3968,6 +4016,7 @@ class PlayerViewModel @Inject constructor(
         _currentFolderTitle.value = folder.title
 
         viewModelScope.launch {
+            var travail: Long? = null
             try {
                 if (folder.id == "folder_internal_category_favs") {
                     if (_isInsideFolder.value) { folderItemsStack.push(_currentFolderItems.value) }
@@ -4019,9 +4068,8 @@ class PlayerViewModel @Inject constructor(
                 if (activeFoldersLoading.contains(cacheKey)) return@launch
                 activeFoldersLoading.add(cacheKey)
 
-                _isWorkInProgress.value = true
-                _workMessage.value = "Ouverture de ${folder.title}..."
-                
+                travail = travaux.commencer("Ouverture de ${folder.title}...")
+
                 val (effUser, effPass) = getEffectiveCredentials(account)
 
                 val listeBrute: List<PlaylistItem> = when {
@@ -4055,7 +4103,7 @@ class PlayerViewModel @Inject constructor(
                 val account = getAccountForItem(folder) ?: _currentAccount.value
                 val cacheKey = if (account != null) "cache_folder_${account.id}_${folder.id}" else null
                 cacheKey?.let { activeFoldersLoading.remove(it) }
-                updateWorkProgressState()
+                travail?.let { travaux.terminer(it) }
             }
         }
     }
@@ -4362,14 +4410,16 @@ class PlayerViewModel @Inject constructor(
     fun playStream(url: String, startPositionMs: Long = 0, forceLocal: Boolean = false, account: com.example.besoplayer.data.model.M3UAccount? = null, mac: String? = null) {
         lastResolvedUrl = url
         viewModelScope.launch(Dispatchers.Main) {
-            _isWorkInProgress.value = true
-            _workMessage.value = "Démarrage du flux..."
+            // Aucune attente dans ce bloc : le travail se termine à chacune de ses deux sorties
+            val travail = travaux.commencer("Démarrage du flux...")
 
             // Si on est en train de caster, on envoie au Chromecast (sauf si on force le local)
             val session = castContext?.sessionManager?.currentCastSession
             if (!forceLocal && session != null && session.isConnected) {
                 loadCurrentMediaToCast(session, startPositionMs)
                 _playerState.value = PlayerUIState.Playing
+                // Avant le 21/11/2026, cette sortie laissait « Démarrage du flux... » allumé pour toujours
+                travaux.terminer(travail)
                 return@launch
             }
 
@@ -4515,7 +4565,7 @@ class PlayerViewModel @Inject constructor(
             player.prepare()
             player.playWhenReady = true
 
-            updateWorkProgressState()
+            travaux.terminer(travail)
 
             if (isRadioItem) {
                 androidx.core.content.ContextCompat.startForegroundService(context, android.content.Intent(context, PlaybackService::class.java))
@@ -4555,8 +4605,7 @@ class PlayerViewModel @Inject constructor(
     ) {
         retryJob?.cancel()
         retryJob = viewModelScope.launch {
-            _isWorkInProgress.value = true
-            _workMessage.value = "Résolution du lien..."
+            val travail = travaux.commencer("Résolution du lien...")
             try {
                 val parts = item.url.removePrefix("stalker://").split("|")
                 val mac = parts[1]
@@ -4588,7 +4637,7 @@ class PlayerViewModel @Inject constructor(
                     }
                 }
             } finally {
-                updateWorkProgressState()
+                travaux.terminer(travail)
             }
         }
     }
@@ -4605,8 +4654,7 @@ class PlayerViewModel @Inject constructor(
 
             // 1. FICHIER LOCAL (file:// ou content://)
             if (trimmed.startsWith("file://") || trimmed.startsWith("content://")) {
-                _isWorkInProgress.value = true
-                _workMessage.value = "Chargement du fichier local..."
+                val travail = travaux.commencer("Chargement du fichier local...")
                 try {
                     val uri = Uri.parse(trimmed)
                     val list = withContext(Dispatchers.IO) {
@@ -4630,7 +4678,7 @@ class PlayerViewModel @Inject constructor(
                 } catch (e: Exception) {
                     Log.e("PlayerViewModel", "Erreur fichier local", e)
                 } finally {
-                    updateWorkProgressState()
+                    travaux.terminer(travail)
                 }
                 return@launch
             }
@@ -4700,10 +4748,10 @@ class PlayerViewModel @Inject constructor(
 
             val isBackgroundDownload = cacheExists
 
-            if (!isBackgroundDownload) {
-                _isWorkInProgress.value = true
-                _workMessage.value = "Téléchargement du fichier M3U (cela peut prendre du temps)..."
-            }
+            // Mise à jour en arrière-plan (ancienne liste déjà affichée) : aucun travail montré, comme avant
+            val travail = if (!isBackgroundDownload) {
+                travaux.commencer("Téléchargement du fichier M3U (cela peut prendre du temps)...")
+            } else null
 
             try {
                 withContext(Dispatchers.IO) {
@@ -4772,9 +4820,7 @@ class PlayerViewModel @Inject constructor(
                     }
                 }
             } finally {
-                if (!isBackgroundDownload) {
-                    updateWorkProgressState()
-                }
+                travail?.let { travaux.terminer(it) }
             }
         }
     }
@@ -5031,6 +5077,8 @@ class PlayerViewModel @Inject constructor(
         player.stop()
         player.clearMediaItems()
         _currentChannel.value = null
+        // Plus de vidéo : plus de « Mise en mémoire tampon... » sur les menus (il y restait, 21/11/2026)
+        if (_playerState.value is PlayerUIState.Loading) _playerState.value = PlayerUIState.Idle
 
         val itemToReopen = _lastMediaDetailItemBeforePlayback
         _lastMediaDetailItemBeforePlayback = null
@@ -5076,9 +5124,18 @@ class PlayerViewModel @Inject constructor(
         _screenStatuses.update { it - screen }
     }
 
+    /** Pose un message sur [ecran] pour [dureeMs], puis le retire s'il n'a pas été remplacé entre-temps. */
+    private fun afficherPendant(ecran: Screen, message: String, dureeMs: Long) {
+        _screenStatuses.update { it + (ecran to message) }
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(dureeMs)
+            _screenStatuses.update { com.example.besoplayer.util.MessagesEcrans.retirerSiInchange(it, ecran, message) }
+        }
+    }
+
     fun dismissWorkProgress() {
-        _isWorkInProgress.value = false
-        _workMessage.value = null
+        // Cache les travaux actuels ; un travail commencé ensuite se montrera de nouveau
+        travaux.masquer()
         _screenStatuses.update { it - _currentScreen.value }
     }
 
@@ -5264,9 +5321,13 @@ class PlayerViewModel @Inject constructor(
 
         // S'il y a déjà un cache, la mise à jour 24h se fait en arrière-plan sans bloquer l'IHM
         val isBackgroundUpdate = (existingCachedItems != null && existingCachedItems.isNotEmpty() && !force)
+        // Montrés seulement pour une indexation au premier plan ; retirés à la fin quoi qu'il arrive (finally)
+        val statusText = "[${account.name}] Indexation ${type.uppercase()}..."
+        var travail: Long? = null
 
         try {
-            // S'assurer que le handshake est terminé ou en cours
+            // S'assurer que le handshake est terminé ou en cours. Depuis le 21/11/2026, la connexion ne lance plus
+            // l'indexation en elle-même (loadPlaylistForAccount) : cette attente ne peut plus être la sienne.
             if (account.id == _currentAccount.value?.id) {
                 val job = handshakeJob
                 if (job != null && job.isActive) {
@@ -5275,9 +5336,7 @@ class PlayerViewModel @Inject constructor(
             }
 
             if (!isBackgroundUpdate) {
-                _isWorkInProgress.value = true
-                _workMessage.value = "[${account.name}] Indexation ${type.uppercase()}..."
-                val statusText = "[${account.name}] Indexation ${type.uppercase()}..."
+                travail = travaux.commencer(statusText)
                 _screenStatuses.update { it + (targetScreen to statusText) }
             } else {
                 Log.d("PlayerViewModel", "Re-téléchargement silencieux en arrière-plan pour ${account.name} $type")
@@ -5469,23 +5528,21 @@ class PlayerViewModel @Inject constructor(
 
                 updateCombinedItems()
                 if (!isBackgroundUpdate) {
-                    _screenStatuses.update { it + (targetScreen to "[${account.name}] Indexation terminée ✅") }
-
-                    coroutineScope {
-                        launch {
-                            kotlinx.coroutines.delay(10000)
-                            _screenStatuses.update { if (it[targetScreen]?.contains("Indexation terminée") == true) it - targetScreen else it }
-                        }
-                    }
+                    // 10 s, sans bloquer l'indexation (avant : elle attendait ces 10 s, roue d'attente comprise)
+                    afficherPendant(targetScreen, "[${account.name}] Indexation terminée ✅", com.example.besoplayer.util.MessagesEcrans.DUREE_INDEXATION_MS)
                 }
             } catch (e: Exception) {
+                // Une annulation (compte changé) n'est pas une erreur : avant, « Erreur indexation ❌ » restait pour toujours
+                if (MessageErreur.estAnnulation(e)) throw e
                 Log.e("PlayerViewModel", "Erreur recherche globale ${account.name} $type", e)
                 if (!isBackgroundUpdate) {
-                    _screenStatuses.update { it + (targetScreen to "Erreur indexation ${account.name} ❌") }
+                    afficherPendant(targetScreen, "Erreur indexation ${account.name} ❌", com.example.besoplayer.util.MessagesEcrans.DUREE_INDEXATION_MS)
                 }
             } finally {
                 activeIndexingTypes.remove(indexingKey)
-                updateWorkProgressState()
+                travail?.let { travaux.terminer(it) }
+                // Arrêtée avant la fin : « Indexation ... » ne reste pas sur l'écran
+                _screenStatuses.update { com.example.besoplayer.util.MessagesEcrans.retirerSiInchange(it, targetScreen, statusText) }
             }
     }
 
@@ -5881,8 +5938,7 @@ class PlayerViewModel @Inject constructor(
     fun importM3UFromUri(uri: Uri) {
         viewModelScope.launch {
             _playerState.value = PlayerUIState.Loading("Importation...")
-            _isWorkInProgress.value = true
-            _workMessage.value = "Importation du fichier local..."
+            val travail = travaux.commencer("Importation du fichier local...")
             try {
                 withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.use { input ->
@@ -5893,10 +5949,10 @@ class PlayerViewModel @Inject constructor(
                         withContext(Dispatchers.Main) { _playlist.value = list; _playerState.value = PlayerUIState.Idle }
                     } ?: throw Exception("Fichier inaccessible")
                 }
-            } catch (e: Exception) { 
-                _playerState.value = PlayerUIState.Error("Erreur import") 
+            } catch (e: Exception) {
+                montrerErreur("Erreur import")
             } finally {
-                updateWorkProgressState()
+                travaux.terminer(travail)
             }
         }
     }
@@ -6119,10 +6175,78 @@ class PlayerViewModel @Inject constructor(
             }
         }
         _isCasting.value = false
+        oublierEnvoiTele()
     }
 
     fun dismissCastingOverlay() {
         _isCasting.value = false
+        oublierEnvoiTele()
+    }
+
+    /**
+     * Téléphone : met l'écran d'envoi à jour d'après la dernière réponse de la télé, ou le ferme si elle ne lit
+     * plus rien. Avant (22/11/2026), il montrait toujours la vidéo du téléphone, même quand la télé était passée
+     * sur TF1, et restait ouvert quand elle avait tout arrêté.
+     */
+    private fun suivreEcranEnvoi() {
+        val envoye = envoiTele ?: return
+        if (!_isCasting.value) { oublierEnvoiTele(); return }
+        val etat = _tvPlaybackState.value
+        val reponse = etat?.let {
+            com.example.besoplayer.util.EcranEnvoi.Reponse(
+                element = it.item?.id,
+                titre = it.item?.let { element -> getFormattedTitleForItem(element) } ?: it.title?.takeIf { t -> t.isNotBlank() },
+                recueA = etatTeleRecuA
+            )
+        }
+        revoirEnvoiJob?.cancel()
+        revoirEnvoiJob = null
+        val maintenant = android.os.SystemClock.elapsedRealtime()
+        when (val d = com.example.besoplayer.util.EcranEnvoi.decider(envoye.id, getFormattedTitleForItem(envoye), envoiTeleA, reponse, maintenant)) {
+            is com.example.besoplayer.util.EcranEnvoi.Decision.Montrer -> {
+                _titreEnvoi.value = d.titre
+                d.revoirDansMs?.let { attente ->
+                    revoirEnvoiJob = viewModelScope.launch {
+                        kotlinx.coroutines.delay(attente)
+                        suivreEcranEnvoi()
+                    }
+                }
+            }
+            com.example.besoplayer.util.EcranEnvoi.Decision.Fermer -> {
+                Log.w("BesoLink", "La télé ne lit plus rien : écran d'envoi fermé")
+                _isCasting.value = false
+                oublierEnvoiTele()
+                viewModelScope.launch { _statusMessage.emit("📺 La télé ne lit plus rien") }
+            }
+        }
+    }
+
+    private fun oublierEnvoiTele() {
+        envoiTele = null
+        envoiTeleCible = null
+        revoirEnvoiJob?.cancel()
+        revoirEnvoiJob = null
+        _titreEnvoi.value = null
+    }
+
+    /**
+     * Téléphone : une question à la télé quand l'écran d'envoi réapparaît (retour dans l'appli, écran rallumé),
+     * pour qu'il montre tout de suite ce qu'elle lit. Le service de l'écran verrouillé ne la questionne qu'une fois
+     * par minute. Inutile juste après l'envoi : la télé prévient d'elle-même quand elle démarre la vidéo.
+     */
+    fun demanderEtatTele() {
+        if (envoiTele == null) return
+        if (android.os.SystemClock.elapsedRealtime() - envoiTeleA < com.example.besoplayer.util.EcranEnvoi.DEMARRAGE_TELE_MS) return
+        val cible = envoiTeleCible
+        viewModelScope.launch {
+            if (cible != null && cible.host != null) {
+                besoLink.sendGetStateCommand(cible)
+            } else {
+                val ip = settingsDataStore.lastTvIp.first()
+                val port = settingsDataStore.lastTvPort.first() ?: 8080
+                if (!ip.isNullOrBlank()) besoLink.sendGetStateCommandToHost(ip, port)
+            }
+        }
     }
 
     fun startDiscovery() {
@@ -6165,16 +6289,23 @@ class PlayerViewModel @Inject constructor(
                 getSameSeasonEpisodes(item)
             } else null
 
+            // Heure notée AVANT l'envoi : toute réponse de la télé arrivée ensuite parle de la nouvelle lecture
+            envoiTele = item
+            envoiTeleCible = tv
+            envoiTeleA = android.os.SystemClock.elapsedRealtime()
             besoLink.sendPlayCommand(tv, item, position = currentPos, queue = sameSeasonQueue)
             // On peut aussi arrêter le player local ici
             player.stop()
             _isCasting.value = true
+            suivreEcranEnvoi()
         }
     }
 
     fun pullFromTv(targetTv: android.net.nsd.NsdServiceInfo? = null) {
-        val state = _tvPlaybackState.value
-        val item = state?.item ?: _currentChannel.value ?: return
+        // Après un envoi, seule une réponse de la télé arrivée depuis compte ; sinon, la vidéo envoyée
+        val envoye = envoiTele
+        val state = _tvPlaybackState.value?.takeIf { envoye == null || etatTeleRecuA > envoiTeleA }
+        val item = state?.item ?: envoye ?: _currentChannel.value ?: return
         viewModelScope.launch {
             _statusMessage.emit("📥 Récupération de la lecture...")
 
@@ -6192,6 +6323,7 @@ class PlayerViewModel @Inject constructor(
 
             // Desactiver le mode cast
             _isCasting.value = false
+            oublierEnvoiTele()
             castContext?.sessionManager?.endCurrentSession(true)
 
             // Réinitialiser le StateFlow d'état distant local
@@ -6434,6 +6566,9 @@ class PlayerViewModel @Inject constructor(
                 is com.example.besoplayer.service.BesoLinkManager.BesoLinkCommand.State -> {
                     _tvPlaybackState.value = command
                     if (!com.example.besoplayer.util.DeviceUtils.isTv(context)) {
+                        // Écran « Lecture sur votre TV » : il suit ce que la télé vient de dire (22/11/2026)
+                        etatTeleRecuA = android.os.SystemClock.elapsedRealtime()
+                        suivreEcranEnvoi()
                         val titleToSave = command.title ?: command.item?.title
                         viewModelScope.launch {
                             settingsDataStore.savePlaybackState(
