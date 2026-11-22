@@ -11,7 +11,10 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.example.besoplayer"
+        // Nom de l'appli pour Android et Google Play depuis le 22/11/2026 (Play refuse « com.example »).
+        // Le code garde son espace de noms com.example.besoplayer ci-dessus : seul ce nom compte pour Play.
+        // Changer ce nom fait une AUTRE appli : pas d'installation par-dessus, passage par la sauvegarde.
+        applicationId = "be.sebo.besoplayer"
         minSdk = 24
         targetSdk = 37
         versionCode = 5
