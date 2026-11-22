@@ -61,6 +61,18 @@
     <uses-feature
         android:name="android.hardware.location.gps"
         android:required="false" />
+    <!-- Google Play (22/11/2026) : les autorisations de localisation font exiger un capteur de position,
+         et le lecteur de codes QR de Google (affiché en portrait) un écran portrait. Play cacherait alors
+         BesoPlayer aux télés. Ni l'un ni l'autre n'est indispensable. -->
+    <uses-feature
+        android:name="android.hardware.location"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.location.network"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.screen.portrait"
+        android:required="false" />
 
     <!-- ============================================================ -->
     <!-- APPLICATION -->

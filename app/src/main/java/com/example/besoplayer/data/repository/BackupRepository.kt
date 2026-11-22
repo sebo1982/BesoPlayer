@@ -30,7 +30,8 @@ class BackupRepository @Inject constructor(
     private val traktAuth: TraktAuthManager,
     private val tmdbSettings: TmdbSettingsManager,
     private val radioRepository: RadioRepository,
-    private val progressDao: PlaybackProgressDao
+    private val progressDao: PlaybackProgressDao,
+    private val settings: com.example.besoplayer.data.preferences.SettingsDataStore
 ) {
     private val gson = Gson()
 
@@ -66,7 +67,11 @@ class BackupRepository @Inject constructor(
             ) else null,
             radios = if (includeRadios) radioRepository.allRadios.first() else null,
             playbackProgress = if (includeProgress) progressDao.getAllProgress().first() else null,
-            history = if (includeHistory) loadHistory() else null
+            history = if (includeHistory) loadHistory() else null,
+            // Profils et réglages qui suivent la personne (22/11/2026) : sans eux, la progression des
+            // profils autres que le principal devenait invisible après une restauration.
+            profiles = settings.userProfiles.first(),
+            reglages = settings.reglagesPortables()
         )
         gson.toJson(backup)
     }
@@ -170,6 +175,10 @@ class BackupRepository @Inject constructor(
                 }
                 saveHistory(currentHistory)
             }
+
+            // Profils et réglages (22/11/2026) : complètent l'appareil sans rien y remplacer.
+            val profilsAjoutes = settings.completerDepuisSauvegarde(backup.profiles, backup.reglages)
+            if (profilsAjoutes > 0) Log.w("BackupRepository", "Profils ajoutés depuis la sauvegarde : $profilsAjoutes")
 
             Result.success(ImportResult(accAdded, epgAdded, favAdded, radiosAdded))
         } catch (e: Exception) {

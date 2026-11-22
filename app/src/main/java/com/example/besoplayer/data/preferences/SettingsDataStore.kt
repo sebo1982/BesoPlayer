@@ -5,9 +5,12 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
+import com.example.besoplayer.data.model.ReglagesBackup
 import com.example.besoplayer.data.model.UserProfile
+import com.example.besoplayer.util.FusionSauvegarde
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 
@@ -220,17 +223,56 @@ class SettingsDataStore(private val context: Context) {
     }
 
     val userProfiles: Flow<List<UserProfile>> = context.dataStore.data.map { prefs ->
-        val json = prefs[USER_PROFILES_JSON]
-        if (json.isNullOrBlank()) {
+        lireProfils(prefs[USER_PROFILES_JSON])
+    }
+
+    private fun lireProfils(json: String?): List<UserProfile> {
+        if (json.isNullOrBlank()) return listOf(UserProfile.DEFAULT_USER)
+        return try {
+            val type = object : TypeToken<List<UserProfile>>() {}.type
+            gson.fromJson<List<UserProfile>>(json, type) ?: listOf(UserProfile.DEFAULT_USER)
+        } catch (e: Exception) {
             listOf(UserProfile.DEFAULT_USER)
-        } else {
-            try {
-                val type = object : TypeToken<List<UserProfile>>() {}.type
-                gson.fromJson<List<UserProfile>>(json, type) ?: listOf(UserProfile.DEFAULT_USER)
-            } catch (e: Exception) {
-                listOf(UserProfile.DEFAULT_USER)
-            }
         }
+    }
+
+    /** Réglages qui suivent la personne d'un appareil à l'autre (sauvegarde) ; null = jamais choisi ici. */
+    suspend fun reglagesPortables(): ReglagesBackup = lireReglagesPortables(context.dataStore.data.first())
+
+    private fun lireReglagesPortables(p: Preferences) = ReglagesBackup(
+        seriesIntroDurations = p[SERIES_INTRO_DURATIONS],
+        autoSkipIntros = p[AUTO_SKIP_INTROS],
+        autoPlayNext = p[AUTO_PLAY_NEXT],
+        consecutiveEpisodesCount = p[CONSECUTIVE_EPISODES_COUNT],
+        defaultAudioLang = p[DEFAULT_AUDIO_LANG],
+        defaultVideoLang = p[DEFAULT_VIDEO_LANG],
+        askProfileOnStartup = p[ASK_PROFILE_ON_STARTUP]
+    )
+
+    /**
+     * Complète l'appareil avec une sauvegarde (22/11/2026) : profils absents ajoutés, réglages jamais
+     * choisis ici repris, en une seule écriture (FusionSauvegarde : l'appareil gagne toujours).
+     * Le profil actif ne change pas. Rend le nombre de profils ajoutés.
+     */
+    suspend fun completerDepuisSauvegarde(profils: List<UserProfile>?, reglages: ReglagesBackup?): Int {
+        var ajoutes = 0
+        context.dataStore.edit { prefs ->
+            val locaux = lireProfils(prefs[USER_PROFILES_JSON])
+            val fusion = FusionSauvegarde.profils(locaux, profils)
+            if (fusion !== locaux) {
+                prefs[USER_PROFILES_JSON] = gson.toJson(fusion)
+                ajoutes = fusion.size - locaux.size
+            }
+            val r = FusionSauvegarde.reglagesACompleter(lireReglagesPortables(prefs), reglages)
+            r.seriesIntroDurations?.let { prefs[SERIES_INTRO_DURATIONS] = it }
+            r.autoSkipIntros?.let { prefs[AUTO_SKIP_INTROS] = it }
+            r.autoPlayNext?.let { prefs[AUTO_PLAY_NEXT] = it }
+            r.consecutiveEpisodesCount?.let { prefs[CONSECUTIVE_EPISODES_COUNT] = it }
+            r.defaultAudioLang?.let { prefs[DEFAULT_AUDIO_LANG] = it }
+            r.defaultVideoLang?.let { prefs[DEFAULT_VIDEO_LANG] = it }
+            r.askProfileOnStartup?.let { prefs[ASK_PROFILE_ON_STARTUP] = it }
+        }
+        return ajoutes
     }
 
     suspend fun saveUserProfiles(profiles: List<UserProfile>) {
