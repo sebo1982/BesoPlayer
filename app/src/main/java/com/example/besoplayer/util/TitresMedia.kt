@@ -111,7 +111,8 @@ object TitresMedia {
         if (id != null) {
             if (id.contains("_season_") || id.contains("_saison_")) {
                 val part = id.substringAfterLast("_season_").substringAfterLast("_saison_").substringBefore("_")
-                if (part.all { it.isDigit() } && part.length <= 2) return part
+                // Identifiant qui finit par « _season_ » sans numéro : pas de saison, plutôt qu'une saison vide
+                if (part.isNotEmpty() && part.all { it.isDigit() } && part.length <= 2) return part
             }
         }
 
@@ -289,7 +290,12 @@ object TitresMedia {
                g.contains("ADULT") || g.contains("XXX") || g.contains("18+")
     }
 
-    /** Titre affiché : « Série (2005) S01 E02 », « Film (1999) », « Eden (2025) » pour une vidéo du téléphone. */
+    /**
+     * Titre affiché : « Série (2005) S01 E02 », « Film (1999) », « Eden (2025) » pour une vidéo du téléphone.
+     * Une seule fois l'année, même si le nom de la série ou du film la porte déjà. L'historique garde le titre
+     * mis en forme au lancement, et un épisode relancé depuis l'historique est remis en forme : le résultat doit
+     * rester le même (TitresMediaTest.titreDejaMisEnFormeInchange).
+     */
     fun getFormattedTitleForItem(item: PlaylistItem): String {
         val isEp = isEpisode(item)
 
@@ -303,7 +309,9 @@ object TitresMedia {
             val detectedSNum = parseSeasonNumber(item.title, null, null)
             val sNumRaw = detectedSNum ?: item.seasonNumber ?: parseSeasonNumber(item.title, item.group, null)
 
-            val sNum = if (sNumRaw != null && sNumRaw.length <= 2 && sNumRaw.all { it.isDigit() }) {
+            // Une saison vide passait le contrôle (vide = « que des chiffres ») puis plantait à la conversion :
+            // elle prend maintenant la saison 1, comme toute saison illisible (22/11/2026)
+            val sNum = if (sNumRaw != null && sNumRaw.isNotEmpty() && sNumRaw.length <= 2 && sNumRaw.all { it.isDigit() }) {
                 sNumRaw.toInt().toString()
             } else {
                 "1"
@@ -313,7 +321,11 @@ object TitresMedia {
             val sNumPad = sNum.padStart(2, '0')
             val eNumPad = eNum.padStart(2, '0')
 
-            if (year != null) {
+            // L'année ne s'ajoute que si le nom de la série ne la contient pas déjà, comme pour les films
+            // (22/11/2026 : « MobLand (2025) (2025) S02 E09 » sur le téléphone, le nom venant du fournisseur
+            // avec son année). Le titre mis en forme ne sert à aucun identifiant de progression autrement que
+            // par la saison et l'épisode, qui ne changent pas : TitresMediaEquivalenceTest le vérifie.
+            if (year != null && !sName.contains(year.toString())) {
                 "$sName ($year) S$sNumPad E$eNumPad"
             } else {
                 "$sName S$sNumPad E$eNumPad"

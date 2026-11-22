@@ -119,6 +119,64 @@ class TitresMediaTest {
             TitresMedia.getFormattedTitleForItem(PlaylistItem(title = "Eden.2025.Multi.WEBRIP.mp4", url = "content://media/1", id = "local_1")))
     }
 
+    // --- Année des séries (22/11/2026 : « MobLand (2025) (2025) S02 E09 » sur le téléphone) ---
+
+    private val mobland = PlaylistItem(title = "MobLand (2025) S02E09", url = serie, id = "xt_ep_9", seriesTitle = "MobLand (2025)")
+
+    @Test
+    fun anneeUneSeuleFoisPourUneSerie() {
+        // Nom du fournisseur avec son année, ou nom lu dans le titre : une seule fois l'année
+        assertEquals("MobLand (2025) S02 E09", TitresMedia.getFormattedTitleForItem(mobland))
+        assertEquals("MobLand (2025) S02 E09", TitresMedia.getFormattedTitleForItem(mobland.copy(seriesTitle = null)))
+        assertEquals("Doctor Who (2005) S13 E06",
+            TitresMedia.getFormattedTitleForItem(PlaylistItem(title = "Doctor Who (2005) S13E06 [x265]", url = serie, id = "xt_ep_1")))
+        // Nom sans année : l'année du titre s'ajoute toujours
+        assertEquals("Dark (2017) S03 E08",
+            TitresMedia.getFormattedTitleForItem(PlaylistItem(title = "Dark (2017) S03 E08", url = serie, id = "xt_ep_2", seriesTitle = "Dark")))
+        // Nom fait d'une autre année : l'année de sortie reste, elle les distingue
+        assertEquals("1923 (2022) S01 E01",
+            TitresMedia.getFormattedTitleForItem(PlaylistItem(title = "1923 (2022) S01E01", url = serie, id = "xt_ep_3", seriesTitle = "1923")))
+    }
+
+    @Test
+    fun titreDejaMisEnFormeInchange() {
+        // L'historique garde le titre mis en forme au lancement ; à la relance, il est remis en forme
+        val cas = listOf(
+            mobland, mobland.copy(seriesTitle = null),
+            PlaylistItem(title = "Doctor Who (2005) S13E06 [x265]", url = serie, id = "xt_ep_1"),
+            PlaylistItem(title = "Dark (2017) S03 E08", url = serie, id = "xt_ep_2", seriesTitle = "Dark"),
+            PlaylistItem(title = "Breaking Bad S01E02", url = serie, id = "xt_ep_3")
+        )
+        for (item in cas) {
+            val une = TitresMedia.getFormattedTitleForItem(item)
+            assertEquals("remise en forme de « $une »", une, TitresMedia.getFormattedTitleForItem(item.copy(title = une)))
+        }
+    }
+
+    @Test
+    fun progressionDeMoblandInchangee() {
+        // Identifiant sous lequel la progression de MobLand S02E09 est déjà enregistrée : depuis la liste, et au
+        // lancement (titre remplacé par le titre mis en forme, avant comme après la correction)
+        val attendu = "fingerprint_series_mobland_(2025)_s2_e9"
+        assertEquals(attendu, TitresMedia.getUniversalId(mobland))
+        assertEquals(attendu, TitresMedia.getUniversalId(mobland.copy(title = "MobLand (2025) (2025) S02 E09", seasonNumber = "02")))
+        assertEquals(attendu, TitresMedia.getUniversalId(mobland.copy(title = TitresMedia.getFormattedTitleForItem(mobland), seasonNumber = "02")))
+    }
+
+    @Test
+    fun saisonVideNePlantePlus() {
+        // Titre sans saison lisible et numéro de saison vide : plantage à la mise en forme avant le 22/11/2026
+        val episode = PlaylistItem(title = "Pilot", url = serie, id = "xt_ep_5", seasonNumber = "")
+        assertEquals("Pilot S01 E01", TitresMedia.getFormattedTitleForItem(episode))
+        // Même titre qu'avec une saison faite d'espaces, déjà traitée comme illisible
+        assertEquals(TitresMedia.getFormattedTitleForItem(episode.copy(seasonNumber = " ")), TitresMedia.getFormattedTitleForItem(episode))
+        // L'identifiant de progression ne bouge pas (une saison vide y comptait déjà pour absente)
+        assertEquals("fingerprint_series_pilot_s1_e1", TitresMedia.getUniversalId(episode))
+        // Un identifiant qui finit par « _season_ » ne donne plus de saison vide
+        assertNull(TitresMedia.parseSeasonNumber("Pilot", null, "series_88_season_"))
+        assertEquals("2", TitresMedia.parseSeasonNumber("Pilot", null, "series_88_season_2"))
+    }
+
     // --- Classement ---
 
     @Test

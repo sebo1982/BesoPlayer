@@ -9,6 +9,7 @@ import kotlin.random.Random
 /**
  * PROVISOIRE (16/11/2026) : TitresMedia doit donner exactement les mêmes résultats que l'ancien
  * code de PlayerViewModel (AncienTitresTemoin), y compris les mêmes plantages. À retirer après la preuve.
+ * Deux différences voulues depuis le 22/11/2026, et seulement elles : voir sansAnneeEnDouble et ancienTitre.
  */
 class TitresMediaEquivalenceTest {
 
@@ -67,6 +68,41 @@ class TitresMediaEquivalenceTest {
         }
     }
 
+    /**
+     * Seule différence voulue avec l'ancien code (22/11/2026) : pour une série, l'année n'est plus ajoutée
+     * quand le nom la contient déjà (« MobLand (2025) (2025) S02 E09 » devient « MobLand (2025) S02 E09 »).
+     * Ramène le titre de l'ancien code à cette règle ; tout le reste doit rester identique.
+     */
+    private val finSerie = Regex("^(.*) \\(((?:19|20)\\d{2})\\) (S\\d+ E\\d+)$")
+
+    private fun sansAnneeEnDouble(ancien: String, item: PlaylistItem): String {
+        if (!(AncienTitresTemoin.isSeriesItem(item) || AncienTitresTemoin.isEpisode(item))) return ancien
+        val m = finSerie.matchEntire(ancien) ?: return ancien
+        val (nom, annee, saisonEpisode) = m.destructured
+        // L'année de la fin est bien celle que l'ancien code a ajoutée, et le nom la porte déjà
+        if (AncienTitresTemoin.extractYear(item.title)?.toString() != annee || !nom.contains(annee)) return ancien
+        return "$nom $saisonEpisode"
+    }
+
+    /** Ce que fait PlayerViewModel.startPlayback avant d'enregistrer la progression et l'historique. */
+    private fun lancement(item: PlaylistItem, miseEnForme: (PlaylistItem) -> String): PlaylistItem {
+        if (item.id.startsWith("folder_") || !(TitresMedia.isSeriesItem(item) || TitresMedia.isMovieItem(item))) return item
+        var e = item.copy(title = miseEnForme(item))
+        if (TitresMedia.isSeriesItem(item) || TitresMedia.isEpisode(item)) {
+            if (e.seriesTitle.isNullOrBlank()) e = e.copy(seriesTitle = TitresMedia.parseSeriesName(item.title))
+            if (e.seasonNumber.isNullOrBlank()) e = e.copy(seasonNumber = TitresMedia.parseSeasonNumber(item.title, item.group, item.id))
+        }
+        return e
+    }
+
+    /**
+     * Deuxième différence voulue (22/11/2026) : une saison vide faisait planter l'ancien code à la mise en forme
+     * (« vide » passait le contrôle « que des chiffres »). Elle compte maintenant comme illisible, exactement comme
+     * une saison faite d'espaces : l'ancien code reçoit donc « " " » à la place de « "" ».
+     */
+    private fun ancienTitre(item: PlaylistItem): String =
+        AncienTitresTemoin.getFormattedTitleForItem(if (item.seasonNumber == "") item.copy(seasonNumber = " ") else item)
+
     private fun comparerElement(item: PlaylistItem) {
         val ctx = { item.toString() }
         memes("getUniversalId", ctx, { AncienTitresTemoin.getUniversalId(item) }, { TitresMedia.getUniversalId(item) })
@@ -74,7 +110,23 @@ class TitresMediaEquivalenceTest {
         memes("isSeriesItem", ctx, { AncienTitresTemoin.isSeriesItem(item) }, { TitresMedia.isSeriesItem(item) })
         memes("isEpisode", ctx, { AncienTitresTemoin.isEpisode(item) }, { TitresMedia.isEpisode(item) })
         memes("isTvChannel", ctx, { AncienTitresTemoin.isTvChannel(item) }, { TitresMedia.isTvChannel(item) })
-        memes("getFormattedTitleForItem", ctx, { AncienTitresTemoin.getFormattedTitleForItem(item) }, { TitresMedia.getFormattedTitleForItem(item) })
+        memes("getFormattedTitleForItem", ctx,
+            { sansAnneeEnDouble(ancienTitre(item), item) },
+            { TitresMedia.getFormattedTitleForItem(item) })
+
+        // La progression ne doit rien perdre : au lancement, le titre est remplacé par le titre mis en forme avant
+        // le calcul de l'identifiant ; l'historique garde ce titre, et une relance le remet en forme.
+        val ancienFmt = { i: PlaylistItem -> ancienTitre(i) }
+        val nouveauFmt = TitresMedia::getFormattedTitleForItem
+        memes("progression au lancement", ctx,
+            { TitresMedia.getUniversalId(lancement(item, ancienFmt)) },
+            { TitresMedia.getUniversalId(lancement(item, nouveauFmt)) })
+        memes("progression, relance d'un épisode déjà dans l'historique", ctx,
+            { TitresMedia.getUniversalId(lancement(lancement(item, ancienFmt), ancienFmt)) },
+            { TitresMedia.getUniversalId(lancement(lancement(item, ancienFmt), nouveauFmt)) })
+        memes("progression, relance après la correction", ctx,
+            { TitresMedia.getUniversalId(lancement(lancement(item, ancienFmt), ancienFmt)) },
+            { TitresMedia.getUniversalId(lancement(lancement(item, nouveauFmt), nouveauFmt)) })
     }
 
     @Test
