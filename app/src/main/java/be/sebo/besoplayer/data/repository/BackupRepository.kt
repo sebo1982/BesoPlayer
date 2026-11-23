@@ -59,11 +59,13 @@ class BackupRepository @Inject constructor(
             traktAuth = if (includeTrakt) TraktBackup(
                 accessToken = traktAuth.accessToken.first(),
                 refreshToken = traktAuth.refreshToken.first(),
-                clientId = traktAuth.clientId.first(),
-                clientSecret = traktAuth.clientSecret.first()
+                // Clé personnelle seulement : la clé intégrée à BesoPlayer ne va jamais dans un fichier.
+                clientId = traktAuth.customClientId.first(),
+                clientSecret = traktAuth.customClientSecret.first()
             ) else null,
             tmdbSettings = if (includeTmdb) TmdbBackup(
-                apiKey = tmdbSettings.apiKey.first()
+                // Clé personnelle seulement : la clé intégrée à BesoPlayer ne va jamais dans un fichier.
+                apiKey = tmdbSettings.customApiKey.first()
             ) else null,
             radios = if (includeRadios) radioRepository.allRadios.first() else null,
             playbackProgress = if (includeProgress) progressDao.getAllProgress().first() else null,

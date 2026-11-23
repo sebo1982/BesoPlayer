@@ -62,6 +62,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import androidx.media3.datasource.HttpDataSource
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -77,8 +79,12 @@ import be.sebo.besoplayer.util.Identifiants
 import be.sebo.besoplayer.util.MessageErreur
 import be.sebo.besoplayer.util.TitresMedia
 import be.sebo.besoplayer.util.PositionDepart
+import be.sebo.besoplayer.util.RetourEnPause
 import be.sebo.besoplayer.util.GuideProgrammes
+import be.sebo.besoplayer.util.NomChaine
 import be.sebo.besoplayer.util.Rattrapage
+import be.sebo.besoplayer.util.FicheEnigma
+import be.sebo.besoplayer.util.RechercheTmdb
 import java.net.URLEncoder
 import java.util.Collections
 import java.util.LinkedHashMap
@@ -335,7 +341,10 @@ class PlayerViewModel @Inject constructor(
     }
     val isTraktLoggedIn = traktAuth.isLoggedIn
     val traktHasClientCredentials = traktAuth.hasClientCredentials
-    val traktClientIdHint: Flow<String?> = traktAuth.clientId.map { it?.takeLast(4) }
+    // Clé personnelle (saisie dans les réglages) et clé intégrée à BesoPlayer : seule la personnelle se montre.
+    val traktHasCustomKey = traktAuth.hasCustomCredentials
+    val traktHasBuiltInKey: Boolean get() = traktAuth.aCleIntegree
+    val traktClientIdHint: Flow<String?> = traktAuth.customClientId.map { it?.takeLast(4) }
     private val traktClientIdCache = traktAuth.clientId.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val traktAuthUrl: String get() = traktAuth.getAuthUrl(traktClientIdCache.value ?: "")
 
@@ -458,6 +467,13 @@ class PlayerViewModel @Inject constructor(
                     _statusMessage.emit("Trakt.tv : Connecté ✅")
                     break
                 }
+            }
+            // Code expiré sans validation (23/11/2026) : on l'efface. La fenêtre du code QR peut être fermée
+            // pendant l'attente puis rouverte depuis les réglages ; sans cela, elle rouvrirait un code mort.
+            if (_traktDeviceCode.value?.deviceCode == deviceCodeRes.deviceCode) {
+                _traktDeviceCode.value = null
+                _traktQrCode.value = null
+                _statusMessage.emit("Code Trakt expiré : relancez la connexion rapide")
             }
         }
     }
@@ -636,7 +652,10 @@ class PlayerViewModel @Inject constructor(
         return players
     }
 
+    // Clé active (personnelle, sinon intégrée) pour les appels et l'accueil ; seule la personnelle s'affiche.
     val tmdbApiKey = tmdbSettings.apiKey
+    val tmdbCustomKey = tmdbSettings.customApiKey
+    val tmdbHasBuiltInKey: Boolean get() = tmdbSettings.aCleIntegree
 
     fun saveTmdbApiKey(key: String) {
         viewModelScope.launch {
@@ -657,9 +676,22 @@ class PlayerViewModel @Inject constructor(
     fun clearTmdbApiKey() {
         viewModelScope.launch {
             tmdbSettings.clearApiKey()
-            _trendingMovies.value = emptyList()
-            _trendingSeries.value = emptyList()
-            _statusMessage.emit("Clé TMDB supprimée")
+            if (tmdbSettings.aCleIntegree) {
+                // BesoPlayer reprend sa clé : les tendances se rechargent avec elle.
+                _statusMessage.emit("Clé personnelle supprimée : BesoPlayer reprend sa clé TMDB")
+                tmdbRepository.getTrendingMovies().onSuccess {
+                    _trendingMovies.value = it
+                    enrichAllCachedItems()
+                }
+                tmdbRepository.getTrendingSeries().onSuccess {
+                    _trendingSeries.value = it
+                    enrichAllCachedItems()
+                }
+            } else {
+                _trendingMovies.value = emptyList()
+                _trendingSeries.value = emptyList()
+                _statusMessage.emit("Clé TMDB supprimée")
+            }
         }
     }
 
@@ -693,7 +725,7 @@ class PlayerViewModel @Inject constructor(
             _traktDeviceCode.value = null
             _traktQrCode.value = null
             traktAuth.clearClientCredentials()
-            _statusMessage.emit("Clé Trakt supprimée")
+            _statusMessage.emit(if (traktAuth.aCleIntegree) "Clé personnelle supprimée : BesoPlayer reprend sa clé Trakt" else "Clé Trakt supprimée")
         }
     }
 
@@ -1048,6 +1080,13 @@ class PlayerViewModel @Inject constructor(
 
     private val _isSplitMode = MutableStateFlow(false)
     val isSplitMode: StateFlow<Boolean> = _isSplitMode.asStateFlow()
+
+    // Télé : menus ouverts par la touche retour par-dessus un film ou un épisode en pause (RetourEnPause,
+    // 22/11/2026). Déclarés AVANT init : l'écoute du lecteur (onPlayWhenReadyChanged), posée dans init, les lit.
+    private val _menusSurVideoEnPause = MutableStateFlow(false)
+    val menusSurVideoEnPause: StateFlow<Boolean> = _menusSurVideoEnPause.asStateFlow()
+    /** Fiche d'où venait la vidéo en pause : rendue à l'arrêt même si elle a été refermée pendant la navigation. */
+    private var ficheVideoEnPause: PlaylistItem? = null
 
     fun isTvChannel(item: PlaylistItem): Boolean = TitresMedia.isTvChannel(item)
 
@@ -1469,6 +1508,10 @@ class PlayerViewModel @Inject constructor(
     private val _upcomingEpg = MutableStateFlow<Map<PlaylistItem, List<be.sebo.besoplayer.data.model.EpgProgram>>>(emptyMap())
     val upcomingEpg: StateFlow<Map<PlaylistItem, List<be.sebo.besoplayer.data.model.EpgProgram>>> = _upcomingEpg.asStateFlow()
 
+    // Émission en cours envoyée par un serveur Enigma dans le nom de la chaîne (23/11/2026, util/NomChaine),
+    // par identifiant de chaîne : secours quand le guide n'a rien pour elle.
+    private val emissionsServeur = java.util.concurrent.ConcurrentHashMap<String, be.sebo.besoplayer.data.model.EpgProgram>()
+
     private val _introDurations = MutableStateFlow<Map<String, Long>>(emptyMap())
     val autoSkipIntros = settingsDataStore.autoSkipIntros
 
@@ -1492,14 +1535,15 @@ class PlayerViewModel @Inject constructor(
             return@combine fromUpcoming
         }
         // Sinon récupérer les programmes depuis epgRepository pour la chaîne actuelle
-        val channelId = channel.tvgId ?: channel.title
+        val channelId = GuideProgrammes.cleCanal(channel)
         val now = System.currentTimeMillis()
         val sixHoursAgo = now - (6 * 3600 * 1000L)
-        try {
+        val duGuide = try {
             epgRepository.getProgramsSince(channelId, sixHoursAgo)
         } catch (e: Exception) {
             emptyList()
         }
+        duGuide.ifEmpty { listOfNotNull(NomChaine.enCours(emissionsServeur[channel.id], now)) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private var isFetchingContent = false
@@ -1531,6 +1575,18 @@ class PlayerViewModel @Inject constructor(
     private val cacheFolderContent = Collections.synchronizedMap(object : LinkedHashMap<String, List<PlaylistItem>>(100, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<PlaylistItem>>?): Boolean = size > (if (isTvDevice) 100 else 500)
     })
+    // Numéro TheMovieDB des films d'un serveur Enigma, lu dans leur description (23/11/2026), par identifiant de film.
+    // Gardé à part, pas dans le film : PlaylistItem.tmdbId changerait son identifiant de progression
+    // (TitresMedia.getUniversalId) et ferait perdre la reprise des films déjà commencés.
+    private val tmdbFilmsEnigma = java.util.concurrent.ConcurrentHashMap<String, String>()
+    // Séries Enigma déjà lues en entier (saisons et épisodes), redemandées au serveur seulement après 30 minutes, et
+    // jamais plus de deux demandes à la fois (23/11/2026) : un fournisseur peut bloquer une adresse qui l'interroge
+    // trop souvent (crainte de Sébastien), et la fiche, son aperçu et l'épisode suivant relisent la même série.
+    private val seriesEnigmaLues = Collections.synchronizedMap(object : LinkedHashMap<String, SerieEnigma>(20, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SerieEnigma>?): Boolean = size > 30
+    })
+    private val limiteEnigma = Semaphore(2)
+    private val DUREE_SERIE_ENIGMA_MS = 30 * 60_000L
     private val screenQueries = mutableMapOf<Screen, String>()
     private val screenTmdbIds = mutableMapOf<Screen, String?>()
 
@@ -2511,6 +2567,12 @@ class PlayerViewModel @Inject constructor(
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 suivreProgression(isPlaying)
             }
+
+            // Télé : la vidéo en pause sous les menus reprend (touche lecture, télécommande du téléphone, widget) :
+            // on revient à elle en plein écran, au lieu de la laisser tourner derrière les menus (22/11/2026)
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (playWhenReady && _menusSurVideoEnPause.value) quitterMenusPourLaVideo()
+            }
         })
     }
 
@@ -2872,6 +2934,26 @@ class PlayerViewModel @Inject constructor(
             return true
         }
 
+        // 1 bis. Télé, film ou épisode en pause : le retour mène aux menus sans arrêter la vidéo, puis y ramène
+        // (Sébastien, 21/11/2026 : « impossible de mettre en pause puis revenir aux menus », il fallait faire stop).
+        val enCours = _currentChannel.value
+        when (RetourEnPause.decider(
+            estTele = DeviceUtils.isTv(context),
+            videoALaDemande = enCours != null && !isTvChannel(enCours),
+            enPause = videoEnPause(),
+            ecranScinde = _isSplitMode.value,
+            barreOuMenus = _isMenuVisible.value,
+            menus = _isMenuContentVisible.value,
+            menusSurLaVideo = _menusSurVideoEnPause.value,
+            dansUnDossier = isInsideFolder.value
+        )) {
+            RetourEnPause.Geste.BARRE -> { showMenu(); return true }
+            RetourEnPause.Geste.MENUS -> { ouvrirMenusSurVideoEnPause(); return true }
+            RetourEnPause.Geste.DOSSIER_PARENT -> { backToFolders(); return true }
+            RetourEnPause.Geste.VIDEO -> { revenirAVideoEnPause(); return true }
+            RetourEnPause.Geste.HABITUEL -> {}
+        }
+
         // Si on est sur TV et qu'on est en Split Mode
         if (DeviceUtils.isTv(context) && _isSplitMode.value) {
             // Si une vidéo est en cours de lecture dans le coin, on l'arrête d'abord
@@ -2898,7 +2980,9 @@ class PlayerViewModel @Inject constructor(
             }
         }
         // Specific behavior for Home Screen split mode: just close the video
-        if (_currentScreen.value == Screen.HOME && _currentChannel.value != null) {
+        // Télé seulement : sur le téléphone, l'Accueil suit la règle des autres listes (point 2), le retour ramène
+        // d'abord la barre de lecture, cachée sous les listes depuis le 23/11/2026, au lieu de couper la radio.
+        if (DeviceUtils.isTv(context) && _currentScreen.value == Screen.HOME && _currentChannel.value != null) {
             stopAndShowMenu()
             return true
         }
@@ -3559,7 +3643,10 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    private suspend fun fetchMediaDetailInternal(item: PlaylistItem): MediaDetail {
+    /** [apercu] : aperçu à droite d'une liste ; pour un serveur Enigma, seules les saisons sont lues (23/11/2026). */
+    private suspend fun fetchMediaDetailInternal(item: PlaylistItem, apercu: Boolean = false): MediaDetail {
+        // Aperçu d'une série Enigma : les épisodes viendront avec la fiche, la saison reste donc « en chargement »
+        var episodesEnigmaAVenir = false
         val allAccs = allAccounts.first()
         val isSeries = isSeriesItem(item) || item.id.contains("folder_series_info_") || item.id.contains("folder_m3u_series_name_")
 
@@ -3709,7 +3796,29 @@ class PlayerViewModel @Inject constructor(
                     }
                 }
                 AccountType.M3U, AccountType.ENIGMA -> {
-                    if (isSeries) {
+                    if (account.getAccountType() == AccountType.ENIGMA && account.url.contains("enigma2.php")) {
+                        // Serveur Enigma (fournisseur) : saisons et épisodes demandés au serveur, comme Xtream (23/11/2026).
+                        // Avant : rangé avec les listes M3U, saisons cherchées dans une liste qui n'existe pas pour ce
+                        // compte, et l'adresse du serveur téléchargée comme un fichier M3U à chaque fiche de série.
+                        // Les films n'ont pas de demande de fiche : TheMovieDB les complète plus bas, par leur numéro.
+                        val serieId = seriesIdEnigma(item, account.id)
+                        if ((isSeries || isEpisode(item)) && serieId != null) {
+                            val lecture = when {
+                                !isSeries -> LectureEnigma.SAISON_DE_L_EPISODE
+                                apercu -> LectureEnigma.SAISONS_SEULES
+                                else -> LectureEnigma.TOUT
+                            }
+                            chargerSerieEnigma(account, item, serieId, lecture)?.let { serie ->
+                                episodesEnigmaAVenir = lecture == LectureEnigma.SAISONS_SEULES && serie.episodes.isEmpty() && serie.saisons.isNotEmpty()
+                                detail = detail.copy(
+                                    // La liste des séries de ce serveur n'a pas d'image : celle des épisodes sert d'affiche
+                                    item = if (isSeries && detail.item.logo.isNullOrBlank() && serie.affiche != null) detail.item.copy(logo = serie.affiche) else detail.item,
+                                    seasons = serie.saisons,
+                                    episodes = serie.episodes
+                                )
+                            }
+                        }
+                    } else if (isSeries) {
                         val seriesName = item.seriesTitle ?: parseSeriesName(item.title)
                         val categoryName = item.group
                         
@@ -3804,21 +3913,24 @@ class PlayerViewModel @Inject constructor(
         }
 
         // TMDB FALLBACK & ENRICHMENT (Fetch missing details like Cast/Director)
+        // Numéro TheMovieDB : celui de l'élément, sinon celui qu'un serveur Enigma donne pour ses films (23/11/2026)
+        val tmdbIdFiche = item.tmdbId?.takeIf { it.isNotBlank() && it != "0" } ?: tmdbFilmsEnigma[item.id]
         if (detail.plot.isNullOrBlank() || detail.plot == "N/A" ||
             detail.cast.isNullOrBlank() || detail.director.isNullOrBlank() ||
-            (!item.tmdbId.isNullOrBlank() && isSeries)) {
+            (tmdbIdFiche != null && isSeries)) {
             val tmdbRes = when {
-                !item.tmdbId.isNullOrBlank() && item.tmdbId != "0" -> {
-                    if (isSeries) tmdbRepository.getTvDetails(item.tmdbId!!)
-                    else if (isMovieItem(item)) tmdbRepository.getMovieDetails(item.tmdbId!!)
-                    else tmdbRepository.getTvDetails(item.tmdbId!!)
+                tmdbIdFiche != null -> {
+                    if (isSeries) tmdbRepository.getTvDetails(tmdbIdFiche)
+                    else if (isMovieItem(item)) tmdbRepository.getMovieDetails(tmdbIdFiche)
+                    else tmdbRepository.getTvDetails(tmdbIdFiche)
                 }
                 !item.imdbId.isNullOrBlank() && item.imdbId != "N/A" -> tmdbRepository.findMediaByImdbId(item.imdbId!!)
                 // Vidéo du téléphone : même recherche prudente que pour son affiche
                 isLocalMedia -> tmdbRepository.searchLocalMedia(be.sebo.besoplayer.util.LocalMediaTitle.parse(item.title))
                 else -> {
-                    val searchQuery = if (isSeries && !item.seriesTitle.isNullOrBlank()) item.seriesTitle!! else cleanTitle(item.title)
-                    tmdbRepository.searchMedia(searchQuery)
+                    // Recherche ciblée, sans « |FR| » et avec l'année à part (23/11/2026) ; un épisode cherche sa série
+                    val titreRecherche = if ((isSeries || isEpisode(item)) && !item.seriesTitle.isNullOrBlank()) item.seriesTitle!! else cleanTitle(item.title)
+                    tmdbRepository.chercherFiche(RechercheTmdb.requete(titreRecherche), serie = isSeries || isEpisode(item))
                 }
             }
             tmdbRes.onSuccess { tmdb ->
@@ -3826,7 +3938,10 @@ class PlayerViewModel @Inject constructor(
                     val actors = it.credits?.cast?.take(10)?.joinToString { c -> c.name }
                     val director = it.credits?.crew?.find { c -> c.job == "Director" || c.job == "Producer" }?.name
                     detail = detail.copy(
-                        plot = it.overview ?: detail.plot,
+                        // Élément sans image (séries d'un serveur Enigma) : l'affiche de TheMovieDB (23/11/2026)
+                        item = if (detail.item.logo.isNullOrBlank() && it.getFullPosterUrl() != null) detail.item.copy(logo = it.getFullPosterUrl()) else detail.item,
+                        // Un résumé vide de TheMovieDB (série sans texte en français) ne remplace pas celui qu'on a
+                        plot = it.overview?.takeIf { o -> o.isNotBlank() } ?: detail.plot,
                         rating = if (detail.rating.isNullOrBlank() || detail.rating == "0" || detail.rating == "N/A") String.format(java.util.Locale.US, "%.1f", it.voteAverage ?: 0.0) else detail.rating,
                         releaseDate = if (detail.releaseDate.isNullOrBlank() || detail.releaseDate == "N/A") (it.releaseDate ?: it.firstAirDate) else detail.releaseDate,
                         genre = if (detail.genre.isNullOrBlank()) "VOD" else detail.genre,
@@ -3837,11 +3952,14 @@ class PlayerViewModel @Inject constructor(
             }
         }
 
-        return detail.copy(isSeasonsLoading = false)
+        return detail.copy(isSeasonsLoading = episodesEnigmaAVenir)
     }
 
     private fun startPlayback(item: PlaylistItem, startPositionMs: Long = 0, isRetry: Boolean = false, forceFullscreen: Boolean = false) {
         autoStopJob?.cancel()
+        // Une autre vidéo (ou une relance) remplace celle qui attendait en pause sous les menus (22/11/2026)
+        _menusSurVideoEnPause.value = false
+        ficheVideoEnPause = null
         val generation = playbackGeneration
         if (!isRetry) {
             currentRetryCount = 0
@@ -4316,15 +4434,29 @@ class PlayerViewModel @Inject constructor(
         val id = folder.categoryId ?: extractTechnicalId(folder.id, "_cat_", account.id)
 
         try {
+            // Une série, ou une de ses saisons, ouverte comme un dossier (23/11/2026). Avant, l'appli redemandait la
+            // liste de la catégorie (la série garde le numéro de sa catégorie) et la réaffichait.
+            if (folder.id.contains("folder_series_info_") || folder.id.contains("folder_series_season_")) {
+                val serieId = seriesIdEnigma(folder, account.id) ?: return@withContext emptyList()
+                val serie = chargerSerieEnigma(account, folder, serieId, LectureEnigma.TOUT) ?: return@withContext emptyList()
+                return@withContext if (folder.id.contains("folder_series_season_")) {
+                    val n = folder.seasonNumber?.takeIf { it.isNotBlank() } ?: folder.id.substringAfterLast("_")
+                    serie.episodes[FicheEnigma.titreSaison(n)].orEmpty()
+                } else serie.saisons
+            }
             when (type) {
                 "live" -> {
                     val streams = enigmaRepository.getLiveStreams(account.url, u, p, id).getOrNull() ?: emptyList()
+                    val lueA = System.currentTimeMillis()
                     streams.mapNotNull { s ->
                         try {
                             val streamId = s.stream_id?.toString()?.substringBefore(".0") ?: "0"
-                            PlaylistItem(
+                            // Le serveur colle l'émission en cours au nom : « |FR| TF1 HD [10:00 - 10:55] + 34.6 min … ».
+                            // La chaîne garde son nom seul (le guide la retrouve), l'émission sert de secours (23/11/2026).
+                            val separe = NomChaine.separer(s.name ?: "Chaîne")
+                            val chaine = PlaylistItem(
                                 id = "enigma_live_${account.id}_$streamId",
-                                title = s.name ?: "Chaîne",
+                                title = separe.nom,
                                 url = s.url ?: "${baseUrl}live/$u/$p/$streamId.ts",
                                 logo = s.stream_icon,
                                 group = folder.title,
@@ -4332,6 +4464,9 @@ class PlayerViewModel @Inject constructor(
                                 accountId = account.id,
                                 categoryId = id
                             )
+                            val emission = separe.emission?.let { NomChaine.programme(it, GuideProgrammes.cleCanal(chaine), lueA) }
+                            if (emission != null) emissionsServeur[chaine.id] = emission else emissionsServeur.remove(chaine.id)
+                            chaine
                         } catch (e: Exception) { null }
                     }
                 }
@@ -4341,8 +4476,11 @@ class PlayerViewModel @Inject constructor(
                         try {
                             val streamId = s.stream_id?.toString()?.substringBefore(".0") ?: "0"
                             val ext = s.container_extension ?: "mp4"
+                            val filmId = "enigma_vod_${account.id}_$streamId"
+                            // Numéro TheMovieDB donné par le serveur : gardé à part pour la fiche (voir tmdbFilmsEnigma)
+                            s.tmdb_id?.toString()?.takeIf { it.isNotBlank() }?.let { tmdbFilmsEnigma[filmId] = it }
                             PlaylistItem(
-                                id = "enigma_vod_${account.id}_$streamId",
+                                id = filmId,
                                 title = s.name ?: "Film",
                                 url = s.url ?: "${baseUrl}movie/$u/$p/$streamId.$ext",
                                 logo = s.stream_icon,
@@ -4376,6 +4514,132 @@ class PlayerViewModel @Inject constructor(
             Log.e("PlayerViewModel", "Error loading Enigma items", e)
             emptyList()
         }
+    }
+
+    /** Ce que l'appli demande au serveur Enigma pour une série : le moins possible (23/11/2026). */
+    private enum class LectureEnigma {
+        SAISONS_SEULES,       // aperçu à droite d'une liste : une demande
+        SAISON_DE_L_EPISODE,  // épisode lancé depuis l'accueil (épisode suivant) : une demande
+        TOUT                  // fiche ou dossier de la série : les saisons, puis chaque saison
+    }
+
+    /** Saisons et épisodes d'une série Enigma, l'affiche donnée par ses épisodes, et l'heure de lecture. */
+    private data class SerieEnigma(
+        val saisons: List<PlaylistItem>,
+        val episodes: Map<String, List<PlaylistItem>>,
+        val affiche: String?,
+        val lueA: Long
+    )
+
+    /** Numéro de série du serveur Enigma : celui de l'élément, sinon celui de son identifiant de fiche. */
+    private fun seriesIdEnigma(item: PlaylistItem, accountId: Long): String? =
+        item.seriesId?.takeIf { it.isNotBlank() }
+            ?: if (item.id.contains("folder_series_info_")) extractTechnicalId(item.id, "folder_series_info_", accountId).takeIf { it.isNotBlank() } else null
+
+    /**
+     * Saisons puis épisodes d'une série d'un serveur Enigma (23/11/2026), rangés comme ceux d'Xtream :
+     * saisons « folder_series_season_<compte>_<série>_<n> » titrées « Saison n », épisodes
+     * « enigma_series_ep_<compte>_<numéro du flux> » avec leur saison, leur série et son numéro (progression :
+     * TitresMedia.getUniversalId lit seriesId, seasonNumber et le « 01x01 » du titre donné par le serveur).
+     * Suit les adresses que le serveur donne lui-même (<playlist_url>), sinon les refait sur le même modèle.
+     * Une saison qui ne répond pas reste vide et la série n'est pas gardée en mémoire : elle sera redemandée.
+     */
+    private suspend fun chargerSerieEnigma(account: M3UAccount, serie: PlaylistItem, serieId: String, lecture: LectureEnigma): SerieEnigma? {
+        val cle = "${account.id}_$serieId"
+        seriesEnigmaLues[cle]?.takeIf { System.currentTimeMillis() - it.lueA < DUREE_SERIE_ENIGMA_MS }?.let { return it }
+
+        val (u, p) = getEffectiveCredentials(account)
+        val utilisateur = u ?: ""
+        val motDePasse = p ?: ""
+        val titreSerie = serie.seriesTitle ?: serie.title
+        fun adresseSaison(n: String) =
+            FicheEnigma.adresse(account.url, utilisateur, motDePasse, "get_series_streams", "series_id" to serieId, "season" to n)
+
+        // Saisons à lire : celle de l'épisode seulement, ou la liste donnée par le serveur
+        val saisonsLues: List<Pair<String, String>> = if (lecture == LectureEnigma.SAISON_DE_L_EPISODE) {
+            val n = (serie.seasonNumber?.takeIf { it.isNotBlank() } ?: parseSeasonNumber(serie.title, serie.group, serie.id))
+                ?.trim()?.trimStart('0')?.ifEmpty { "0" }
+                ?: return null
+            listOf(n to adresseSaison(n))
+        } else {
+            val adresseSaisons = serie.url.takeIf { it.contains("enigma2.php") && it.contains("type=get_seasons") }
+                ?: FicheEnigma.adresse(account.url, utilisateur, motDePasse, "get_seasons", "series_id" to serieId)
+            val canaux = limiteEnigma.withPermit { enigmaRepository.lireDossier(adresseSaisons) }.getOrElse { e ->
+                if (!MessageErreur.estAnnulation(e)) CrashJournal.note("Saisons d'une série Enigma", e)
+                return null
+            }
+            canaux.mapNotNull { c ->
+                val n = FicheEnigma.numeroSaison(c.titre, c.adresseDossier) ?: return@mapNotNull null
+                n to (c.adresseDossier ?: adresseSaison(n))
+            }.distinctBy { it.first }
+        }
+
+        val episodesParSaison = java.util.concurrent.ConcurrentHashMap<String, List<PlaylistItem>>()
+        val echecs = java.util.concurrent.atomic.AtomicInteger(0)
+        if (lecture != LectureEnigma.SAISONS_SEULES) {
+            coroutineScope {
+                saisonsLues.forEach { (n, adresse) ->
+                    launch {
+                        limiteEnigma.withPermit { enigmaRepository.lireDossier(adresse) }
+                            .onSuccess { canaux -> episodesParSaison[FicheEnigma.titreSaison(n)] = episodesEnigma(account, serie, serieId, titreSerie, n, canaux) }
+                            .onFailure { e ->
+                                echecs.incrementAndGet()
+                                if (!MessageErreur.estAnnulation(e)) CrashJournal.note("Épisodes d'une série Enigma", e, "saison $n")
+                            }
+                    }
+                }
+            }
+        }
+
+        // L'affiche de la série : celle des épisodes (la liste des séries de ce serveur n'en donne pas)
+        val affiche = saisonsLues.asSequence()
+            .mapNotNull { (n, _) -> episodesParSaison[FicheEnigma.titreSaison(n)]?.firstNotNullOfOrNull { ep -> ep.logo?.takeIf { it.isNotBlank() } } }
+            .firstOrNull() ?: serie.logo?.takeIf { it.isNotBlank() }
+        val saisons = saisonsLues.map { (n, _) ->
+            PlaylistItem(
+                id = "folder_series_season_${account.id}_${serieId}_$n",
+                title = FicheEnigma.titreSaison(n),
+                url = "folder://$n",
+                logo = affiche,
+                group = titreSerie,
+                seriesId = serieId,
+                seriesTitle = titreSerie,
+                accountId = account.id,
+                seasonNumber = n,
+                tmdbId = serie.tmdbId
+            )
+        }.sortedWith(compareByDescending<PlaylistItem> { TitresMedia.parseSeasonSortKey(it) }.thenByDescending { it.title })
+        val episodes = LinkedHashMap<String, List<PlaylistItem>>()
+        saisons.forEach { s -> episodesParSaison[s.title]?.let { episodes[s.title] = it } }
+
+        val resultat = SerieEnigma(saisons, episodes, affiche, System.currentTimeMillis())
+        if (lecture == LectureEnigma.TOUT && echecs.get() == 0) seriesEnigmaLues[cle] = resultat
+        return resultat
+    }
+
+    /** Épisodes d'une saison Enigma, dans l'ordre de leur numéro. */
+    private fun episodesEnigma(
+        account: M3UAccount, serie: PlaylistItem, serieId: String, titreSerie: String, n: String,
+        canaux: List<be.sebo.besoplayer.data.repository.EnigmaRepository.CanalEnigma>
+    ): List<PlaylistItem> {
+        val titreSaison = FicheEnigma.titreSaison(n)
+        val eps = canaux.filter { !it.adresseFlux.isNullOrBlank() }.mapIndexed { i, c ->
+            val flux = c.adresseFlux!!
+            PlaylistItem(
+                id = "enigma_series_ep_${account.id}_${FicheEnigma.numeroFlux(flux) ?: Identifiants.deSecours(flux)}",
+                title = c.titre.ifBlank { "Épisode ${i + 1}" },
+                url = flux,
+                logo = c.image ?: serie.logo,
+                group = titreSaison,
+                plot = FicheEnigma.lireDescription(c.description)["PLOT"]?.takeIf { it.isNotBlank() },
+                seriesId = serieId,
+                seriesTitle = titreSerie,
+                accountId = account.id,
+                seasonNumber = n,
+                tmdbId = serie.tmdbId
+            )
+        }.sortedBy { parseEpisodeNumber(it.title).toFloatOrNull() ?: 0f }
+        return Identifiants.sansDoublons(eps, "Épisodes Enigma, série $serieId saison $n")
     }
 
     fun backToFolders() {
@@ -5052,7 +5316,70 @@ class PlayerViewModel @Inject constructor(
         stopPlayback(shouldNavigateToHome = false)
     }
 
+    // ── Télé : menus ouverts par-dessus un film ou un épisode en pause (RetourEnPause, 22/11/2026) ──────────────
+    // (états déclarés plus haut, près de _isSplitMode : l'écoute du lecteur, posée dans init, les lit)
+
+    /** En pause : ni en cours, ni en attente de lecture, ni finie, ni en erreur (lecteur vide). */
+    private fun videoEnPause(): Boolean =
+        !player.playWhenReady && player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED
+
+    /**
+     * Retour depuis la barre d'une vidéo en pause : même destination que l'arrêt (la fiche d'où venait la vidéo,
+     * sinon l'écran d'où elle a été lancée), mais la vidéo reste chargée, en pause, derrière les menus.
+     */
+    private fun ouvrirMenusSurVideoEnPause() {
+        sauvegarderProgressionEnCours()
+        _menusSurVideoEnPause.value = true
+        ficheVideoEnPause = _lastMediaDetailItemBeforePlayback
+        _isMenuVisible.value = true
+        _isMenuContentVisible.value = true
+        ficheVideoEnPause?.let { showMediaDetail(it) }
+        Log.w("PlayerViewModel", "Pause : menus ouverts, vidéo gardée${if (ficheVideoEnPause != null) " (fiche rouverte)" else ""}")
+    }
+
+    /** Retour à la racine des menus : la vidéo en pause revient, avec sa barre de lecture (curseur sur lecture). */
+    private fun revenirAVideoEnPause() {
+        rendreFicheVideoEnPause()
+        _isMenuVisible.value = true
+        _isMenuContentVisible.value = false
+        Log.w("PlayerViewModel", "Pause : retour à la vidéo")
+    }
+
+    /** La vidéo en pause reprend (touche lecture, téléphone, fiche) : fiche, recherche et menus s'effacent devant elle. */
+    private fun quitterMenusPourLaVideo() {
+        val fiche = ficheVideoEnPause
+        if (_isGlobalSearchOpen.value) closeGlobalSearch()
+        if (_selectedMediaDetail.value != null) dismissMediaDetail(forPlayback = false)
+        ficheVideoEnPause = fiche
+        rendreFicheVideoEnPause()
+        hideMenu()
+        Log.w("PlayerViewModel", "Pause : la vidéo reprend, menus fermés")
+    }
+
+    private fun rendreFicheVideoEnPause() {
+        if (_lastMediaDetailItemBeforePlayback == null) _lastMediaDetailItemBeforePlayback = ficheVideoEnPause
+        ficheVideoEnPause = null
+        _menusSurVideoEnPause.value = false
+    }
+
+    /**
+     * Bouton principal d'une fiche (télé) : si c'est la vidéo en pause sous les menus, elle reprend là où elle
+     * était, sans rouvrir le flux. Rend faux sinon : la lecture se lance comme d'habitude.
+     */
+    fun reprendreVideoEnPause(item: PlaylistItem): Boolean {
+        if (!_menusSurVideoEnPause.value || _currentChannel.value?.id != item.id || !videoEnPause()) return false
+        player.play() // onPlayWhenReadyChanged ferme la fiche et les menus (quitterMenusPourLaVideo)
+        if (_menusSurVideoEnPause.value) quitterMenusPourLaVideo()
+        return true
+    }
+
     fun stopPlayback(shouldNavigateToHome: Boolean = false) {
+        // Arrêt pendant la navigation dans les menus ouverts sur la vidéo en pause : on reste où on est,
+        // sans rouvrir la fiche de la vidéo par-dessus
+        val pendantLesMenus = _menusSurVideoEnPause.value
+        _menusSurVideoEnPause.value = false
+        ficheVideoEnPause = null
+        if (pendantLesMenus) _lastMediaDetailItemBeforePlayback = null
         _isSplitMode.value = false
         Log.d("PlayerViewModel", "stopPlayback(home=$shouldNavigateToHome) item=${_currentChannel.value?.title}", Throwable("origine de l'arrêt"))
         playbackGeneration++
@@ -5186,8 +5513,8 @@ class PlayerViewModel @Inject constructor(
         previewJob = viewModelScope.launch {
             kotlinx.coroutines.delay(300) // Plus réactif pour l'affichage à droite (vignette)
 
-            // Chargement complet (Synopsis, Acteurs, Saisons, Épisodes)
-            val fullDetail = fetchMediaDetailInternal(item)
+            // Chargement complet (Synopsis, Acteurs, Saisons, Épisodes) ; serveur Enigma : saisons seulement
+            val fullDetail = fetchMediaDetailInternal(item, apercu = true)
             _previewDetail.value = fullDetail
             _mediaDetailCache[item.id] = fullDetail
 
@@ -6001,9 +6328,11 @@ class PlayerViewModel @Inject constructor(
         val newEpgMap = mutableMapOf<String, be.sebo.besoplayer.data.model.EpgProgram>()
 
         withContext(Dispatchers.IO) {
+            val maintenant = System.currentTimeMillis()
             for (item in items) {
                 val channelId = GuideProgrammes.cleCanal(item)
-                epgRepository.getCurrentProgram(channelId)?.let { program ->
+                // Guide d'abord, sinon l'émission envoyée par le serveur Enigma si elle est encore en cours
+                (epgRepository.getCurrentProgram(channelId) ?: NomChaine.enCours(emissionsServeur[item.id], maintenant))?.let { program ->
                     newEpgMap[item.id] = program
                 }
             }
@@ -6043,7 +6372,9 @@ class PlayerViewModel @Inject constructor(
 
         val newUpcomingMap = mutableMapOf<PlaylistItem, List<be.sebo.besoplayer.data.model.EpgProgram>>()
         for (item in itemsToCheck) {
+            // Rien dans le guide : l'émission envoyée par le serveur Enigma, s'il y en a une (23/11/2026)
             newUpcomingMap[item] = GuideProgrammes.programmesPour(item, epgData)
+                .ifEmpty { listOfNotNull(emissionsServeur[item.id]) }
         }
 
         if (newUpcomingMap.isNotEmpty()) {
@@ -6743,6 +7074,8 @@ class PlayerViewModel @Inject constructor(
         cacheLive.clear()
         cacheFolders.clear()
         cacheFolderContent.clear()
+        tmdbFilmsEnigma.clear()
+        seriesEnigmaLues.clear()
         _mediaDetailCache.clear()
         cacheAllLivePerAccount.clear()
         cacheAllVodPerAccount.clear()

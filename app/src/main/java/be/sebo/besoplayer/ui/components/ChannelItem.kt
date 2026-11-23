@@ -60,6 +60,8 @@ fun ChannelItem(
     val timeFormat = remember { SimpleDateFormat("HH'h'mm", Locale.FRANCE) }
     var isFocused by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
+    // Titre coupé qui défile : sous le curseur à la télé, toujours sur un écran tactile (TitreDefilant.kt)
+    val titreDefile = titreDefilantActif(isFocused)
 
     LaunchedEffect(isFocused) {
         if (isFocused) {
@@ -170,8 +172,8 @@ fun ChannelItem(
                         style = MaterialTheme.typography.titleMedium, // Plus grand
                         fontWeight = if (isFocused || isPlaying) FontWeight.Bold else FontWeight.Normal,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        overflow = finDuTitre(titreDefile),
+                        modifier = Modifier.weight(1f, fill = false).titreDefilant(titreDefile),
                         color = if (isFocused) Color.White else if (isPlaying) MaterialTheme.colorScheme.secondary else Color.White
                     )
                     if (channel.isLocked) {
@@ -208,8 +210,11 @@ fun ChannelItem(
                         style = MaterialTheme.typography.bodySmall, // Un peu plus grand que labelSmall
                         color = if (isFocused) Color.White else Color.White.copy(alpha = 0.8f),
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp)
+                        // Le programme défile comme le titre (23/11/2026, Sébastien : « il manque juste le défilement
+                        // des chaînes ») : sous le curseur à la télé, toujours sur un écran tactile. C'est presque
+                        // toujours cette ligne qui est coupée, le nom de la chaîne tenant le plus souvent en entier.
+                        overflow = finDuTitre(titreDefile),
+                        modifier = Modifier.padding(top = 2.dp).titreDefilant(titreDefile)
                     )
                 }
             }

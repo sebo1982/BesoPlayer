@@ -49,6 +49,9 @@ import be.sebo.besoplayer.data.model.PlaybackProgress
 import be.sebo.besoplayer.ui.components.ChannelItem
 import be.sebo.besoplayer.ui.components.ScaledIconButton
 import be.sebo.besoplayer.ui.components.memoireCurseur
+import be.sebo.besoplayer.ui.components.finDuTitre
+import be.sebo.besoplayer.ui.components.titreDefilant
+import be.sebo.besoplayer.ui.components.titreDefilantActif
 import be.sebo.besoplayer.ui.WatchStatus
 import be.sebo.besoplayer.ui.getWatchStatus
 import be.sebo.besoplayer.ui.getSeriesWatchStatus
@@ -966,7 +969,16 @@ fun FolderItem(
                     }
                 }
             }
-            Text(folder.title, color = Color.White, modifier = Modifier.weight(1f), maxLines = 1, fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Normal)
+            // Titre coupé qui défile : sous le curseur à la télé, toujours sur un écran tactile (23/11/2026)
+            val titreDefile = titreDefilantActif(isFocused)
+            Text(
+                folder.title,
+                color = Color.White,
+                modifier = Modifier.weight(1f).titreDefilant(titreDefile),
+                maxLines = 1,
+                overflow = finDuTitre(titreDefile),
+                fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Normal
+            )
             if (onToggleFavorite != null) {
                 IconButton(onClick = onToggleFavorite, modifier = Modifier.size(32.dp)) {
                     Icon(if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, null, tint = if (isFavorite) Color.Red else if (isFocused) Color.White.copy(alpha = 0.7f) else Color.Gray, modifier = Modifier.size(18.dp))

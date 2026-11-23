@@ -297,7 +297,7 @@ class EnigmaRepository @Inject constructor(
             parser.setInput(StringReader(xml))
             var eventType = parser.eventType
             var currentTag = ""
-            var title = ""; var streamId = ""; var icon = ""; var catId = ""; var ext = ""; var playlistUrl = ""
+            var title = ""; var streamId = ""; var icon = ""; var catId = ""; var ext = ""; var playlistUrl = ""; var description = ""
 
             while (eventType != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
                 when (eventType) {
@@ -312,6 +312,7 @@ class EnigmaRepository @Inject constructor(
                                 "category_id" -> catId = text
                                 "container_extension" -> ext = text
                                 "playlist_url", "stream_url" -> playlistUrl = text
+                                "description" -> description = text
                             }
                         }
                     }
@@ -329,9 +330,12 @@ class EnigmaRepository @Inject constructor(
                                 stream_icon = icon,
                                 category_id = catId,
                                 container_extension = ext,
+                                // Seul le numéro TheMovieDB est gardé de la description (23/11/2026) : la fiche en tire
+                                // résumé, acteurs et réalisateur ; garder le résumé de 70 000 films pèserait trop sur la télé.
+                                tmdb_id = if (description.isNotEmpty()) be.sebo.besoplayer.util.FicheEnigma.numeroTmdb(decodeBase64(description)) else null,
                                 url = if (playlistUrl.isNotBlank()) playlistUrl else null
                             ))
-                            title = ""; streamId = ""; icon = ""; catId = ""; ext = ""; playlistUrl = ""
+                            title = ""; streamId = ""; icon = ""; catId = ""; ext = ""; playlistUrl = ""; description = ""
                         }
                         currentTag = ""
                     }
@@ -409,11 +413,89 @@ class EnigmaRepository @Inject constructor(
         }
     }
 
+    // NB (23/11/2026) : « get_series_info » n'existe pas dans enigma2.php (c'est une demande de player_api.php) ;
+    // les saisons et les épisodes passent par lireDossier (get_seasons, puis get_series_streams).
     suspend fun getSeriesInfo(apiUrl: String, user: String, pass: String, seriesId: String): Result<XtreamSeriesInfoResponse> = withContext(Dispatchers.IO) {
         try {
             val json = service.getSeriesInfo(apiUrl, user, pass, seriesId = seriesId)
             val info = gson.fromJson(json, XtreamSeriesInfoResponse::class.java)
             Result.success(info)
         } catch (e: Exception) { Result.failure(e) }
+    }
+
+    /** Un élément d'une liste Enigma tel que le serveur le donne, titre et description décodés (23/11/2026). */
+    data class CanalEnigma(
+        val titre: String,
+        val description: String,
+        val image: String?,
+        val adresseDossier: String?, // <playlist_url> : la liste suivante (saisons d'une série, épisodes d'une saison)
+        val adresseFlux: String?     // <stream_url> : la vidéo elle-même
+    )
+
+    /**
+     * Lit une liste du serveur par son adresse complète : celle qu'il donne lui-même (<playlist_url>) ou une adresse
+     * du même modèle (FicheEnigma.adresse). Sert aux saisons d'une série et aux épisodes d'une saison (23/11/2026).
+     * L'adresse contient les identifiants : elle ne va jamais au journal.
+     */
+    suspend fun lireDossier(adresse: String): Result<List<CanalEnigma>> = withContext(Dispatchers.IO) {
+        try {
+            val requete = Request.Builder().url(adresse).build()
+            client.newCall(requete).execute().use { reponse ->
+                if (reponse.isSuccessful) Result.success(parseXmlCanaux(reponse.body?.string().orEmpty()))
+                else Result.failure(IOException("Serveur Enigma : HTTP ${reponse.code}"))
+            }
+        } catch (e: Exception) { Result.failure(e) }
+    }
+
+    private fun parseXmlCanaux(xml: String): List<CanalEnigma> {
+        val canaux = mutableListOf<CanalEnigma>()
+        if (xml.isBlank()) return canaux
+        try {
+            val parser = org.xmlpull.v1.XmlPullParserFactory.newInstance().newPullParser()
+            parser.setInput(StringReader(xml))
+            var eventType = parser.eventType
+            var currentTag = ""
+            var dansCanal = false
+            var titre = ""; var description = ""; var image = ""; var dossier = ""; var flux = ""
+            while (eventType != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                when (eventType) {
+                    org.xmlpull.v1.XmlPullParser.START_TAG -> {
+                        currentTag = parser.name
+                        if (currentTag == "channel") dansCanal = true
+                    }
+                    org.xmlpull.v1.XmlPullParser.TEXT -> {
+                        val text = parser.text.trim()
+                        if (text.isNotEmpty() && dansCanal) {
+                            when (currentTag) {
+                                "title" -> titre = text
+                                "description" -> description = text
+                                "desc_image" -> image = text
+                                "playlist_url" -> dossier = text
+                                "stream_url" -> flux = text
+                            }
+                        }
+                    }
+                    org.xmlpull.v1.XmlPullParser.END_TAG -> {
+                        if (parser.name == "channel") {
+                            canaux.add(CanalEnigma(
+                                titre = decodeBase64(titre).trim(),
+                                description = decodeBase64(description).trim(),
+                                image = image.ifBlank { null },
+                                adresseDossier = dossier.ifBlank { null },
+                                adresseFlux = flux.ifBlank { null }
+                            ))
+                            titre = ""; description = ""; image = ""; dossier = ""; flux = ""
+                            dansCanal = false
+                        }
+                        currentTag = ""
+                    }
+                }
+                eventType = parser.next()
+            }
+        } catch (e: Exception) {
+            Log.e("EnigmaRepository", "Error parsing XML folder", e)
+            be.sebo.besoplayer.util.CrashJournal.note("Liste Enigma (saisons ou épisodes)", e, "${canaux.size} éléments lus avant l'erreur")
+        }
+        return canaux
     }
 }

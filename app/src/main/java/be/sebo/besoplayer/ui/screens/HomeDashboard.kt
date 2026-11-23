@@ -789,6 +789,8 @@ private fun RecentChannelItem(
                 contentScale = ContentScale.Fit
             )
             Spacer(modifier = Modifier.height(6.dp))
+            // Nom coupé qui défile : sous le curseur à la télé, toujours sur un écran tactile (23/11/2026)
+            val titreDefile = titreDefilantActif(isFocused)
             Text(
                 text = channel.title,
                 style = MaterialTheme.typography.labelMedium.copy(
@@ -797,8 +799,9 @@ private fun RecentChannelItem(
                 ),
                 color = Color.White,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
+                overflow = finDuTitre(titreDefile),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.titreDefilant(titreDefile)
             )
             Text(
                 text = channel.group ?: "",
@@ -852,6 +855,8 @@ private fun PinnedFolderCard(
                     modifier = Modifier.size(if (isTv) 36.dp else 28.dp)
                 )
                 Spacer(modifier = Modifier.height(6.dp))
+                // Nom coupé qui défile : sous le curseur à la télé, toujours sur un écran tactile (23/11/2026)
+                val titreDefile = titreDefilantActif(isFocused)
                 Text(
                     text = folder.title,
                     style = MaterialTheme.typography.labelMedium.copy(
@@ -860,8 +865,9 @@ private fun PinnedFolderCard(
                     ),
                     color = Color.White,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center
+                    overflow = finDuTitre(titreDefile),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.titreDefilant(titreDefile)
                 )
             }
             IconButton(

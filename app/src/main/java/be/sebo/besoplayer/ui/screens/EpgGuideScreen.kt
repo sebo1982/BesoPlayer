@@ -32,9 +32,15 @@ import kotlin.math.roundToInt
 import be.sebo.besoplayer.data.model.EpgProgram
 import be.sebo.besoplayer.data.model.PlaylistItem
 import be.sebo.besoplayer.ui.components.ScaledIconButton
+import be.sebo.besoplayer.ui.components.finDuTitre
+import be.sebo.besoplayer.ui.components.titreDefilant
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.lazy.rememberLazyListState
+
+/** Place d'« Aujourd'hui » dans le bandeau des jours : après les 3 jours passés du guide. */
+private const val INDEX_AUJOURDHUI = 3
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,10 +85,17 @@ fun EpgGuideScreen(
     val horizontalScrollState = rememberScrollState()
     val density = LocalDensity.current
 
+    // Grille déjà placée (sur maintenant, ou par un choix de jour) : avant, son début ne veut pas dire « 3 jours avant ».
+    var grillePlacee by remember { mutableStateOf(false) }
+
     // Jour visible, recalculé seulement quand il change (pas à chaque image du défilement).
+    // Tant que la grille n'est pas placée (chargement du guide), c'est aujourd'hui (23/11/2026).
     val dayPxWidth = with(density) { dayWidth.toPx() }
     val currentVisibleDayIndex by remember(dayPxWidth, days.size) {
-        derivedStateOf { (horizontalScrollState.value / dayPxWidth).toInt().coerceIn(0, days.size - 1) }
+        derivedStateOf {
+            if (!grillePlacee && horizontalScrollState.value == 0) INDEX_AUJOURDHUI
+            else (horizontalScrollState.value / dayPxWidth).toInt().coerceIn(0, days.size - 1)
+        }
     }
 
     LaunchedEffect(upcomingEpg) {
@@ -92,6 +105,20 @@ fun EpgGuideScreen(
             val scrollPx = with(density) { (minutesSinceStart.toFloat() * minuteWidth.value).dp.toPx() }
             horizontalScrollState.scrollTo((scrollPx - with(density) { 200.dp.toPx() }).toInt().coerceAtLeast(0))
         }
+        if (upcomingEpg.isNotEmpty()) grillePlacee = true
+    }
+
+    // Le jour en surbrillance reste visible dans le bandeau, sans le faire glisser (demande de Sébastien, 23/11/2026) :
+    // le bandeau s'ouvre sur la veille, aujourd'hui et la suite, puis suit le jour que montre la grille.
+    // Sur un écran assez large pour les six jours, rien ne bouge.
+    val bandeauJours = rememberLazyListState(initialFirstVisibleItemIndex = INDEX_AUJOURDHUI - 1)
+    LaunchedEffect(currentVisibleDayIndex) {
+        val infos = bandeauJours.layoutInfo
+        val puce = infos.visibleItemsInfo.firstOrNull { it.index == currentVisibleDayIndex }
+        val entiere = puce != null &&
+            puce.offset >= infos.viewportStartOffset &&
+            puce.offset + puce.size <= infos.viewportEndOffset
+        if (!entiere) bandeauJours.animateScrollToItem((currentVisibleDayIndex - 1).coerceAtLeast(0))
     }
 
     Column(
@@ -144,19 +171,21 @@ fun EpgGuideScreen(
 
         // 2. Sélecteur de jour
         LazyRow(
+            state = bandeauJours,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(days.size) { index ->
                 val date = days[index]
-                val isToday = index == 3 // Aujourd'hui est à l'index 3 (après 3 jours passés)
-                
+                val isToday = index == INDEX_AUJOURDHUI // Aujourd'hui vient après les 3 jours passés
+
                 // Ce jour est-il celui actuellement "visible" (approximativement)
                 val isSelected = index == currentVisibleDayIndex
 
                 FilterChip(
                     selected = isSelected,
-                    onClick = { 
+                    onClick = {
+                        grillePlacee = true
                         scope.launch {
                             val targetPx = with(density) { (index * dayWidth.toPx()).toInt() }
                             horizontalScrollState.animateScrollTo(targetPx)
@@ -388,14 +417,16 @@ private fun EpgGridRow(
                 modifier = Modifier.padding(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                // Nom de chaîne coupé (23/11/2026) : sous le curseur, une seule ligne qui défile ; sinon deux lignes
+                // et « … », comme avant. Une seule animation à la fois dans la grille, qui reste fluide.
                 Text(
                     text = channel.title,
                     color = if (isChannelFocused) Color.Black else Color.White,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    maxLines = if (isChannelFocused) 1 else 2,
+                    overflow = finDuTitre(isChannelFocused),
+                    modifier = Modifier.weight(1f).titreDefilant(isChannelFocused)
                 )
                 if (hasCatchup) {
                     Spacer(Modifier.width(4.dp))

@@ -1,9 +1,35 @@
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.dagger.hilt.android")
     id("com.google.devtools.ksp")
+}
+
+// Clés de services intégrées à BesoPlayer (Trakt le 22/11/2026, TheMovieDB le 23/11/2026) : jamais dans le projet
+// ni sur GitHub. Elles viennent des réglages Gradle de l'utilisateur (gradle.properties du dossier .gradle, ou
+// variables d'environnement ORG_GRADLE_PROJECT_<nom>) :
+//   BESOPLAYER_TRAKT_CLIENT_ID, BESOPLAYER_TRAKT_CLIENT_SECRET, BESOPLAYER_TMDB_API_KEY
+// et entrent dans l'appli brouillées : jamais en clair dans BuildConfig ni dans l'APK. Ne jamais les afficher ici.
+// L'algorithme doit rester identique à util/CleIntegree.kt (vérifié par CleIntegreeTest).
+fun masquerCle(valeur: String?, sel: String): String {
+    if (valeur.isNullOrBlank()) return ""
+    val octets = valeur.trim().toByteArray(Charsets.UTF_8)
+    val masque: ByteArray = MessageDigest.getInstance("SHA-256")
+        .digest("be.sebo.besoplayer/$sel".toByteArray(Charsets.UTF_8))
+    return octets.mapIndexed { i, b: Byte -> "%02x".format((b.toInt() xor masque[i % masque.size].toInt()) and 0xff) }
+        .joinToString("")
+}
+val traktIdBrouille = masquerCle(providers.gradleProperty("BESOPLAYER_TRAKT_CLIENT_ID").orNull, "trakt/id")
+val traktSecretBrouille = masquerCle(providers.gradleProperty("BESOPLAYER_TRAKT_CLIENT_SECRET").orNull, "trakt/secret")
+val tmdbCleBrouillee = masquerCle(providers.gradleProperty("BESOPLAYER_TMDB_API_KEY").orNull, "tmdb")
+if (traktIdBrouille.isEmpty() || traktSecretBrouille.isEmpty()) {
+    logger.warn("BesoPlayer : clé Trakt absente (BESOPLAYER_TRAKT_CLIENT_ID et BESOPLAYER_TRAKT_CLIENT_SECRET) : l'appli demandera une clé dans ses réglages.")
+}
+if (tmdbCleBrouillee.isEmpty()) {
+    logger.warn("BesoPlayer : clé TheMovieDB absente (BESOPLAYER_TMDB_API_KEY) : l'appli demandera une clé dans ses réglages.")
 }
 
 android {
@@ -21,6 +47,11 @@ android {
         versionName = "BesPlayertv 0.95 beta"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // Clés brouillées (voir masquerCle plus haut) ; vides si elles ne sont pas fournies à la construction.
+        buildConfigField("String", "TRAKT_ID_BROUILLE", "\"$traktIdBrouille\"")
+        buildConfigField("String", "TRAKT_SECRET_BROUILLE", "\"$traktSecretBrouille\"")
+        buildConfigField("String", "TMDB_CLE_BROUILLEE", "\"$tmdbCleBrouillee\"")
     }
 
     signingConfigs {
@@ -61,6 +92,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     kotlinOptions {

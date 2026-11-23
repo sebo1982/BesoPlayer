@@ -13,6 +13,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import be.sebo.besoplayer.util.AdresseEnigma
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import kotlinx.coroutines.launch
@@ -78,8 +81,10 @@ fun AccountMenuActions(
                 onClick = { onShowAddXtream(); expanded = false },
                 leadingIcon = { Icon(Icons.Default.Dns, null) }
             )
+            // Enigma : seul le serveur du fournisseur est proposé (Sébastien, 22/11/2026 : « tu peux enlever
+            // enigma décodeur »). Un décodeur déjà enregistré garde sa fenêtre de modification (EditEnigmaDialog).
             DropdownMenuItem(
-                text = { Text("Enigma") },
+                text = { Text("Serveur Enigma (fournisseur)") },
                 onClick = { onShowAddEnigma(); expanded = false },
                 leadingIcon = { Icon(Icons.Default.Cloud, null) }
             )
@@ -579,7 +584,9 @@ fun EditAccountDialog(account: M3UAccount, viewModel: AccountViewModel, onDismis
         be.sebo.besoplayer.data.model.AccountType.M3U -> EditM3uDialog(account, viewModel, onDismiss)
         be.sebo.besoplayer.data.model.AccountType.XTREAM -> EditXtreamDialog(account, viewModel, onDismiss)
         be.sebo.besoplayer.data.model.AccountType.STALKER -> EditStalkerDialog(account, viewModel, onDismiss)
-        be.sebo.besoplayer.data.model.AccountType.ENIGMA -> EditEnigmaDialog(account, viewModel, onDismiss)
+        be.sebo.besoplayer.data.model.AccountType.ENIGMA ->
+            if (AdresseEnigma.estServeur(account.url)) EditEnigmaServeurDialog(account, viewModel, onDismiss)
+            else EditEnigmaDialog(account, viewModel, onDismiss)
     }
 }
 
@@ -1052,90 +1059,64 @@ fun AddLocalM3uDialog(viewModel: AccountViewModel, onDismiss: () -> Unit) {
     )
 }
 
+/** Modification d'un serveur Enigma de fournisseur (enigma2.php) : son adresse reste celle d'un serveur. */
 @Composable
-fun AddEnigmaDialog(viewModel: AccountViewModel, onDismiss: () -> Unit) {
-    var name by remember { mutableStateOf("") }
-    var host by remember { mutableStateOf("") }
-    var webPort by remember { mutableStateOf("80") }
-    var streamPort by remember { mutableStateOf("8001") }
-    var user by remember { mutableStateOf("") }
-    var pass by remember { mutableStateOf("") }
-    var transcode by remember { mutableStateOf(false) }
-    
-    val uiState by viewModel.uiState.collectAsState()
-    val steps by viewModel.validationSteps.collectAsState()
-
-    LaunchedEffect(Unit) { viewModel.clearValidationSteps() }
-
-    val isProcessing = uiState is AccountUiState.LoadingAccounts || uiState is AccountUiState.Success
+fun EditEnigmaServeurDialog(account: M3UAccount, viewModel: AccountViewModel, onDismiss: () -> Unit) {
+    var name by remember { mutableStateOf(account.name) }
+    var url by remember { mutableStateOf(account.url) }
+    var user by remember { mutableStateOf(account.username ?: "") }
+    var pass by remember { mutableStateOf(account.password ?: "") }
+    var erreur by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
-        onDismissRequest = if (isProcessing) ({}) else onDismiss,
-        title = { Text(if (isProcessing) "Validation..." else "Nouveau Décodeur Enigma2") },
+        onDismissRequest = onDismiss,
+        title = { Text("Modifier Serveur Enigma") },
         containerColor = Color(0xFF1A1A1A),
         titleContentColor = Color.White,
         textContentColor = Color.White,
         text = {
             LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 500.dp)) {
                 item {
-                    if (isProcessing) {
-                        ValidationStepsOverlay(steps = steps)
-                    } else {
-                        TvTextField(value = name, onValueChange = { name = it }, label = "Nom (ex: Salon)")
-                        Spacer(Modifier.height(8.dp))
-                        TvTextField(value = host, onValueChange = { host = it }, label = "Adresse IP")
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TvTextField(value = webPort, onValueChange = { webPort = it }, label = "Port Web", modifier = Modifier.weight(1f))
-                            TvTextField(value = streamPort, onValueChange = { streamPort = it }, label = "Port Stream", modifier = Modifier.weight(1f))
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        TvTextField(value = user, onValueChange = { user = it }, label = "Utilisateur (optionnel)")
-                        Spacer(Modifier.height(8.dp))
-                        TvTextField(value = pass, onValueChange = { pass = it }, label = "Mot de passe (optionnel)")
-                        
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp).clickable { transcode = !transcode }) {
-                            Checkbox(checked = transcode, onCheckedChange = { transcode = it })
-                            Text("Utiliser le transcodage (Port 8002)", color = Color.White, style = MaterialTheme.typography.bodySmall)
-                        }
-
-                        if (uiState is AccountUiState.Error) {
-                            Text((uiState as AccountUiState.Error).message, color = Color.Red, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
-                        }
+                    TvTextField(value = name, onValueChange = { name = it }, label = "Nom")
+                    Spacer(Modifier.height(8.dp))
+                    TvTextField(value = url, onValueChange = { url = it }, label = "URL du serveur")
+                    Spacer(Modifier.height(8.dp))
+                    TvTextField(value = user, onValueChange = { user = it }, label = "Utilisateur")
+                    Spacer(Modifier.height(8.dp))
+                    TvTextField(value = pass, onValueChange = { pass = it }, label = "Mot de passe")
+                    erreur?.let {
+                        Text(it, color = Color.Red, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
                     }
                 }
             }
         },
         confirmButton = {
-            if (uiState is AccountUiState.Success) {
-                ScaledButton(onClick = { 
-                    viewModel.clearValidationSteps()
-                    onDismiss() 
-                }) { Text("Terminer") }
-            } else if (uiState !is AccountUiState.LoadingAccounts) {
-                ScaledButton(onClick = { 
-                    viewModel.addEnigmaAccount(name, host, webPort, streamPort, user, pass, transcode)
-                }) { Text("Ajouter") }
-            }
+            ScaledButton(onClick = {
+                erreur = viewModel.updateEnigmaServeur(account.id, name, url, user, pass)
+                if (erreur == null) onDismiss()
+            }) { Text("Enregistrer") }
         },
         dismissButton = {
-            if (!isProcessing) {
-                ScaledTextButton(onClick = onDismiss) { Text("Annuler") }
-            }
+            ScaledTextButton(onClick = onDismiss) { Text("Annuler") }
         }
     )
 }
 
 @Composable
 fun EditEnigmaDialog(account: M3UAccount, viewModel: AccountViewModel, onDismiss: () -> Unit) {
-    val uri = android.net.Uri.parse(account.url)
+    // Relu sans Android : avant, un décodeur enregistré sans port affichait « -1 » comme port web
+    val lu = remember(account.url) {
+        AdresseEnigma.lireDecodeur(account.url)
+            ?: AdresseEnigma.Decodeur("", AdresseEnigma.PORT_WEB, AdresseEnigma.PORT_STREAM, false)
+    }
     var name by remember { mutableStateOf(account.name) }
-    var host by remember { mutableStateOf(uri.host ?: "") }
-    var webPort by remember { mutableStateOf(uri.port.toString()) }
-    var streamPort by remember { mutableStateOf(uri.getQueryParameter("streamPort") ?: "8001") }
+    var host by remember { mutableStateOf(lu.hote) }
+    var webPort by remember { mutableStateOf(lu.portWeb) }
+    var streamPort by remember { mutableStateOf(lu.portStream) }
     var user by remember { mutableStateOf(account.username ?: "") }
     var pass by remember { mutableStateOf(account.password ?: "") }
-    var transcode by remember { mutableStateOf(uri.getQueryParameter("transcode") == "true") }
+    var transcode by remember { mutableStateOf(lu.transcodage) }
+    var erreur by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1151,25 +1132,31 @@ fun EditEnigmaDialog(account: M3UAccount, viewModel: AccountViewModel, onDismiss
                     TvTextField(value = host, onValueChange = { host = it }, label = "Adresse IP")
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TvTextField(value = webPort, onValueChange = { webPort = it }, label = "Port Web", modifier = Modifier.weight(1f))
-                        TvTextField(value = streamPort, onValueChange = { streamPort = it }, label = "Port Stream", modifier = Modifier.weight(1f))
+                        TvTextField(value = webPort, onValueChange = { webPort = it }, label = "Port Web", modifier = Modifier.weight(1f),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                        TvTextField(value = streamPort, onValueChange = { streamPort = it }, label = "Port Stream", modifier = Modifier.weight(1f),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                     }
                     Spacer(Modifier.height(8.dp))
-                    TvTextField(value = user, onValueChange = { user = it }, label = "Utilisateur")
+                    TvTextField(value = user, onValueChange = { user = it }, label = "Utilisateur (optionnel)")
                     Spacer(Modifier.height(8.dp))
-                    TvTextField(value = pass, onValueChange = { pass = it }, label = "Mot de passe")
-                    
+                    TvTextField(value = pass, onValueChange = { pass = it }, label = "Mot de passe (optionnel)")
+
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp).clickable { transcode = !transcode }) {
                         Checkbox(checked = transcode, onCheckedChange = { transcode = it })
-                        Text("Utiliser le transcodage", color = Color.White, style = MaterialTheme.typography.bodySmall)
+                        Text("Utiliser le transcodage (Port 8002)", color = Color.White, style = MaterialTheme.typography.bodySmall)
+                    }
+
+                    erreur?.let {
+                        Text(it, color = Color.Red, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
                     }
                 }
             }
         },
         confirmButton = {
-            ScaledButton(onClick = { 
-                viewModel.updateEnigmaAccount(account.id, name, host, webPort, streamPort, user, pass, transcode)
-                onDismiss()
+            ScaledButton(onClick = {
+                erreur = viewModel.updateEnigmaAccount(account.id, name, host, webPort, streamPort, user, pass, transcode)
+                if (erreur == null) onDismiss()
             }) { Text("Enregistrer") }
         },
         dismissButton = {
@@ -1194,7 +1181,7 @@ fun AddEnigmaApiDialog(viewModel: AccountViewModel, onDismiss: () -> Unit) {
 
     AlertDialog(
         onDismissRequest = if (isProcessing) ({}) else onDismiss,
-        title = { Text(if (isProcessing) "Validation..." else "Nouveau Compte Enigma") },
+        title = { Text(if (isProcessing) "Validation..." else "Nouveau Serveur Enigma") },
         containerColor = Color(0xFF1A1A1A),
         titleContentColor = Color.White,
         textContentColor = Color.White,
@@ -1205,7 +1192,7 @@ fun AddEnigmaApiDialog(viewModel: AccountViewModel, onDismiss: () -> Unit) {
                 } else {
                     TvTextField(value = name, onValueChange = { name = it }, label = "Nom")
                     Spacer(Modifier.height(8.dp))
-                    TvTextField(value = host, onValueChange = { host = it }, label = "URL du serveur")
+                    TvTextField(value = host, onValueChange = { host = it }, label = "URL du serveur (ex : http://serveur:8080)")
                     Spacer(Modifier.height(8.dp))
                     TvTextField(value = user, onValueChange = { user = it }, label = "Utilisateur")
                     Spacer(Modifier.height(8.dp))
@@ -1224,11 +1211,10 @@ fun AddEnigmaApiDialog(viewModel: AccountViewModel, onDismiss: () -> Unit) {
                     onDismiss() 
                 }) { Text("Terminer") }
             } else if (uiState !is AccountUiState.LoadingAccounts) {
-                ScaledButton(onClick = { 
-                    if (name.isNotBlank() && host.isNotBlank() && user.isNotBlank() && pass.isNotBlank()) {
-                        // On force webPort à "API" pour signaler au ViewModel d'ajouter /enigma2.php si besoin
-                        viewModel.addEnigmaAccount(name, host, "API", "8001", user, pass, false)
-                    }
+                ScaledButton(onClick = {
+                    // Serveur de fournisseur : le modèle vérifie les champs et affiche ce qui manque
+                    // (avant : rien ne se passait si un champ était vide, et une IP donnait « IP:API »)
+                    viewModel.addEnigmaAccount(name, host, "", "", user, pass, false, serveur = true)
                 }) { Text("Ajouter") }
             }
         },

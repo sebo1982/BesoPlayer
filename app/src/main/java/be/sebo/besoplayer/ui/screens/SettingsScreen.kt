@@ -59,6 +59,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import be.sebo.besoplayer.util.DeviceUtils
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
@@ -80,13 +89,15 @@ fun SettingsScreen(
     val isTraktLoggedIn by viewModel.isTraktLoggedIn.collectAsStateWithLifecycle(false)
     val traktHasKey by viewModel.traktHasClientCredentials.collectAsStateWithLifecycle(false)
     val traktKeyHint by viewModel.traktClientIdHint.collectAsStateWithLifecycle(null)
+    val traktHasCustomKey by viewModel.traktHasCustomKey.collectAsStateWithLifecycle(false)
     val traktDeviceCode by viewModel.traktDeviceCode.collectAsStateWithLifecycle()
     val traktQrCode by viewModel.traktQrCode.collectAsStateWithLifecycle()
     val syncQrCode by viewModel.syncQrCode.collectAsStateWithLifecycle()
     val isBesoLinkServerActive by viewModel.isBesoLinkServerActive.collectAsStateWithLifecycle(false)
     val pendingBackupData by viewModel.pendingBackupData.collectAsStateWithLifecycle()
     val availableLocalBackups by viewModel.availableLocalBackups.collectAsStateWithLifecycle()
-    val tmdbApiKey by viewModel.tmdbApiKey.collectAsStateWithLifecycle(null)
+    // Clé TMDB personnelle seulement (la clé intégrée à BesoPlayer ne s'affiche jamais).
+    val tmdbCustomKey by viewModel.tmdbCustomKey.collectAsStateWithLifecycle(null)
     val defaultPlayer by viewModel.defaultPlayer.collectAsStateWithLifecycle("internal")
     val defaultAudioLang by viewModel.defaultAudioLang.collectAsStateWithLifecycle("system")
     val defaultVideoLang by viewModel.defaultVideoLang.collectAsStateWithLifecycle("system")
@@ -857,7 +868,26 @@ fun SettingsScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("Trakt.tv", style = MaterialTheme.typography.titleSmall, color = Color.White)
-                                    if (!traktHasKey) {
+                                    // Avec la clé intégrée à BesoPlayer, on se connecte directement ; la saisie d'une
+                                    // clé personnelle reste possible derrière « Utiliser ma propre clé Trakt ».
+                                    var traktClePerso by remember { mutableStateOf(false) }
+                                    // Code QR dans une fenêtre au-dessus des réglages (FenetreCodeTrakt, 23/11/2026).
+                                    var traktFenetre by remember { mutableStateOf(false) }
+                                    var traktAttenteConnexion by remember { mutableStateOf(false) }
+                                    val traktFocusDeconnexion = remember { FocusRequester() }
+                                    // Connexion validée : la fenêtre se ferme et le bouton « Connexion rapide » disparaît.
+                                    // Sur la télé, le curseur passe sur « Se déconnecter » au lieu de se perdre.
+                                    LaunchedEffect(isTraktLoggedIn) {
+                                        if (isTraktLoggedIn && traktAttenteConnexion) {
+                                            traktAttenteConnexion = false
+                                            traktFenetre = false
+                                            if (isTv) {
+                                                kotlinx.coroutines.delay(100)
+                                                runCatching { traktFocusDeconnexion.requestFocus() }
+                                            }
+                                        }
+                                    }
+                                    if (!traktHasKey || (traktClePerso && !traktHasCustomKey)) {
                                         TextButton(
                                             onClick = {
                                                 val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://trakt.tv/oauth/applications/new"))
@@ -881,25 +911,50 @@ fun SettingsScreen(
                                         var newTraktSecret by remember { mutableStateOf("") }
                                         TvTextField(value = newTraktId, onValueChange = { newTraktId = it.trim() }, label = "Identifiant client Trakt (Client ID)", modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next))
                                         TvTextField(value = newTraktSecret, onValueChange = { newTraktSecret = it.trim() }, label = "Secret client Trakt (Client Secret)", modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done))
-                                        ScaledButton(onClick = { viewModel.saveTraktClientCredentials(newTraktId, newTraktSecret); newTraktId = ""; newTraktSecret = "" }, enabled = newTraktId.length > 20 && newTraktSecret.length > 20, modifier = Modifier.fillMaxWidth()) { Text("Valider la clé") }
+                                        ScaledButton(onClick = { viewModel.saveTraktClientCredentials(newTraktId, newTraktSecret); newTraktId = ""; newTraktSecret = ""; traktClePerso = false }, enabled = newTraktId.length > 20 && newTraktSecret.length > 20, modifier = Modifier.fillMaxWidth()) { Text("Valider la clé") }
+                                        if (traktHasKey) {
+                                            TextButton(onClick = { traktClePerso = false; newTraktId = ""; newTraktSecret = "" }, modifier = Modifier.fillMaxWidth()) { Text("Annuler") }
+                                        }
                                     } else {
-                                        Text("Clé active : ••${traktKeyHint ?: ""} ✅", color = Color.Green, style = MaterialTheme.typography.bodySmall)
-                                        ScaledButton(onClick = { viewModel.clearTraktClientCredentials() }, modifier = Modifier.fillMaxWidth()) { Text("Supprimer la clé") }
+                                        if (traktHasCustomKey) {
+                                            Text("Clé personnelle active : ••${traktKeyHint ?: ""} ✅", color = Color.Green, style = MaterialTheme.typography.bodySmall)
+                                            ScaledButton(onClick = { viewModel.clearTraktClientCredentials() }, modifier = Modifier.fillMaxWidth()) {
+                                                Text(if (viewModel.traktHasBuiltInKey) "Revenir à la clé de BesoPlayer" else "Supprimer la clé")
+                                            }
+                                        }
                                         if (isTraktLoggedIn) {
                                             Text("Connecté ✅", color = Color.Green, style = MaterialTheme.typography.bodySmall)
-                                            ScaledButton(onClick = { viewModel.logoutFromTrakt() }, modifier = Modifier.fillMaxWidth()) { Text("Se déconnecter") }
+                                            ScaledButton(onClick = { viewModel.logoutFromTrakt() }, modifier = Modifier.fillMaxWidth().focusRequester(traktFocusDeconnexion)) { Text("Se déconnecter") }
                                         } else {
-                                            if (traktDeviceCode == null) {
-                                                ScaledButton(
-                                                    onClick = { viewModel.startTraktDeviceAuth() },
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    shape = RoundedCornerShape(8.dp)
-                                                ) {
-                                                    Icon(Icons.Default.QrCode, null)
-                                                    Spacer(Modifier.width(8.dp))
-                                                    Text("Connexion rapide (QR Code)")
+                                            // Ce bouton reste en place pendant l'attente : à la fermeture de la fenêtre, le curseur
+                                            // de la télé le retrouve, et il rouvre le même code tant que Trakt l'attend.
+                                            ScaledButton(
+                                                onClick = {
+                                                    traktFenetre = true
+                                                    traktAttenteConnexion = true
+                                                    if (traktDeviceCode == null) viewModel.startTraktDeviceAuth()
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(8.dp)
+                                            ) {
+                                                Icon(Icons.Default.QrCode, null)
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(if (traktDeviceCode == null) "Connexion rapide (QR Code)" else "Afficher le code QR")
+                                            }
+                                            val codeTrakt = traktDeviceCode
+                                            if (codeTrakt != null) {
+                                                Text("Code en attente de validation sur Trakt…", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                                                if (traktFenetre) {
+                                                    FenetreCodeTrakt(
+                                                        adresse = codeTrakt.verificationUrl,
+                                                        codeUtilisateur = codeTrakt.userCode,
+                                                        imageCode = traktQrCode,
+                                                        isTv = isTv,
+                                                        onNouveauCode = { viewModel.startTraktDeviceAuth() },
+                                                        onFermer = { traktFenetre = false }
+                                                    )
                                                 }
-
+                                            } else {
                                                 Spacer(Modifier.height(8.dp))
                                                 Text("Ou méthode manuelle :", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
 
@@ -907,76 +962,30 @@ fun SettingsScreen(
                                                 var authCode by remember { mutableStateOf("") }
                                                 TvTextField(value = authCode, onValueChange = { authCode = it.trim() }, label = "2. Coller le code", modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done))
                                                 ScaledButton(onClick = { viewModel.loginToTrakt(authCode) }, enabled = authCode.length > 5, modifier = Modifier.fillMaxWidth()) { Text("3. Valider la connexion") }
-                                            } else {
-                                                Column(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .background(Color.White.copy(alpha = 0.05f), RoundedCornerShape(8.dp))
-                                                        .padding(12.dp),
-                                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    Text("1. Scannez le QR Code ou allez sur :", style = MaterialTheme.typography.bodySmall, color = Color.White)
-                                                    val fullUrl = try {
-                                                        android.net.Uri.parse(traktDeviceCode?.verificationUrl ?: "").buildUpon()
-                                                            .appendQueryParameter("user_code", traktDeviceCode?.userCode ?: "")
-                                                            .build().toString()
-                                                    } catch (e: Exception) {
-                                                        traktDeviceCode?.verificationUrl ?: ""
-                                                    }
-                                                    Text(fullUrl, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
-                                                
-                                                    traktQrCode?.let { code ->
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(180.dp)
-                                                                .background(Color.White)
-                                                                .padding(8.dp),
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            // Fabriqué sur l'appareil (CodeQr) : rien à charger, bords nets.
-                                                            Image(
-                                                                bitmap = remember(code) { code.asImageBitmap() },
-                                                                contentDescription = "QR Code Trakt",
-                                                                filterQuality = androidx.compose.ui.graphics.FilterQuality.None,
-                                                                modifier = Modifier.fillMaxSize()
-                                                            )
-                                                        }
-                                                    }
-                                                
-                                                    Text("2. Entrez le code suivant :", style = MaterialTheme.typography.bodySmall, color = Color.White)
-                                                    Surface(
-                                                        color = MaterialTheme.colorScheme.primaryContainer,
-                                                        shape = RoundedCornerShape(4.dp)
-                                                    ) {
-                                                        Text(
-                                                            text = traktDeviceCode?.userCode ?: "",
-                                                            style = MaterialTheme.typography.headlineMedium,
-                                                            fontWeight = FontWeight.Bold,
-                                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                                        )
-                                                    }
-                                                
-                                                    LinearProgressIndicator(
-                                                        modifier = Modifier.fillMaxWidth().height(2.dp).padding(top = 8.dp),
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
-                                                    Text("En attente de validation...", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
-                                                
-                                                    TextButton(onClick = { viewModel.startTraktDeviceAuth() }) {
-                                                        Text("Générer un nouveau code")
-                                                    }
-                                                }
+                                            }
+                                        }
+                                        if (!traktHasCustomKey && !isTraktLoggedIn && traktDeviceCode == null) {
+                                            TextButton(onClick = { traktClePerso = true }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
+                                                Text("Utiliser ma propre clé Trakt", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                                             }
                                         }
                                     }
                                 }
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("TheMovieDB (TMDB)", style = MaterialTheme.typography.titleSmall, color = Color.White)
-                                    if (!tmdbApiKey.isNullOrBlank()) {
-                                        Text("Clé active : ••${tmdbApiKey!!.takeLast(4)} ✅", color = Color.Green, style = MaterialTheme.typography.bodySmall)
-                                        ScaledButton(onClick = { viewModel.clearTmdbApiKey() }, modifier = Modifier.fillMaxWidth()) { Text("Supprimer la clé") }
+                                    // Avec la clé intégrée à BesoPlayer, rien à saisir ; une clé personnelle reste possible
+                                    // derrière « Utiliser ma propre clé TMDB ».
+                                    var tmdbClePerso by remember { mutableStateOf(false) }
+                                    if (!tmdbCustomKey.isNullOrBlank()) {
+                                        Text("Clé personnelle active : ••${tmdbCustomKey!!.takeLast(4)} ✅", color = Color.Green, style = MaterialTheme.typography.bodySmall)
+                                        ScaledButton(onClick = { viewModel.clearTmdbApiKey() }, modifier = Modifier.fillMaxWidth()) {
+                                            Text(if (viewModel.tmdbHasBuiltInKey) "Revenir à la clé de BesoPlayer" else "Supprimer la clé")
+                                        }
+                                    } else if (viewModel.tmdbHasBuiltInKey && !tmdbClePerso) {
+                                        Text("Affiches, fiches et tendances actives ✅", color = Color.Green, style = MaterialTheme.typography.bodySmall)
+                                        TextButton(onClick = { tmdbClePerso = true }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
+                                            Text("Utiliser ma propre clé TMDB", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                                        }
                                     } else {
                                         TextButton(
                                             onClick = { 
@@ -998,7 +1007,10 @@ fun SettingsScreen(
                                         }
                                         var newKey by remember { mutableStateOf("") }
                                         TvTextField(value = newKey, onValueChange = { newKey = it.trim() }, label = "Clé API TMDB", modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done))
-                                        ScaledButton(onClick = { viewModel.saveTmdbApiKey(newKey); newKey = "" }, enabled = newKey.length > 20, modifier = Modifier.fillMaxWidth()) { Text("Valider la clé") }
+                                        ScaledButton(onClick = { viewModel.saveTmdbApiKey(newKey); newKey = ""; tmdbClePerso = false }, enabled = newKey.length > 20, modifier = Modifier.fillMaxWidth()) { Text("Valider la clé") }
+                                        if (viewModel.tmdbHasBuiltInKey) {
+                                            TextButton(onClick = { tmdbClePerso = false; newKey = "" }, modifier = Modifier.fillMaxWidth()) { Text("Annuler") }
+                                        }
                                     }
                                 }
                             }
@@ -1847,6 +1859,162 @@ private fun SettingsFolder(
                 exit = shrinkVertically() + fadeOut()
             ) {
                 content()
+            }
+        }
+    }
+}
+
+/**
+ * Connexion Trakt par code QR, dans une fenêtre au-dessus des réglages (23/11/2026). Sébastien : « Ne pourrait-il
+ * pas s'ouvrir comme un popup qu'on enlèverait avec un simple appui sur retour ». Sur la télé (960 x 540 points),
+ * le code était dessiné au bas d'une longue liste : il fallait jouer des flèches pour le voir en entier.
+ * Ici il prend toute la hauteur de l'écran, à côté des explications.
+ * Fermer (Retour) cache seulement la fenêtre : l'appli attend toujours la validation sur Trakt jusqu'à
+ * l'expiration du code (PlayerViewModel l'efface alors), et le bouton des réglages rouvre le même code.
+ */
+@Composable
+private fun FenetreCodeTrakt(
+    adresse: String,
+    codeUtilisateur: String,
+    imageCode: android.graphics.Bitmap?,
+    isTv: Boolean,
+    onNouveauCode: () -> Unit,
+    onFermer: () -> Unit
+) {
+    val context = LocalContext.current
+    val focusFermer = remember { FocusRequester() }
+    // Page d'activation avec le code déjà rempli : la même adresse que celle du code QR.
+    val adresseComplete = remember(adresse, codeUtilisateur) {
+        try {
+            android.net.Uri.parse(adresse).buildUpon().appendQueryParameter("user_code", codeUtilisateur).build().toString()
+        } catch (e: Exception) {
+            adresse
+        }
+    }
+    val adresseCourte = adresse.removePrefix("https://").removePrefix("http://").removeSuffix("/")
+    Dialog(
+        onDismissRequest = onFermer,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        if (isTv) {
+            // Curseur sur « Fermer » à l'ouverture : un OK par mégarde ferme sans changer de code.
+            LaunchedEffect(Unit) {
+                kotlinx.coroutines.delay(100)
+                runCatching { focusFermer.requestFocus() }
+            }
+        }
+        Surface(
+            modifier = (if (isTv) Modifier.fillMaxSize().padding(24.dp) else Modifier.fillMaxWidth().padding(16.dp))
+                // Retour ferme d'un seul appui, au relâchement comme toute fenêtre Android. Sans cela, Compose peut se
+                // servir du premier appui pour faire sortir le curseur du bouton (« sortie ») au lieu de fermer.
+                .onPreviewKeyEvent { e ->
+                    if (e.key == Key.Back || e.key == Key.Escape) {
+                        if (e.type == KeyEventType.KeyUp) onFermer()
+                        true
+                    } else {
+                        false
+                    }
+                },
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xFF141414),
+            contentColor = Color.White
+        ) {
+            BoxWithConstraints(modifier = Modifier.padding(20.dp), contentAlignment = Alignment.Center) {
+                val paysage = maxWidth > maxHeight
+                // Télé : environ 420 points de côté sur 540, soit près de 80 % de la hauteur de l'écran.
+                val cote = if (paysage) minOf(maxHeight, maxWidth * 0.48f, 420.dp) else minOf(maxWidth, 320.dp)
+                val codeQr: @Composable () -> Unit = {
+                    Box(
+                        modifier = Modifier
+                            .size(cote)
+                            .background(Color.White, RoundedCornerShape(8.dp))
+                            .padding(cote / 24),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (imageCode != null) {
+                            // Fabriqué sur l'appareil (CodeQr) : rien à charger, bords nets.
+                            Image(
+                                bitmap = remember(imageCode) { imageCode.asImageBitmap() },
+                                contentDescription = "Code QR de connexion Trakt",
+                                filterQuality = androidx.compose.ui.graphics.FilterQuality.None,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            CircularProgressIndicator(color = Color.Black)
+                        }
+                    }
+                }
+                val explications: @Composable ColumnScope.() -> Unit = {
+                    Text(
+                        "Connexion à Trakt",
+                        style = if (isTv) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        if (isTv) "1. Scannez ce code avec votre téléphone." else "1. Scannez ce code depuis un autre appareil, ou ouvrez la page Trakt.",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Text("2. Ou allez sur $adresseCourte et entrez ce code :", style = MaterialTheme.typography.bodyLarge)
+                    Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(6.dp)) {
+                        Text(
+                            text = codeUtilisateur,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("En attente de validation sur Trakt…", style = MaterialTheme.typography.bodyMedium, color = Color.Gray)
+                    }
+                    if (!isTv) {
+                        ScaledButton(
+                            onClick = {
+                                try {
+                                    context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(adresseComplete)))
+                                } catch (e: Exception) {
+                                    android.util.Log.w("TraktAuth", "Page d'activation impossible à ouvrir", e)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Ouvrir la page Trakt")
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ScaledButton(onClick = onFermer, modifier = Modifier.focusRequester(focusFermer)) { Text("Fermer") }
+                        ScaledOutlinedButton(onClick = onNouveauCode) { Text("Nouveau code") }
+                    }
+                    if (isTv) {
+                        Text(
+                            "Touche Retour pour fermer. Une fois le code validé sur le téléphone, la connexion se fait même fenêtre fermée.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.Gray
+                        )
+                    }
+                }
+                if (paysage) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(32.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        codeQr()
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) { explications() }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        codeQr()
+                        explications()
+                    }
+                }
             }
         }
     }

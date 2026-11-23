@@ -721,10 +721,12 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
             }
         }
 
-        // Barre du lecteur du téléphone, sur tous les menus... sauf la télécommande, qui a sa propre carte de
-        // lecture de la télé au même endroit : les deux se superposaient (capture de Sébastien, 20/11/2026)
+        // Barre du lecteur du téléphone : seulement par-dessus la vidéo, plus par-dessus les listes, comme sur la télé
+        // (Sébastien, 23/11/2026 : « la barre de lecture reste au premier plan lorsque je me balade dans les menus
+        // durant la radio »). Retour depuis une liste la ramène, la lecture continuant. Jamais sur la télécommande,
+        // qui a sa propre carte de lecture de la télé au même endroit (capture de Sébastien, 20/11/2026).
         AnimatedVisibility(
-            visible = isMenuVisible && currentChannel != null && !isInPip && currentScreen != Screen.REMOTE_CONTROL,
+            visible = isMenuVisible && !isMenuContentVisible && currentChannel != null && !isInPip && currentScreen != Screen.REMOTE_CONTROL,
             enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically(),
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp)
         ) {

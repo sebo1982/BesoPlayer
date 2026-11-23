@@ -28,6 +28,7 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import be.sebo.besoplayer.data.parser.M3UParser
 import be.sebo.besoplayer.util.MessageErreur
+import be.sebo.besoplayer.util.AdresseEnigma
 
 @HiltViewModel
 class AccountViewModel @Inject constructor(
@@ -771,6 +772,11 @@ class AccountViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Ajoute une connexion Enigma. [serveur] = vrai : serveur d'un fournisseur (enigma2.php, identifiant et mot de
+     * passe) ; faux : décodeur Enigma2 avec ses ports (adresses construites par [AdresseEnigma]).
+     * Une adresse qui contient « enigma2.php » est toujours un serveur.
+     */
     fun addEnigmaAccount(
         name: String,
         host: String,
@@ -778,11 +784,25 @@ class AccountViewModel @Inject constructor(
         streamPort: String,
         user: String,
         pass: String,
-        useTranscoding: Boolean
+        useTranscoding: Boolean,
+        serveur: Boolean = false
     ) {
-        if (name.isBlank() || host.isBlank()) {
-            _uiState.value = AccountUiState.Error("Nom et IP obligatoires")
+        if (name.isBlank()) {
+            _uiState.value = AccountUiState.Error("Nom obligatoire")
             return
+        }
+        val isApi = serveur || AdresseEnigma.estServeur(host)
+        if (isApi && (user.isBlank() || pass.isBlank())) {
+            _uiState.value = AccountUiState.Error("Utilisateur et mot de passe obligatoires pour un serveur Enigma")
+            return
+        }
+        val adresses = when (val r = if (isApi) AdresseEnigma.serveur(host, user, pass)
+                                     else AdresseEnigma.decodeur(host, webPort, streamPort, useTranscoding)) {
+            is AdresseEnigma.Resultat.Erreur -> {
+                _uiState.value = AccountUiState.Error(r.message)
+                return
+            }
+            is AdresseEnigma.Resultat.Ok -> r
         }
 
         viewModelScope.launch(Dispatchers.IO) {
@@ -790,42 +810,11 @@ class AccountViewModel @Inject constructor(
             startValidation(listOf("Connexion au serveur", "Vérification API"))
             try {
                 updateStep("Connexion au serveur", StepStatus.LOADING)
-                
-                val isApi = host.contains("enigma2.php") || !webPort.equals("80") && !webPort.equals("8080") && host.startsWith("http")
-                var cleanHost = host.removeSuffix("/")
-                if (!isApi && !cleanHost.startsWith("http")) {
-                    cleanHost = "http://$cleanHost"
-                }
-                
-                // Si c'est une API mais que l'utilisateur n'a pas mis le script .php
-                if (isApi && !cleanHost.contains("enigma2.php")) {
-                    cleanHost = if (cleanHost.endsWith("/")) "${cleanHost}enigma2.php" else "$cleanHost/enigma2.php"
-                }
-                
-                val enigmaUrl = if (isApi) {
-                    cleanHost
-                } else {
-                    val justHost = host.removePrefix("http://").removePrefix("https://").removeSuffix("/")
-                    val port = webPort.ifBlank { "80" }
-                    val sPort = streamPort.ifBlank { "8001" }
-                    Uri.Builder()
-                        .scheme("enigma2")
-                        .encodedAuthority("$justHost:$port")
-                        .appendQueryParameter("streamPort", sPort)
-                        .appendQueryParameter("transcode", useTranscoding.toString())
-                        .build()
-                        .toString()
-                }
 
+                val enigmaUrl = adresses.urlCompte
                 // Test de connexion
-                val testUrl = if (isApi) {
-                    "$cleanHost?username=$user&password=$pass&type=get_live_categories"
-                } else {
-                    val justHost = host.removePrefix("http://").removePrefix("https://").removeSuffix("/")
-                    val port = webPort.ifBlank { "80" }
-                    "http://$justHost:$port/web/deviceinfo"
-                }
-                
+                val testUrl = adresses.urlTest
+
                 val client = OkHttpClient.Builder()
                     .connectTimeout(15, TimeUnit.SECONDS)
                     .addInterceptor { chain ->
@@ -887,17 +876,17 @@ class AccountViewModel @Inject constructor(
         return "$baseUrl/web/services.m3u"
     }
 
-    fun updateEnigmaAccount(id: Long, name: String, host: String, webPort: String, streamPort: String, user: String, pass: String, useTranscoding: Boolean) {
+    /**
+     * Modifie un décodeur Enigma2. Rend le message d'erreur si la saisie est invalide (rien n'est enregistré),
+     * sinon null : la fenêtre se ferme seulement dans ce cas.
+     */
+    fun updateEnigmaAccount(id: Long, name: String, host: String, webPort: String, streamPort: String, user: String, pass: String, useTranscoding: Boolean): String? {
+        if (name.isBlank()) return "Nom obligatoire"
+        val enigmaUrl = when (val r = AdresseEnigma.decodeur(host, webPort, streamPort, useTranscoding)) {
+            is AdresseEnigma.Resultat.Erreur -> return r.message
+            is AdresseEnigma.Resultat.Ok -> r.urlCompte
+        }
         viewModelScope.launch(Dispatchers.IO) {
-            val cleanHost = host.removePrefix("http://").removePrefix("https://").removeSuffix("/")
-            val enigmaUrl = Uri.Builder()
-                .scheme("enigma2")
-                .encodedAuthority("$cleanHost:${webPort.ifBlank { "80" }}")
-                .appendQueryParameter("streamPort", streamPort.ifBlank { "8001" })
-                .appendQueryParameter("transcode", useTranscoding.toString())
-                .build()
-                .toString()
-                
             repository.getAccountById(id)?.let {
                 repository.updateAccount(it.copy(
                     name = name,
@@ -908,6 +897,27 @@ class AccountViewModel @Inject constructor(
                 _uiState.value = AccountUiState.Success("Compte Enigma2 mis à jour")
             }
         }
+        return null
+    }
+
+    /**
+     * Modifie un serveur Enigma de fournisseur (enigma2.php) : son adresse reste celle d'un serveur.
+     * Avant le 22/11/2026, la fenêtre des décodeurs le réécrivait en enigma2://… et le cassait.
+     */
+    fun updateEnigmaServeur(id: Long, name: String, url: String, user: String, pass: String): String? {
+        if (name.isBlank()) return "Nom obligatoire"
+        if (user.isBlank() || pass.isBlank()) return "Utilisateur et mot de passe obligatoires"
+        val adresse = when (val r = AdresseEnigma.serveur(url, user, pass)) {
+            is AdresseEnigma.Resultat.Erreur -> return r.message
+            is AdresseEnigma.Resultat.Ok -> r.urlCompte
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.getAccountById(id)?.let {
+                repository.updateAccount(it.copy(name = name, url = adresse, username = user, password = pass))
+                _uiState.value = AccountUiState.Success("Serveur Enigma mis à jour")
+            }
+        }
+        return null
     }
 
     // ============ HELPERS ============

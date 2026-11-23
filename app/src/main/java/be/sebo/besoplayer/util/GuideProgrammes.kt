@@ -72,8 +72,13 @@ object GuideProgrammes {
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
 
-    /** Clé d'une chaîne dans le guide : son identifiant tvg-id, sinon son nom. */
-    fun cleCanal(item: PlaylistItem): String = item.tvgId ?: item.title
+    /**
+     * Clé d'une chaîne dans le guide : son identifiant tvg-id, sinon son nom sans l'émission qu'un serveur
+     * Enigma y colle (« |FR| TF1 HD [10:00 - 10:55] + 34.6 min … », 23/11/2026, util/NomChaine).
+     * Un identifiant vide (portail sans xmltv_id) ne compte pas : le nom prend le relais.
+     */
+    fun cleCanal(item: PlaylistItem): String =
+        item.tvgId?.takeIf { it.isNotBlank() } ?: NomChaine.sansEmission(item.title)
 
     /** Programmes d'une chaîne : par sa clé, puis par son nom, puis par son nom simplifié. */
     fun programmesPour(item: PlaylistItem, donnees: Map<String, List<EpgProgram>>): List<EpgProgram> =

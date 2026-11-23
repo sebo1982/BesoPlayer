@@ -9,6 +9,7 @@ import be.sebo.besoplayer.data.model.EpgProgram
 import be.sebo.besoplayer.data.model.EpgSource
 import be.sebo.besoplayer.data.model.EpgChannelMapping
 import be.sebo.besoplayer.util.CacheManager
+import be.sebo.besoplayer.util.NomChaine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -38,41 +39,8 @@ class EpgRepository @Inject constructor(
 
     val allSources: Flow<List<EpgSource>> = epgSourceDao.getAllSources()
 
-    companion object {
-        private val REGEX_ACCOUNT_PREFIX = Regex("""^\[.*?]\s*""")
-        private val REGEX_COUNTRY_PREFIX = Regex("""^[a-z]{2,3}\s*[:|\\-]\s*""")
-        private val REGEX_SPACES = Regex("""\s+""")
-        private val REGEX_SEPARATORS = Regex("""[:\-|]""")
-        private val REGEX_NON_ALPHANUM = Regex("""[^a-z0-9]""")
-    }
-
-    private fun normalizeName(name: String): String {
-        var n = name.lowercase().trim()
-        
-        // Supprimer les préfixes de compte [NOM]
-        n = REGEX_ACCOUNT_PREFIX.replace(n, "")
-
-        // Supprimer les préfixes de pays courants (ex: "FR:", "FR |", etc.)
-        n = REGEX_COUNTRY_PREFIX.replace(n, "")
-        
-        // Supprimer les espaces et caractères spéciaux
-        n = REGEX_SPACES.replace(n, "")
-        n = REGEX_SEPARATORS.replace(n, "")
-        
-        // Supprimer les suffixes de qualité
-        val is4k = n.contains("4k") || n.contains("uhd")
-        n = n.replace("fhd", "")
-             .replace("hd", "")
-             .replace("sd", "")
-             .replace("hevc", "")
-             .replace("4k", "")
-             .replace("uhd", "")
-             .replace("1080p", "")
-             .replace("720p", "")
-        
-        val base = REGEX_NON_ALPHANUM.replace(n, "")
-        return if (is4k) "${base}_4k" else base
-    }
+    // Préfixe de compte, de pays (« |FR| » compris depuis le 23/11/2026), espaces, qualité : util/NomChaine, testé.
+    private fun normalizeName(name: String): String = NomChaine.normaliserPourGuide(name)
 
     suspend fun refreshAllEnabledSources(force: Boolean = false) = withContext(Dispatchers.IO) {
         loadMappingsIntoMemory()

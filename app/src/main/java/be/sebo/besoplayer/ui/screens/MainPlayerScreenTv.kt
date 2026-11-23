@@ -76,7 +76,9 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
     val workMessage by viewModel.workMessage.collectAsStateWithLifecycle()
     val screenStatuses by viewModel.screenStatuses.collectAsStateWithLifecycle()
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()
-    
+    // Film ou épisode gardé en pause sous les menus (touche retour, RetourEnPause, 22/11/2026)
+    val menusSurVideoEnPause by viewModel.menusSurVideoEnPause.collectAsStateWithLifecycle()
+
     val isLoading = playerState is PlayerUIState.Loading
 
     var showAddRadioDialog by remember { mutableStateOf(false) }
@@ -146,6 +148,20 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
         }
     }
 
+    // Fiche d'un film ou d'une série, ou recherche globale, dessinée par-dessus le menu et le contenu : rien en
+    // dessous ne doit prendre le curseur. Sébastien, 22/11/2026 : « lorsqu'un épisode est fini et qu'on retourne sur
+    // la vignette », perte du curseur. À la fin d'un épisode lancé depuis une fiche, stopPlayback rouvre la fiche ET
+    // réaffiche le menu : l'écran du dessous, recréé, redemande le curseur pour sa dernière ligne (ChannelListScreen,
+    // 200 à 350 ms) ou sa première carte (HomeDashboard, 300 ms), après la fiche (200 ms) : le curseur partait sous
+    // la fiche, invisible. « canFocus = false » ne suffisait pas : Compose (1.12.1, fetchFocusProperties) ne
+    // l'applique qu'au cadre de l'écran, pas à ses lignes. La règle d'entrée, elle, est consultée pour toute demande
+    // venue d'un élément intérieur (FocusTransactions.performCustomRequestFocus) et pour les flèches : on l'y refuse.
+    val ficheParDessus = { viewModel.selectedMediaDetail.value != null || viewModel.isGlobalSearchOpen.value }
+    val refuserSousLaFiche: androidx.compose.ui.focus.FocusEnterExitScope.(String) -> Unit = { ou ->
+        Log.w("TV", "Curseur : demande sous la fiche refusée ($ou)")
+        cancelFocusChange()
+    }
+
     // Minuteur d'inactivité pour cacher les contrôles
     LaunchedEffect(isMenuVisible, isMenuContentVisible, currentChannel, currentScreen, isImeActive) {
         if (isMenuVisible && !isMenuContentVisible && currentChannel != null 
@@ -176,6 +192,8 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
     fun ramenerCurseur() {
         scope.launch {
             kotlinx.coroutines.delay(50)
+            // Fiche ou recherche par-dessus : c'est elle qui a le curseur, pas le menu caché dessous
+            if (ficheParDessus()) return@launch
             val entree = menuFocusRequesters[entreeMenu.retour(currentScreen)]
             try { entree?.requestFocus() } catch (_: Exception) { return@launch }
             kotlinx.coroutines.delay(80)
@@ -213,8 +231,18 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
 
     // Taille de la fenêtre, pour savoir si l'élément qui a le curseur est bien à l'écran
     val vueAndroid = androidx.compose.ui.platform.LocalView.current
+    // Retour d'Android (BackHandler), appelé par la racine pour la touche retour de la télécommande (22/11/2026)
+    val retourAndroid = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
 
     BackHandler(enabled = true) {
+        // Fiche ou recherche ouverte : le curseur passe d'abord sur la racine (invisible), puis la fiche se ferme.
+        // Sinon le bouton de la fiche disparaît avec le curseur, Compose le lâche (FocusTargetNode.onDetach), la
+        // racine le reprend en différé et le filet ramenerCurseur repasse par le menu : constaté le 22/11/2026 à
+        // 18:58, retour sur « L'Odyssée » au lieu de la vignette d'où venait la fiche. Depuis la racine, la règle
+        // d'entrée de l'écran (insister, plus bas) remet le curseur sur la vignette ou la ligne de départ.
+        if (ficheParDessus()) {
+            try { rootFocusRequester.requestFocus() } catch (_: Exception) {}
+        }
         val handled = viewModel.handleBack()
         if (!handled) {
             if (currentScreen == Screen.HOME) {
@@ -227,8 +255,10 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
             // (un seul essai après 200 ms laissait parfois le curseur nulle part, voir PassageCurseur)
             scope.launch {
                 delay(200)
+                // Retour qui rouvre une fiche (vidéo arrêtée sur l'accueil, lancée depuis une fiche) : la fiche
+                // garde le curseur, on n'insiste pas vers le contenu caché dessous (22/11/2026)
                 be.sebo.besoplayer.util.PassageCurseur.insister(
-                    aLeFocus = { focusContenu.actif },
+                    aLeFocus = { focusContenu.actif || ficheParDessus() },
                     demander = { contentFocusRequester.requestFocus() }
                 )
             }
@@ -261,7 +291,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
             // puis dans le contenu (21/11/2026, PassageCurseur).
             .onFocusChanged { etat ->
                 if (etat.isFocused) {
-                    val menuAffiche = isSplitMode || (isMenuVisible && isMenuContentVisible)
+                    val menuAffiche = (isSplitMode || (isMenuVisible && isMenuContentVisible)) && !ficheParDessus()
                     Log.w("TV", "Curseur : racine${if (menuAffiche) ", menu affiché : je le ramène" else ""}")
                     if (menuAffiche) ramenerCurseur()
                 }
@@ -269,9 +299,76 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
             .focusRequester(rootFocusRequester)
             .focusable()
             .onKeyEvent { event ->
+                // Touche retour : Compose (1.12.1, FocusInteropUtils : Key.Back -> FocusDirection.Exit) s'en sert
+                // d'abord pour « sortir » de l'élément qui a le curseur, vers le premier parent sélectionnable, ici
+                // cette racine invisible. La touche était alors avalée : sur une fiche, le premier retour perdait le
+                // curseur sans fermer la fiche, il en fallait un second (constaté sur la Bravia le 22/11/2026 à
+                // 18:46, journal « Curseur : racine »). Dans les listes, il faisait sauter le curseur au menu.
+                // On la garde donc ici et on la passe à Android au relâchement : le BackHandler le plus récent
+                // (recherche, médias locaux, liste, sinon handleBack) la traite au premier appui, comme sur téléphone.
+                if (event.key == Key.Back && retourAndroid != null) {
+                    if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
+                        retourAndroid.onBackPressed()
+                    }
+                    return@onKeyEvent true
+                }
+                // Touches de lecture de la télécommande : traitées ici une seule fois, au relâchement, et leur APPUI est
+                // gardé aussi. Avant, Android passait l'appui au service de lecture (Media3 agit à l'appui) : la touche
+                // agissait deux fois, pause puis reprise aussitôt, avance rapide = épisode suivant (Sébastien,
+                // 22/11/2026, voir TouchesLecture). La télécommande du téléphone, elle, commande le lecteur directement.
+                val toucheLecture = when (event.key) {
+                    Key.MediaPlay -> be.sebo.besoplayer.util.TouchesLecture.Touche.LECTURE
+                    Key.MediaPause -> be.sebo.besoplayer.util.TouchesLecture.Touche.PAUSE
+                    Key.MediaPlayPause -> be.sebo.besoplayer.util.TouchesLecture.Touche.LECTURE_PAUSE
+                    Key.MediaStop -> be.sebo.besoplayer.util.TouchesLecture.Touche.STOP
+                    Key.MediaPrevious -> be.sebo.besoplayer.util.TouchesLecture.Touche.PRECEDENT
+                    Key.MediaRewind -> be.sebo.besoplayer.util.TouchesLecture.Touche.RETOUR_RAPIDE
+                    Key.MediaNext -> be.sebo.besoplayer.util.TouchesLecture.Touche.SUIVANT
+                    Key.MediaFastForward -> be.sebo.besoplayer.util.TouchesLecture.Touche.AVANCE_RAPIDE
+                    else -> null
+                }
+                if (toucheLecture != null) {
+                    val video = currentChannel
+                    val fiche = ficheParDessus()
+                    if (!be.sebo.besoplayer.util.TouchesLecture.traitee(toucheLecture, video != null, fiche)) {
+                        return@onKeyEvent false
+                    }
+                    // Appui (et répétitions d'une touche tenue) : gardé, pour que le service de lecture ne le rejoue pas
+                    if (event.type != KeyEventType.KeyUp) return@onKeyEvent true
+                    val geste = be.sebo.besoplayer.util.TouchesLecture.geste(
+                        toucheLecture,
+                        videoChargee = video != null,
+                        navigable = video != null && be.sebo.besoplayer.util.PositionDepart.garderPosition(video),
+                        lectureDemandee = exoPlayer.playWhenReady,
+                        ficheOuverte = fiche
+                    )
+                    Log.w("TV", "Touche de lecture : $toucheLecture -> $geste")
+                    when (geste) {
+                        be.sebo.besoplayer.util.TouchesLecture.Geste.LIRE -> exoPlayer.play()
+                        be.sebo.besoplayer.util.TouchesLecture.Geste.METTRE_EN_PAUSE -> exoPlayer.pause()
+                        be.sebo.besoplayer.util.TouchesLecture.Geste.ARRETER -> viewModel.stopAndShowMenu()
+                        be.sebo.besoplayer.util.TouchesLecture.Geste.SUIVANT -> viewModel.playNext()
+                        be.sebo.besoplayer.util.TouchesLecture.Geste.PRECEDENT_OU_DEBUT -> {
+                            val maintenant = System.currentTimeMillis()
+                            if (maintenant - lastPreviousPressTime < 500) viewModel.playPrevious() else exoPlayer.seekTo(0)
+                            lastPreviousPressTime = maintenant
+                        }
+                        be.sebo.besoplayer.util.TouchesLecture.Geste.AVANCER -> {
+                            exoPlayer.seekForward() // 10 s (PlayerModule), sans dépasser la fin
+                            if (!isMenuVisible) viewModel.showMenu() // la barre montre la nouvelle position
+                        }
+                        be.sebo.besoplayer.util.TouchesLecture.Geste.RECULER -> {
+                            exoPlayer.seekBack() // 10 s, sans passer sous zéro
+                            if (!isMenuVisible) viewModel.showMenu()
+                        }
+                        be.sebo.besoplayer.util.TouchesLecture.Geste.GARDER,
+                        be.sebo.besoplayer.util.TouchesLecture.Geste.RIEN -> {}
+                    }
+                    return@onKeyEvent true
+                }
                 if (event.type == KeyEventType.KeyUp) {
                     when (event.key) {
-                        Key.DirectionCenter, 
+                        Key.DirectionCenter,
                         Key.Enter,
                         Key.Menu -> {
                             if (!isMenuVisible) {
@@ -297,40 +394,8 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                                 true
                             } else false
                         }
-                        Key.MediaPrevious, Key.MediaRewind -> {
-                            if (currentChannel != null) {
-                                val currentTime = System.currentTimeMillis()
-                                if (currentTime - lastPreviousPressTime < 500) {
-                                    viewModel.playPrevious()
-                                } else {
-                                    exoPlayer.seekTo(0)
-                                }
-                                lastPreviousPressTime = currentTime
-                                true
-                            } else false
-                        }
-                        Key.MediaNext, Key.MediaFastForward -> {
-                            if (currentChannel != null) {
-                                viewModel.playNext()
-                                true
-                            } else false
-                        }
-                        Key.MediaPlay -> {
-                            exoPlayer.play()
-                            true
-                        }
-                        Key.MediaPause -> {
-                            exoPlayer.pause()
-                            true
-                        }
-                        Key.MediaPlayPause -> {
-                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                            true
-                        }
-                        Key.MediaStop -> {
-                            viewModel.stopAndShowMenu()
-                            true
-                        }
+                        // Touches de lecture (lecture, pause, stop, suivant, précédent, avance et retour rapides) :
+                        // traitées plus haut, appui compris (TouchesLecture, 22/11/2026)
                         else -> false
                     }
                 } else false
@@ -396,11 +461,17 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
         // s'allume donc jamais (Sébastien, 21/11/2026 : « le curseur passe par un menu intermédiaire »).
         // Les déplacements haut et bas DANS le menu ne passent pas par cette règle. Si la demande échoue,
         // l'entrée choisie par Compose garde le curseur. Ordre voulu : règle, puis groupe (elle s'applique au groupe).
+        // Fiche ou recherche par-dessus : le menu, caché dessous, refuse le curseur (flèche gauche depuis la fiche,
+        // filets de sécurité), 22/11/2026.
         val retourMenu = Modifier
             .focusProperties {
                 onEnter = {
-                    val cible = menuFocusRequesters[entreeMenu.retour(currentScreen)]
-                    try { cible?.requestFocus() } catch (_: Exception) {}
+                    if (ficheParDessus()) {
+                        refuserSousLaFiche("menu")
+                    } else {
+                        val cible = menuFocusRequesters[entreeMenu.retour(currentScreen)]
+                        try { cible?.requestFocus() } catch (_: Exception) {}
+                    }
                 }
             }
             .focusGroup()
@@ -464,10 +535,11 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                         )
                     }
 
-                    // Contenu principal
+                    // Contenu principal (fiche ou recherche par-dessus : il refuse le curseur, 22/11/2026)
                     Box(modifier = Modifier
                         .fillMaxSize()
                         .padding(PaddingValues(start = 0.dp, top = 8.dp, bottom = 8.dp, end = 8.dp))
+                        .focusProperties { if (isGlobalSearchOpen || selectedMediaDetail != null) onEnter = { refuserSousLaFiche("contenu") } }
                         .then(suiviFocusContenu)
                     ) {
                         TvMenuContent(
@@ -499,7 +571,8 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                         .then(retourMenu)
                         // Bloque seulement (recherche ou fiche ouverte) : « canFocus = vrai » ici rendait le cadre
                         // de l'écran enfant lui-même sélectionnable, à la place de ses éléments (curseur invisible,
-                        // 21/11/2026 : les propriétés d'un parent s'appliquent après celles du focusGroup de l'enfant)
+                        // 21/11/2026 : les propriétés d'un parent s'appliquent après celles du focusGroup de l'enfant).
+                        // La règle d'entrée du groupe (retourMenu) refuse déjà le curseur sous la fiche (22/11/2026).
                         .focusProperties { if (isGlobalSearchOpen || selectedMediaDetail != null) canFocus = false }
                     ) {
                         TvNavigationRail(
@@ -518,8 +591,15 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                         .padding(16.dp)
                         // Bloque seulement (recherche ou fiche ouverte) : « canFocus = vrai » ici rendait le cadre
                         // de l'écran enfant lui-même sélectionnable, à la place de ses éléments (curseur invisible,
-                        // 21/11/2026 : les propriétés d'un parent s'appliquent après celles du focusGroup de l'enfant)
-                        .focusProperties { if (isGlobalSearchOpen || selectedMediaDetail != null) canFocus = false }
+                        // 21/11/2026 : les propriétés d'un parent s'appliquent après celles du focusGroup de l'enfant).
+                        // canFocus = false ne vaut que pour ce cadre : sa règle d'entrée, appliquée après celle de
+                        // l'écran (qui choisit sa dernière ligne), refuse aussi ses lignes et cartes (22/11/2026).
+                        .focusProperties {
+                            if (isGlobalSearchOpen || selectedMediaDetail != null) {
+                                canFocus = false
+                                onEnter = { refuserSousLaFiche("contenu") }
+                            }
+                        }
                         .then(suiviFocusContenu)
                     ) {
                         TvMenuContent(
@@ -539,6 +619,19 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
             }
         }
 
+        // Film ou épisode gardé en pause sous les menus (RetourEnPause, 22/11/2026) : rappel discret en bas à droite,
+        // là où les listes laissent la place. Il ne prend jamais le curseur ; la fiche et la recherche le recouvrent.
+        if (menusSurVideoEnPause && isMenuVisible && isMenuContentVisible && !isSplitMode) {
+            currentChannel?.let { video ->
+                RappelVideoEnPause(
+                    titre = viewModel.getFormattedTitleForItem(video),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 32.dp, bottom = 24.dp)
+                )
+            }
+        }
+
         // 3. Interface TV : Contrôles de lecture (Barre basse)
         if (isMenuVisible && !isMenuContentVisible && currentChannel != null) {
             Box(
@@ -546,8 +639,12 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                     .fillMaxSize()
                     .padding(bottom = 48.dp)
                     .focusProperties {
-                        // Bloque seulement, sans rendre sélectionnable le cadre de la barre de lecture (21/11/2026)
-                        if (isGlobalSearchOpen || selectedMediaDetail != null) canFocus = false
+                        // Bloque seulement, sans rendre sélectionnable le cadre de la barre de lecture (21/11/2026),
+                        // et refuse aussi ses boutons sous la fiche (22/11/2026)
+                        if (isGlobalSearchOpen || selectedMediaDetail != null) {
+                            canFocus = false
+                            onEnter = { refuserSousLaFiche("barre") }
+                        }
                         up = if (showSkipIntro) skipIntroFocusRequester else FocusRequester.Default
                     },
                 contentAlignment = Alignment.BottomCenter
@@ -592,10 +689,16 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                 onToggleDetailsExpanded = { viewModel.toggleDetailsExpanded() },
                 onItemChange = { viewModel.switchDetailItem(it) },
                 showSearchButton = currentScreen == Screen.HOME,
+                // Favori sur la fiche, comme sur le téléphone (22/11/2026) : avant, la fiche de la télé n'en avait pas
+                isFavorite = favorites.contains(detail.item.id),
+                onToggleFavorite = { viewModel.toggleFavorite(detail.item) },
                 onSearch = { item -> viewModel.searchForItem(item) },
                 onPlay = { episodeOrMovie ->
-                    viewModel.dismissMediaDetail(forPlayback = true)
-                    viewModel.playMediaDirectly(episodeOrMovie)
+                    // La vidéo en pause sous les menus reprend là où elle était, sans rouvrir le flux (22/11/2026)
+                    if (!viewModel.reprendreVideoEnPause(episodeOrMovie)) {
+                        viewModel.dismissMediaDetail(forPlayback = true)
+                        viewModel.playMediaDirectly(episodeOrMovie)
+                    }
                 },
                 onPlayExternal = { item -> viewModel.dismissMediaDetail(forPlayback = true); viewModel.playWithExternalPlayer(item) },
                 onDownload = { item -> viewModel.downloadItem(item) },
@@ -1289,6 +1392,50 @@ fun SplitEpgPanel(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Rappel de la vidéo gardée en pause sous les menus (RetourEnPause, 22/11/2026). Simple affichage : il ne prend
+ * jamais le curseur. La touche lecture la reprend en plein écran ; le retour, à la racine d'un écran, y ramène.
+ */
+@Composable
+private fun RappelVideoEnPause(titre: String, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier.widthIn(max = 560.dp),
+        color = Color(0xFF1A1A1A).copy(alpha = 0.92f),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.Pause,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(32.dp)
+            )
+            Spacer(Modifier.width(14.dp))
+            Column {
+                Text(
+                    text = titre,
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "En pause · Lecture ▶ pour reprendre, ou Retour",
+                    color = Color.White.copy(alpha = 0.75f),
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

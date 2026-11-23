@@ -79,4 +79,16 @@ class GuideProgrammesTest {
         assertEquals(listOf(p3), GuideProgrammes.programmesPour(chaine("3", titre = "ARTE HD"), donnees))
         assertTrue(GuideProgrammes.programmesPour(chaine("4", titre = "Rien"), donnees).isEmpty())
     }
+
+    @Test
+    fun cle_sans_l_emission_du_serveur_enigma_ni_identifiant_vide() {
+        // Nom d'une chaîne Enigma enregistré avant le 23/11/2026 (favori, historique) : l'émission est retirée
+        assertEquals("|FR| TF1 HD", GuideProgrammes.cleCanal(chaine("1", titre = "|FR| TF1 HD [10:00 - 10:55] + 34.6 min   Les feux de l'amour")))
+        // Identifiant de guide vide : le nom prend le relais
+        assertEquals("France 2", GuideProgrammes.cleCanal(chaine("2", tvg = "", titre = "France 2")))
+        assertEquals("France 2", GuideProgrammes.cleCanal(chaine("2", tvg = "  ", titre = "France 2")))
+        val p = EpgProgram("tf1.fr", "Journal", 1L, 2L)
+        val donnees = mapOf("|FR| TF1 HD" to listOf(p))
+        assertEquals(listOf(p), GuideProgrammes.programmesPour(chaine("3", titre = "|FR| TF1 HD [10:00 - 10:55] + 3 min Journal"), donnees))
+    }
 }

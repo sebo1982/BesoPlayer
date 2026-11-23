@@ -224,7 +224,7 @@ private fun DetailContent(
     val updatedDetail = remember(detail, sortedSeasons) { detail.copy(seasons = sortedSeasons) }
 
     if (isTv) {
-        TvLayout(updatedDetail, playbackProgressMap, getUniversalId, selectedSeason, episodes, nextEpisode, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it; saisonTouchee = true }, showSearchButton, onSearch, onPlay, onPlayExternal, onDownload, onClose)
+        TvLayout(updatedDetail, playbackProgressMap, getUniversalId, selectedSeason, episodes, nextEpisode, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it; saisonTouchee = true }, showSearchButton, isFavorite, onToggleFavorite, onSearch, onPlay, onPlayExternal, onDownload, onClose)
     } else if (isLandscape) {
         LandscapeLayout(updatedDetail, playbackProgressMap, getUniversalId, selectedSeason, episodes, nextEpisode, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it; saisonTouchee = true }, showSearchButton, isFavorite, onToggleFavorite, onSearch, onPlay, onPlayExternal, onDownload, onClose)
     } else {
@@ -283,6 +283,8 @@ private fun TvLayout(
     onToggleExpand: () -> Unit,
     onSeasonSelect: (String) -> Unit,
     showSearchButton: Boolean,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
     onSearch: (PlaylistItem) -> Unit,
     onPlay: (PlaylistItem) -> Unit,
     onPlayExternal: (PlaylistItem) -> Unit,
@@ -291,14 +293,22 @@ private fun TvLayout(
 ) {
     val firstItemFocusRequester = remember { FocusRequester() }
     val seasonsFocusRequester = remember { FocusRequester() }
+    // Toute la colonne de droite : repli quand le bouton principal n'existe pas (22/11/2026)
+    val colonneFocusRequester = remember { FocusRequester() }
 
-    // On attend que les données soient chargées pour demander le focus
+    // On attend que les données soient chargées pour demander le focus.
+    // Le bouton principal (« Reprendre », « Regarder S01E02 ») n'existe que si un épisode est à regarder : sans lui,
+    // la demande échouait sans bruit (requestFocus rend faux) et le curseur n'allait nulle part. La colonne prend
+    // alors le curseur sur son premier élément (saisons, épisodes, recherche).
     LaunchedEffect(detail.item.id, episodes.isNotEmpty(), detail.isSeasonsLoading) {
         if (!detail.isSeasonsLoading || episodes.isNotEmpty()) {
             try {
                 // Petit délai pour laisser la mise en page se stabiliser
                 kotlinx.coroutines.delay(200)
-                firstItemFocusRequester.requestFocus()
+                if (!firstItemFocusRequester.requestFocus()) {
+                    val repli = colonneFocusRequester.requestFocus()
+                    android.util.Log.w("TV", "Curseur : fiche sans bouton principal, ${if (repli) "premier élément" else "aucun élément"}")
+                }
             } catch (e: Exception) {
                 // Log.e("TV", "Focus request failed", e)
             }
@@ -358,6 +368,7 @@ private fun TvLayout(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
+                    .focusRequester(colonneFocusRequester)
                     .focusProperties {
                         down = if (listState.firstVisibleItemIndex < listState.layoutInfo.totalItemsCount - 1) FocusRequester.Default else FocusRequester.Cancel
                         up = if (listState.firstVisibleItemIndex > 0) FocusRequester.Default else FocusRequester.Cancel
@@ -404,6 +415,10 @@ private fun TvLayout(
                                 onClick = { onPlay(nextEpisode) }
                             )
                         }
+
+                        // La série en favori, comme sur la fiche d'un film (demande de Sébastien, 22/11/2026)
+                        Spacer(modifier = Modifier.height(16.dp))
+                        TvBoutonFavori(isFavorite, onToggleFavorite)
                         
                         Spacer(modifier = Modifier.height(24.dp))
                         Text("Saisons", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
@@ -441,7 +456,7 @@ private fun TvLayout(
                     }
                 } else {
                     item {
-                        TvMovieAction(detail, showSearchButton, onSearch, onPlay, onPlayExternal, firstItemFocusRequester)
+                        TvMovieAction(detail, showSearchButton, isFavorite, onToggleFavorite, onSearch, onPlay, onPlayExternal, firstItemFocusRequester)
                         Spacer(modifier = Modifier.height(32.dp))
                     }
                 }
@@ -501,11 +516,13 @@ private fun TvActionButton(
     icon: ImageVector,
     onClick: () -> Unit,
     isPrimary: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // Couleur propre au bouton (rouge du favori déjà ajouté) : le curseur se voit au contour blanc et au grossissement
+    couleur: Color? = null
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (isFocused) 1.08f else 1f)
-    
+
     Button(
         onClick = onClick,
         modifier = modifier
@@ -515,7 +532,8 @@ private fun TvActionButton(
             .onFocusChanged { isFocused = it.isFocused },
         shape = RoundedCornerShape(16.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = if (isFocused) MaterialTheme.colorScheme.primary 
+            containerColor = if (couleur != null) (if (isFocused) couleur else couleur.copy(alpha = 0.8f))
+                            else if (isFocused) MaterialTheme.colorScheme.primary
                             else if (isPrimary) MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
                             else Color.White.copy(alpha = 0.15f)
         ),
@@ -527,20 +545,36 @@ private fun TvActionButton(
     }
 }
 
+/**
+ * Ajouter aux favoris ou en retirer, sur la fiche de la télé (film ou série), comme le bouton du téléphone :
+ * rouge et « RETIRER DES FAVORIS » quand l'élément y est déjà (demande de Sébastien, 22/11/2026).
+ */
+@Composable
+private fun TvBoutonFavori(isFavorite: Boolean, onToggleFavorite: () -> Unit) {
+    TvActionButton(
+        text = if (isFavorite) "RETIRER DES FAVORIS" else "AJOUTER AUX FAVORIS",
+        icon = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+        couleur = if (isFavorite) Color.Red else null,
+        onClick = onToggleFavorite
+    )
+}
+
 @Composable
 private fun TvMovieAction(
-    detail: MediaDetail, 
-    showSearchButton: Boolean, 
-    onSearch: (PlaylistItem) -> Unit, 
+    detail: MediaDetail,
+    showSearchButton: Boolean,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
+    onSearch: (PlaylistItem) -> Unit,
     onPlay: (PlaylistItem) -> Unit,
     onPlayExternal: (PlaylistItem) -> Unit,
     firstItemFocusRequester: FocusRequester
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         val isTmdb = detail.item.url.startsWith("tmdb://")
-        
+
         if (isTmdb) {
-            // Pour les contenus TMDB (Tendances), on ne propose qu'un seul bouton de recherche
+            // Pour les contenus TMDB (Tendances) : la recherche dans le catalogue, et le favori
             TvActionButton(
                 text = "RECHERCHER DANS MON CATALOGUE",
                 icon = Icons.Default.Search,
@@ -548,6 +582,8 @@ private fun TvMovieAction(
                 modifier = Modifier.focusRequester(firstItemFocusRequester),
                 onClick = { onSearch(detail.item) }
             )
+
+            TvBoutonFavori(isFavorite, onToggleFavorite)
         } else {
             TvActionButton(
                 text = "REGARDER",
@@ -556,6 +592,8 @@ private fun TvMovieAction(
                 modifier = Modifier.focusRequester(firstItemFocusRequester),
                 onClick = { onPlay(detail.item) }
             )
+
+            TvBoutonFavori(isFavorite, onToggleFavorite)
 
             TvActionButton(
                 text = "RECHERCHER D'AUTRES VERSIONS",
@@ -780,6 +818,9 @@ private fun LandscapeLayout(
                         if (nextEpisode != null && !detail.item.url.startsWith("tmdb://")) {
                             BoutonProchainEpisode(nextEpisode, playbackProgressMap[getUniversalId(nextEpisode)] ?: playbackProgressMap[nextEpisode.id], onPlay)
                         }
+                        // La série en favori, comme sur la fiche d'un film (demande de Sébastien, 22/11/2026)
+                        BoutonFavori(isFavorite, onToggleFavorite)
+                        Spacer(modifier = Modifier.height(16.dp))
                         Text("Saisons", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
                         SeasonSelector(detail.seasons, selectedSeason, onSeasonSelect)
                         Spacer(modifier = Modifier.height(8.dp))
@@ -933,6 +974,9 @@ private fun PortraitLayout(
                         if (nextEpisode != null && !detail.item.url.startsWith("tmdb://")) {
                             BoutonProchainEpisode(nextEpisode, playbackProgressMap[getUniversalId(nextEpisode)] ?: playbackProgressMap[nextEpisode.id], onPlay)
                         }
+                        // La série en favori, comme sur la fiche d'un film (demande de Sébastien, 22/11/2026)
+                        BoutonFavori(isFavorite, onToggleFavorite)
+                        Spacer(modifier = Modifier.height(16.dp))
                         Text("Saisons", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
                         SeasonSelector(detail.seasons, selectedSeason, onSeasonSelect)
                         Spacer(modifier = Modifier.height(8.dp))
@@ -1005,6 +1049,31 @@ private fun BoutonProchainEpisode(
         Text(ProchainEpisode.libelle(episode, progression), fontWeight = FontWeight.Bold, fontSize = 14.sp)
     }
     Spacer(modifier = Modifier.height(16.dp))
+}
+
+/** Bouton du téléphone : ajouter aux favoris ou en retirer, commun aux fiches des films et des séries (22/11/2026). */
+@Composable
+private fun BoutonFavori(isFavorite: Boolean, onToggleFavorite: () -> Unit) {
+    Button(
+        onClick = onToggleFavorite,
+        modifier = Modifier.fillMaxWidth().height(48.dp),
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (isFavorite) Color.Red.copy(alpha = 0.8f) else MaterialTheme.colorScheme.secondary
+        )
+    ) {
+        Icon(
+            imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = if (isFavorite) "RETIRER DES FAVORIS" else "AJOUTER AUX FAVORIS",
+            fontWeight = FontWeight.Bold,
+            fontSize = 14.sp
+        )
+    }
 }
 
 @Composable
@@ -1139,26 +1208,7 @@ private fun MovieAction(
             }
 
             // Bouton "AJOUTER AUX FAVORIS" (or RETIRER DES FAVORIS)
-            Button(
-                onClick = onToggleFavorite,
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isFavorite) Color.Red.copy(alpha = 0.8f) else MaterialTheme.colorScheme.secondary
-                )
-            ) {
-                Icon(
-                    imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = if (isFavorite) "RETIRER DES FAVORIS" else "AJOUTER AUX FAVORIS",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
-                )
-            }
+            BoutonFavori(isFavorite, onToggleFavorite)
             
             // Bouton "LIRE AVEC VLC" (si non TMDB)
             if (!isTmdb) {

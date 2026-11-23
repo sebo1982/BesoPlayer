@@ -50,6 +50,36 @@ class TmdbRepository @Inject constructor(
     }
 
     /**
+     * Fiche d'un film ou d'une série d'après son titre (23/11/2026) : recherche ciblée (films ou séries, avec
+     * l'année si on la connaît), puis la fiche complète par son numéro, qui apporte acteurs et réalisateur.
+     * Avant : recherche générale du titre presque brut, qui ne trouvait rien avec « |FR| » devant (mesuré : 0 résultat
+     * pour « |FR| The Revenant », 23 pour « The Revenant ») et ne rapportait jamais les acteurs.
+     * Sans année, la recherche générale reste le dernier recours, comme avant. Avec une année, pas de repli sans
+     * elle : « Flush » sans année désigne une autre œuvre que « Flush (2025) ».
+     */
+    suspend fun chercherFiche(requete: be.sebo.besoplayer.util.RechercheTmdb.Requete, serie: Boolean): Result<TmdbItem?> {
+        if (requete.texte.isBlank()) return Result.success(null)
+        return try {
+            val key = tmdbSettings.apiKey.first() ?: return Result.failure(Exception("Clé API TMDB manquante"))
+            val cible = if (serie) tmdbApiService.searchTv(key, requete.texte, requete.annee).results.firstOrNull()
+                        else tmdbApiService.searchMovie(key, requete.texte, requete.annee).results.firstOrNull()
+            val trouve = cible
+                ?: if (requete.annee == null) tmdbApiService.searchMulti(key, requete.texte).results.firstOrNull() else null
+            if (trouve == null) return Result.success(null)
+            // Fiche complète (acteurs, réalisateur), seulement quand on sait si c'est un film ou une série
+            val complet = if (cible != null) {
+                try {
+                    if (serie) tmdbApiService.getTvDetails(trouve.id.toString(), key)
+                    else tmdbApiService.getMovieDetails(trouve.id.toString(), key)
+                } catch (e: Exception) { null }
+            } else null
+            Result.success(complet ?: trouve)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
      * Recherche d'une vidéo du téléphone. N'envoie que le titre et l'année tirés du nom du fichier,
      * et rien du tout pour une vidéo personnelle. Ne renvoie un résultat que s'il correspond vraiment.
      */
