@@ -43,8 +43,9 @@ android {
         applicationId = "be.sebo.besoplayer"
         minSdk = 24
         targetSdk = 37
-        versionCode = 5
-        versionName = "BesPlayertv 0.95 beta"
+        // À augmenter à chaque version publiée : un appareil ne voit une mise à jour que si ce numéro monte
+        versionCode = 6
+        versionName = "BesPlayertv 0.96 beta"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
