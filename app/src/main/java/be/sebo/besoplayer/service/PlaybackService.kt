@@ -49,7 +49,9 @@ class PlaybackService : MediaSessionService() {
                 besoLink.receivedCommand.collect { command ->
                     when (command) {
                         is BesoLinkManager.BesoLinkCommand.Play -> handleRemotePlay(command.item, command.position)
-                        is BesoLinkManager.BesoLinkCommand.Backup -> handleRemoteBackup(command.data)
+                        // Plus jamais importée d'office (24/11/2026) : la fenêtre « Sauvegarde reçue » demande l'accord
+                        // (PlayerViewModel, MainActivity). Avant, la télé importait ici toute sauvegarde reçue du réseau.
+                        is BesoLinkManager.BesoLinkCommand.Backup -> {}
                         is BesoLinkManager.BesoLinkCommand.Remote -> { /* Handled by MainActivity */ }
                         is BesoLinkManager.BesoLinkCommand.Seek -> {}
                         is BesoLinkManager.BesoLinkCommand.State -> {}
@@ -134,28 +136,6 @@ class PlaybackService : MediaSessionService() {
             putExtra("EXTRA_PLAY_POSITION", position)
         }
         startActivity(intent)
-    }
-
-    private fun handleRemoteBackup(json: String) {
-        serviceScope.launch {
-            val result = backupRepository.importBackup(json)
-            withContext(Dispatchers.Main) {
-                if (result.isSuccess) {
-                    val info = result.getOrNull()
-                    android.widget.Toast.makeText(
-                        this@PlaybackService,
-                        "Import réussi : ${info?.accountsAdded} comptes, ${info?.favoritesAdded} favoris",
-                        android.widget.Toast.LENGTH_LONG
-                    ).show()
-                } else {
-                    android.widget.Toast.makeText(
-                        this@PlaybackService,
-                        "Erreur lors de l'import du backup",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-        }
     }
 
     private fun zappingRadio(next: Boolean) {

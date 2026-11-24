@@ -216,16 +216,43 @@ class MainActivity : AppCompatActivity() {
                                     }
                                 )
                             }
+
+                            // Appairage BesoLink (code affiché ou à taper) et sauvegarde reçue à confirmer, au-dessus
+                            // de tout l'écran (24/11/2026). Avant, la sauvegarde ne se confirmait que dans les réglages,
+                            // et le service de lecture de la télé l'importait d'office.
+                            if (!showDialog) {
+                                be.sebo.besoplayer.ui.components.AppairageBesoLink(besoLink = besoLink, isTv = isTv)
+                                val sauvegardeRecue by viewModel.pendingBackupData.collectAsStateWithLifecycle()
+                                val sauvegardeDe by viewModel.pendingBackupFrom.collectAsStateWithLifecycle()
+                                if (sauvegardeRecue != null) {
+                                    be.sebo.besoplayer.ui.components.SauvegardeRecue(
+                                        de = sauvegardeDe,
+                                        onImporter = { viewModel.confirmImport() },
+                                        onRefuser = { viewModel.cancelImport() }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-        
+
         // Appliquer le mode immersif après setContent
         enableImmersiveMode()
 
         checkAndRequestPermissions()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // BesoLink : l'appli est visible, elle peut afficher un code d'appairage ou confirmer une sauvegarde reçue
+        besoLink.ecranVisible = true
+    }
+
+    override fun onStop() {
+        besoLink.ecranVisible = false
+        super.onStop()
     }
 
     override fun onResume() {

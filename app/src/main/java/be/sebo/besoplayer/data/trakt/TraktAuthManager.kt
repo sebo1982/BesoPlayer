@@ -3,6 +3,7 @@ package be.sebo.besoplayer.data.trakt
 import android.content.Context
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import be.sebo.besoplayer.BuildConfig
@@ -25,6 +26,9 @@ class TraktAuthManager @Inject constructor(
 
     private val ACCESS_TOKEN = stringPreferencesKey("access_token")
     private val REFRESH_TOKEN = stringPreferencesKey("refresh_token")
+    // Échéance de l'accès, en secondes depuis 1970 (24/11/2026) ; absente pour une connexion plus ancienne
+    // ou reprise d'une sauvegarde : le premier refus de Trakt déclenche alors le renouvellement.
+    private val EXPIRES_AT = longPreferencesKey("expires_at")
 
     val accessToken: Flow<String?> = context.traktDataStore.data.map { prefs ->
         prefs[ACCESS_TOKEN]
@@ -34,12 +38,15 @@ class TraktAuthManager @Inject constructor(
         prefs[REFRESH_TOKEN]
     }
 
+    val echeance: Flow<Long?> = context.traktDataStore.data.map { prefs -> prefs[EXPIRES_AT] }
+
     val isLoggedIn: Flow<Boolean> = accessToken.map { it != null }
 
-    suspend fun saveTokens(access: String, refresh: String) {
+    suspend fun saveTokens(access: String, refresh: String, echeance: Long? = null) {
         context.traktDataStore.edit { prefs ->
             prefs[ACCESS_TOKEN] = access
             prefs[REFRESH_TOKEN] = refresh
+            if (echeance != null) prefs[EXPIRES_AT] = echeance else prefs.remove(EXPIRES_AT)
         }
     }
 
@@ -47,6 +54,7 @@ class TraktAuthManager @Inject constructor(
         context.traktDataStore.edit { prefs ->
             prefs.remove(ACCESS_TOKEN)
             prefs.remove(REFRESH_TOKEN)
+            prefs.remove(EXPIRES_AT)
         }
     }
 
@@ -100,6 +108,7 @@ class TraktAuthManager @Inject constructor(
             prefs.remove(CLIENT_SECRET_KEY)
             prefs.remove(ACCESS_TOKEN)
             prefs.remove(REFRESH_TOKEN)
+            prefs.remove(EXPIRES_AT)
         }
     }
 

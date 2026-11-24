@@ -94,7 +94,6 @@ fun SettingsScreen(
     val traktQrCode by viewModel.traktQrCode.collectAsStateWithLifecycle()
     val syncQrCode by viewModel.syncQrCode.collectAsStateWithLifecycle()
     val isBesoLinkServerActive by viewModel.isBesoLinkServerActive.collectAsStateWithLifecycle(false)
-    val pendingBackupData by viewModel.pendingBackupData.collectAsStateWithLifecycle()
     val availableLocalBackups by viewModel.availableLocalBackups.collectAsStateWithLifecycle()
     // Clé TMDB personnelle seulement (la clé intégrée à BesoPlayer ne s'affiche jamais).
     val tmdbCustomKey by viewModel.tmdbCustomKey.collectAsStateWithLifecycle(null)
@@ -165,22 +164,8 @@ fun SettingsScreen(
     var showResetDialog by remember { mutableStateOf(false) }
     val listFocusRequester = remember { FocusRequester() }
 
-    if (pendingBackupData != null) {
-        AlertDialog(
-            onDismissRequest = { viewModel.cancelImport() },
-            title = { Text("Importation BesoLink") },
-            text = { Text("Une sauvegarde a été reçue via le réseau. Voulez-vous l'importer ? Cette action remplacera vos réglages actuels par ceux reçus.") },
-            containerColor = Color(0xFF1A1A1A),
-            titleContentColor = Color.White,
-            textContentColor = Color.White,
-            confirmButton = { 
-                Button(onClick = { viewModel.confirmImport() }) { Text("Importer") } 
-            },
-            dismissButton = { 
-                TextButton(onClick = { viewModel.cancelImport() }) { Text("Refuser") } 
-            }
-        )
-    }
+    // La sauvegarde reçue d'un autre appareil se confirme maintenant au-dessus de tout l'écran (MainActivity,
+    // SauvegardeRecue, 24/11/2026), et plus seulement quand les réglages sont ouverts.
 
     if (availableLocalBackups.isNotEmpty()) {
         AlertDialog(
@@ -1232,17 +1217,17 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+
+                            // Appareils appairés (24/11/2026) : seuls eux peuvent piloter cette TV ; « Oublier » les retire
+                            be.sebo.besoplayer.ui.components.AppareilsAppaires(besoLink = viewModel.besoLink, isTv = true)
                         } else {
                             HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
-                            
-                            var isRemoteVisible by remember { mutableStateOf(false) }
 
-                            if (isRemoteVisible) {
-                                be.sebo.besoplayer.ui.screens.RemoteControlScreen(
-                                    besoLink = viewModel.besoLink,
-                                    onClose = { isRemoteVisible = false }
-                                )
-                            }
+                            // La télécommande s'ouvre en plein écran par la navigation, comme depuis l'écran « Lecture
+                            // sur votre TV ». Avant, elle était dessinée ici même, dans un élément de la liste des
+                            // réglages (hauteur illimitée) : son défilement vertical faisait planter l'appli à chaque
+                            // appui (journal du S25, 24/11/2026 18:56 : « Vertically scrollable component was measured
+                            // with an infinity maximum height constraints »). La croix et Retour ramènent aux réglages.
 
                             Text(
                                 "Télécommande & Sync",
@@ -1252,7 +1237,7 @@ fun SettingsScreen(
                             )
 
                             ScaledButton(
-                                onClick = { isRemoteVisible = true },
+                                onClick = { viewModel.navigateTo(Screen.REMOTE_CONTROL) },
                                 modifier = Modifier.fillMaxWidth(),
                                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.8f)),
                                 shape = RoundedCornerShape(8.dp)
@@ -1261,6 +1246,9 @@ fun SettingsScreen(
                                 Spacer(Modifier.width(8.dp))
                                 Text("Ouvrir la télécommande")
                             }
+
+                            // Appareils appairés (24/11/2026) : la liaison avec eux est chiffrée ; « Oublier » les retire
+                            be.sebo.besoplayer.ui.components.AppareilsAppaires(besoLink = viewModel.besoLink, isTv = false)
 
                             Spacer(modifier = Modifier.height(16.dp))
 

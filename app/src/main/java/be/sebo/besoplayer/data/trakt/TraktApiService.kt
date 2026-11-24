@@ -20,12 +20,14 @@ interface TraktApiService {
         @Body body: Map<String, String>
     ): Response<TraktTokenResponse>
 
+    // Recherches : la clé de l'appli suffit (vérifié le 24/11/2026 : HTTP 200 sans accès de compte, 401 avec un
+    // accès périmé). Un accès null n'est pas envoyé (Retrofit omet un en-tête null).
     @GET("search/{type}")
     suspend fun search(
         @Path("type") type: String,
         @Query("query") query: String,
         @Query("extended") extended: String = "full",
-        @Header("Authorization") token: String,
+        @Header("Authorization") token: String? = null,
         @Header("trakt-api-key") clientId: String,
         @Header("trakt-api-version") apiVersion: String = "2"
     ): List<TraktSearchResponse>
@@ -35,7 +37,7 @@ interface TraktApiService {
         @Path("id_type") idType: String, // trakt, imdb, tmdb, tvdb
         @Path("id") id: String,
         @Query("type") type: String, // movie, show, episode
-        @Header("Authorization") token: String,
+        @Header("Authorization") token: String? = null,
         @Header("trakt-api-key") clientId: String,
         @Header("trakt-api-version") apiVersion: String = "2"
     ): List<TraktSearchResponse>

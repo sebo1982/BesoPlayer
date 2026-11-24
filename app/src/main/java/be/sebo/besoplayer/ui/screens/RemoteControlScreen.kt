@@ -220,21 +220,29 @@ fun RemoteControlScreen(
     // questionnait encore la télé toutes les 15 s ; elle ne s'arrêtait pas avec l'appli). Écran éteint ou autre
     // appli : la boucle s'arrête, le service de l'écran verrouillé prend le relais (une question par minute) ;
     // au retour, une question part tout de suite.
+    // Appairage dès l'ouverture (24/11/2026, demande de Sébastien) : la première question qui joint la télé peut
+    // ouvrir l'appairage (avant : seulement à la première touche) ; une seule fois par ouverture et par télé, et
+    // rien d'autre ne part pendant la saisie du code (util/OuvertureTelecommande.kt).
+    val ouverture = remember { be.sebo.besoplayer.util.OuvertureTelecommande() }
+    suspend fun questionnerTele(tv: NsdServiceInfo) {
+        val hote = tv.host?.hostAddress ?: viewModel?.settingsDataStore?.lastTvIp?.firstOrNull()
+        if (hote.isNullOrBlank()) return
+        val port = if (tv.host != null) tv.port else (viewModel?.settingsDataStore?.lastTvPort?.firstOrNull() ?: 8080)
+        when (ouverture.prochaine(hote)) {
+            be.sebo.besoplayer.util.OuvertureTelecommande.Question.OUVERTURE ->
+                besoLink.questionOuvertureTelecommande(hote, port) { jointe -> ouverture.terminer(hote, jointe) }
+            be.sebo.besoplayer.util.OuvertureTelecommande.Question.ORDINAIRE ->
+                if (tv.host != null) besoLink.sendGetStateCommand(tv) else besoLink.sendGetStateCommandToHost(hote, port)
+            be.sebo.besoplayer.util.OuvertureTelecommande.Question.AUCUNE -> {}
+        }
+    }
     val cycleDeVie = androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(selectedTv, cycleDeVie) {
         val tv = selectedTv
         if (tv != null) {
             cycleDeVie.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
                 while (isActive) {
-                    if (tv.host != null) {
-                        besoLink.sendGetStateCommand(tv)
-                    } else {
-                        val hostIp = viewModel?.settingsDataStore?.lastTvIp?.firstOrNull()
-                        val hostPort = viewModel?.settingsDataStore?.lastTvPort?.firstOrNull() ?: 8080
-                        if (!hostIp.isNullOrBlank()) {
-                            besoLink.sendGetStateCommandToHost(hostIp, hostPort)
-                        }
-                    }
+                    questionnerTele(tv)
                     delay(be.sebo.besoplayer.util.RythmeBesoLink.QUESTION_TELECOMMANDE_MS)
                 }
             }
@@ -285,17 +293,9 @@ fun RemoteControlScreen(
             IconButton(onClick = {
                 besoLink.startDiscovery()
                 selectedTv?.let { tv ->
-                    if (tv.host != null) {
-                        besoLink.sendGetStateCommand(tv)
-                    } else {
-                        scope.launch {
-                            val hostIp = viewModel?.settingsDataStore?.lastTvIp?.firstOrNull()
-                            val hostPort = viewModel?.settingsDataStore?.lastTvPort?.firstOrNull() ?: 8080
-                            if (!hostIp.isNullOrBlank()) {
-                                besoLink.sendGetStateCommandToHost(hostIp, hostPort)
-                            }
-                        }
-                    }
+                    // Actualiser : si la télé ne connaît pas encore ce téléphone, l'appairage se propose de nouveau
+                    ouverture.reprendre()
+                    scope.launch { questionnerTele(tv) }
                 }
             }) {
                 Icon(Icons.Default.Refresh, contentDescription = "Actualiser", tint = Color.White)

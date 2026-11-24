@@ -85,6 +85,8 @@ import be.sebo.besoplayer.util.NomChaine
 import be.sebo.besoplayer.util.Rattrapage
 import be.sebo.besoplayer.util.FicheEnigma
 import be.sebo.besoplayer.util.RechercheTmdb
+import be.sebo.besoplayer.util.FileSaison
+import be.sebo.besoplayer.util.FenetresLecture
 import java.net.URLEncoder
 import java.util.Collections
 import java.util.LinkedHashMap
@@ -381,6 +383,10 @@ class PlayerViewModel @Inject constructor(
     private val _pendingBackupData = MutableStateFlow<String?>(null)
     val pendingBackupData: StateFlow<String?> = _pendingBackupData.asStateFlow()
 
+    // Nom de l'appareil appairé qui a envoyé la sauvegarde en attente (24/11/2026)
+    private val _pendingBackupFrom = MutableStateFlow<String?>(null)
+    val pendingBackupFrom: StateFlow<String?> = _pendingBackupFrom.asStateFlow()
+
     private val _availableLocalBackups = MutableStateFlow<List<File>>(emptyList())
     val availableLocalBackups: StateFlow<List<File>> = _availableLocalBackups.asStateFlow()
 
@@ -393,11 +399,13 @@ class PlayerViewModel @Inject constructor(
         if (data != null) {
             importData(data.byteInputStream())
             _pendingBackupData.value = null
+            _pendingBackupFrom.value = null
         }
     }
 
     fun cancelImport() {
         _pendingBackupData.value = null
+        _pendingBackupFrom.value = null
     }
 
     fun restartBesoLinkServer() {
@@ -461,7 +469,8 @@ class PlayerViewModel @Inject constructor(
                 kotlinx.coroutines.delay(interval)
                 val tokenRes = traktRepository.getDeviceToken(deviceCodeRes.deviceCode)
                 if (tokenRes != null) {
-                    traktAuth.saveTokens(tokenRes.accessToken, tokenRes.refreshToken)
+                    // Avec son échéance (24/11/2026) : l'accès Trakt ne vaut que 7 jours et se renouvelle seul.
+                    traktRepository.enregistrerConnexion(tokenRes)
                     _traktDeviceCode.value = null
                     _traktQrCode.value = null
                     _statusMessage.emit("Trakt.tv : Connecté ✅")
@@ -832,6 +841,7 @@ class PlayerViewModel @Inject constructor(
                             if (info.favoritesAdded > 0) details.add("${info.favoritesAdded} favori(s) ajouté(s)")
                             if (info.epgAdded > 0) details.add("${info.epgAdded} source(s) EPG ajouté(s)")
                             if (info.radiosAdded > 0) details.add("${info.radiosAdded} radio(s) ajouté(s)")
+                            if (info.progressionsReprises > 0) details.add("${info.progressionsReprises} progression(s) reprise(s)")
                         }
 
                         if (details.isNotEmpty()) {
@@ -839,6 +849,11 @@ class PlayerViewModel @Inject constructor(
                             append(details.joinToString(", "))
                         } else {
                             append(" (Aucune nouvelle donnée)")
+                        }
+                        // 24/11/2026 : une rubrique en échec ne bloque plus les autres, mais elle se dit.
+                        if (info != null && info.nonRepris.isNotEmpty()) {
+                            append(". Non repris : ")
+                            append(info.nonRepris.joinToString(", "))
                         }
                     }
                     _statusMessage.emit(summary)
@@ -1523,6 +1538,11 @@ class PlayerViewModel @Inject constructor(
 
     private var hasAutoSkippedCurrentItem = false
 
+    // Vidéo pour laquelle Retour a masqué la fenêtre « passer l'intro » ou « épisode suivant » sur la télé : la boucle
+    // de lecture ne la remet pas (24/11/2026, util/FenetresLecture). Déclarées avant init, qui lance cette boucle.
+    private var introMasqueePour: String? = null
+    private var suivantMasquePour: String? = null
+
     val currentChannelEpgPrograms: StateFlow<List<be.sebo.besoplayer.data.model.EpgProgram>> = combine(
         _currentChannel,
         _upcomingEpg,
@@ -2107,6 +2127,11 @@ class PlayerViewModel @Inject constructor(
             }
         }
 
+        // Connexion Trakt perdue (renouvellement refusé, 24/11/2026) : on le dit au lieu de se taire.
+        viewModelScope.launch {
+            traktRepository.messages.collect { _statusMessage.emit(it) }
+        }
+
         viewModelScope.launch {
             settingsDataStore.aspectRatioMode.collect { key ->
                 val mode = AspectRatioMode.entries.find { it.keyName == key } ?: AspectRatioMode.AUTO
@@ -2396,7 +2421,9 @@ class PlayerViewModel @Inject constructor(
                         
                         // 1. GESTION SKIP INTRO
                         // Affichage du bouton pendant les 5 premières minutes et si on est avant la fin de l'intro
-                        val shouldShowSkip = pos < 300000L && pos < (duration - 2000L)
+                        // Masquée par Retour sur la télé : elle ne revient pas pour cette vidéo (24/11/2026)
+                        val shouldShowSkip = pos < 300000L && pos < (duration - 2000L) &&
+                            FenetresLecture.peutAfficher(item.id, introMasqueePour)
                         if (_showSkipIntro.value != shouldShowSkip) {
                             _showSkipIntro.value = shouldShowSkip
                         }
@@ -2418,7 +2445,8 @@ class PlayerViewModel @Inject constructor(
                                 val list = _playbackPlaylist.value
                                 if (list.isNotEmpty()) {
                                     val idx = list.indexOfFirst { it.id == item.id }
-                                    if (idx != -1 && idx < list.size - 1) {
+                                    // Masquée par Retour sur la télé : elle ne revient pas pour cette vidéo (24/11/2026)
+                                    if (idx != -1 && idx < list.size - 1 && FenetresLecture.peutAfficher(item.id, suivantMasquePour)) {
                                         val next = list[idx + 1]
                                         if (_showNextEpisodeSuggestion.value?.id != next.id) {
                                             _showNextEpisodeSuggestion.value = next
@@ -3601,12 +3629,27 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Épisodes de la saison d'un épisode, de celui-ci jusqu'à la fin de sa saison : la file de « épisode suivant »,
+     * envoyée aussi à la télé avec la vidéo (castToBesoLink). Voir util/FileSaison (24/11/2026).
+     */
     suspend fun getSameSeasonEpisodes(item: PlaylistItem): List<PlaylistItem> {
         if (!isSeriesItem(item) && !isEpisode(item)) {
             return listOf(item)
         }
+        // 1. La saison est souvent déjà là : fiche ouverte, aperçu ou fiche gardée. Aucune demande au fournisseur.
+        saisonDejaConnue(item)?.let { return FileSaison.aPartirDe(item, it) }
         return try {
-            val detail = fetchMediaDetailInternal(item)
+            // 2. Un épisode Xtream n'a pas de saisons : c'est la fiche de sa série qu'il faut lire. Avant le 24/11/2026,
+            // la fiche de l'épisode était demandée comme celle d'un film, et la file restait à un seul épisode.
+            val serieXtream = serieXtreamDeLEpisode(item)
+            if (serieXtream == null && item.id.contains("xtream_series_ep_")) {
+                Log.w("PlayerViewModel", "Saison introuvable : aucun compte Xtream de cet appareil ne sert cet épisode")
+                return listOf(item)
+            }
+            val detail = fetchMediaDetailInternal(serieXtream ?: item)
+            // La saison qui contient vraiment l'épisode (identifiant ou adresse), sinon celle de son numéro
+            FileSaison.saisonDe(item, detail.episodes)?.let { return FileSaison.aPartirDe(item, it) }
             val currentSeasonNum = (item.seasonNumber ?: parseSeasonNumber(item.title, item.group, item.id) ?: "1").trim()
             val cleanCurrentSeasonInt = currentSeasonNum.toIntOrNull() ?: 1
 
@@ -3641,6 +3684,45 @@ class PlayerViewModel @Inject constructor(
             Log.e("PlayerViewModel", "Erreur récupération épisodes de la même saison", e)
             listOf(item)
         }
+    }
+
+    /** Saison de cet épisode dans les fiches que l'appareil a déjà : ouverte, aperçu, puis gardées (récentes d'abord). */
+    private fun saisonDejaConnue(item: PlaylistItem): List<PlaylistItem>? {
+        val fiches = ArrayList<Map<String, List<PlaylistItem>>>()
+        _selectedMediaDetail.value?.let { fiches.add(it.episodes) }
+        _previewDetail.value?.let { fiches.add(it.episodes) }
+        // Mémoire rangée par ordre d'accès : la fiche lue en dernier est au bout, d'où la lecture à l'envers
+        val gardees = synchronized(_mediaDetailCache) { _mediaDetailCache.values.toList() }
+        for (i in gardees.indices.reversed()) fiches.add(gardees[i].episodes)
+        return FileSaison.saisonDans(item, fiches)
+    }
+
+    /**
+     * Fiche de la série d'un épisode Xtream, pour lire sa saison ; null si ce n'en est pas un. Le compte est celui qui
+     * sert l'adresse de l'épisode : venu du téléphone, son numéro de compte peut désigner ici un autre compte, car
+     * l'import d'une sauvegarde recrée les comptes avec d'autres numéros (BackupRepository).
+     */
+    private suspend fun serieXtreamDeLEpisode(item: PlaylistItem): PlaylistItem? {
+        if (isSeriesItem(item) || !item.id.contains("xtream_series_ep_")) return null
+        val serieId = item.seriesId?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val comptes = allAccounts.first().filter { it.getAccountType() == AccountType.XTREAM }
+        val compte = FileSaison.comptePour(comptes.find { it.id == item.accountId }, comptes) { servirEpisodeXtream(it, item.url) }
+            ?: return null
+        return item.copy(
+            id = "folder_series_info_${compte.id}_$serieId",
+            title = item.seriesTitle ?: parseSeriesName(item.title),
+            isSeries = true,
+            accountId = compte.id,
+            seriesId = serieId
+        )
+    }
+
+    /** Ce compte Xtream sert-il cette adresse d'épisode (même serveur, même utilisateur) ? */
+    private fun servirEpisodeXtream(compte: M3UAccount, adresse: String?): Boolean {
+        if (adresse.isNullOrBlank()) return false
+        val serveur = extractBaseUrl(compte.url) ?: return false
+        val utilisateur = getEffectiveCredentials(compte).first
+        return if (utilisateur.isNullOrBlank()) adresse.startsWith("$serveur/") else adresse.startsWith("$serveur/series/$utilisateur/")
     }
 
     /** [apercu] : aperçu à droite d'une liste ; pour un serveur Enigma, seules les saisons sont lues (23/11/2026). */
@@ -3967,21 +4049,32 @@ class PlayerViewModel @Inject constructor(
             hasAutoSkippedCurrentItem = false
             _showSkipIntro.value = false
             _showNextEpisodeSuggestion.value = null
+            // Une vidéo relancée retrouve ses fenêtres
+            introMasqueePour = null
+            suivantMasquePour = null
         }
 
         // Mémoriser la liste actuelle pour Suivant/Précédent
         val currentFiltered = filteredPlaylist.value.filter { !it.id.startsWith("folder_") }
         if (currentFiltered.any { it.id == item.id }) {
             _playbackPlaylist.value = currentFiltered
-        } else if (_playbackPlaylist.value.none { it.id == item.id }) {
+        } else if (_playbackPlaylist.value.none { it.id == item.id } ||
+            // Épisode seul dans sa file (file d'un seul épisode reçue du téléphone) : sa saison est cherchée aussi
+            (!isRetry && isEpisode(item) && _playbackPlaylist.value.size <= 1)) {
             _playbackPlaylist.value = listOf(item)
-            
+
             // Si c'est un épisode lancé depuis l'accueil ou hors-dossier, charger les épisodes de la même saison uniquement
             if (isEpisode(item)) {
                 viewModelScope.launch {
                     val sameSeasonEpisodes = getSameSeasonEpisodes(item)
-                    if (sameSeasonEpisodes.isNotEmpty()) {
+                    // Rien n'est écrasé si une autre vidéo a été lancée entre-temps, ou si une file complète est arrivée
+                    // pendant la recherche (envoi du téléphone : 24/11/2026). La file elle-même sert de repère, pas
+                    // _currentChannel : saison déjà en mémoire, ce bloc s'exécute avant la fin de startPlayback.
+                    val fileActuelle = _playbackPlaylist.value
+                    if (FileSaison.aUnSuivant(sameSeasonEpisodes, item.id) && fileActuelle.all { it.id == item.id }) {
                         _playbackPlaylist.value = sameSeasonEpisodes
+                        // En avertissement : la version finale retire les journaux d'information (diagnostic)
+                        Log.w("PlayerViewModel", "File de la saison : ${sameSeasonEpisodes.size} épisode(s) à partir de celui-ci")
                     }
                 }
             }
@@ -6616,9 +6709,12 @@ class PlayerViewModel @Inject constructor(
                 saveLastTvInfo(ip, tv.port, tv.serviceName ?: "TV")
             }
             val currentPos = if (_currentChannel.value?.id == item.id) player.currentPosition else 0L
+            // Saison de l'épisode, pour que la télé enchaîne : avant le 24/11/2026, elle ne contenait que l'épisode
+            // envoyé (Xtream, Stalker, M3U), et la télé s'arrêtait à la fin sans passer au suivant
             val sameSeasonQueue = if (isEpisode(item) || isSeriesItem(item)) {
                 getSameSeasonEpisodes(item)
             } else null
+            sameSeasonQueue?.let { Log.w("BesoLink", "Envoi à la télé avec ${it.size} épisode(s) dans la file") }
 
             // Heure notée AVANT l'envoi : toute réponse de la télé arrivée ensuite parle de la nouvelle lecture
             envoiTele = item
@@ -6707,6 +6803,9 @@ class PlayerViewModel @Inject constructor(
 
                 besoLink.sendBackupToIp(ip, port, json)
                 _statusMessage.emit("Synchronisation envoyée avec succès ✅")
+            } catch (e: be.sebo.besoplayer.service.BesoLinkManager.EchecEnvoi) {
+                // Pas appairé, appli fermée sur la TV, ancienne version : la raison exacte (24/11/2026)
+                _statusMessage.emit("❌ ${e.message}")
             } catch (e: Exception) {
                 Log.e("PlayerViewModel", "Error syncAllData", e)
                 _statusMessage.emit("Erreur synchronisation ❌")
@@ -6725,6 +6824,7 @@ class PlayerViewModel @Inject constructor(
             } catch (e: Exception) {
                 Log.e("PlayerViewModel", "Error sending single account via BesoLink", e)
                 val errorMsg = when {
+                    e is be.sebo.besoplayer.service.BesoLinkManager.EchecEnvoi -> "❌ ${e.message}"
                     e is java.net.ConnectException -> "Connexion refusée par la TV ❌"
                     e is java.net.SocketTimeoutException -> "Délai dépassé (TV introuvable) ❌"
                     else -> "Erreur: ${e.message}"
@@ -6794,6 +6894,18 @@ class PlayerViewModel @Inject constructor(
             _statusMessage.emit("⏩ Intro passée")
             _showSkipIntro.value = false
         }
+    }
+
+    /** Retour sur la fenêtre « passer l'intro » de la télé : masquée pour cette vidéo (24/11/2026). */
+    fun masquerPasserIntro() {
+        introMasqueePour = _currentChannel.value?.id
+        _showSkipIntro.value = false
+    }
+
+    /** Retour sur la fenêtre « épisode suivant » de la télé : masquée pour cette vidéo (24/11/2026). */
+    fun masquerEpisodeSuivant() {
+        suivantMasquePour = _currentChannel.value?.id
+        _showNextEpisodeSuggestion.value = null
     }
 
     fun setIntroDurationForCurrentSeries() {
@@ -6879,13 +6991,20 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             when (command) {
                 is be.sebo.besoplayer.service.BesoLinkManager.BesoLinkCommand.Play -> {
-                    _statusMessage.emit("🔗 Lecture reçue via BesoLink : ${command.item.title}")
+                    // La file passe AVANT le message : emit attend ses lecteurs, et l'autre chemin du même ordre
+                    // (PlaybackService -> MainActivity) ne la transporte pas. Elle contient toujours l'épisode lancé :
+                    // sinon startPlayback la remplaçait par un seul épisode (24/11/2026, util/FileSaison).
                     if (!command.queue.isNullOrEmpty()) {
-                        _playbackPlaylist.value = command.queue
+                        val file = FileSaison.fileRecue(command.item, command.queue)
+                        _playbackPlaylist.value = file
+                        Log.w("BesoLink", "File reçue du téléphone : ${command.queue.size} élément(s), ${file.size} gardé(s)")
                     }
+                    _statusMessage.emit("🔗 Lecture reçue via BesoLink : ${command.item.title}")
                     lireDepuisBesoLink(command.item, command.position)
                 }
                 is be.sebo.besoplayer.service.BesoLinkManager.BesoLinkCommand.Backup -> {
+                    // Confirmée à l'écran (MainActivity, SauvegardeRecue) : jamais importée d'office
+                    _pendingBackupFrom.value = command.de
                     _pendingBackupData.value = command.data
                 }
                 is be.sebo.besoplayer.service.BesoLinkManager.BesoLinkCommand.Remote -> {

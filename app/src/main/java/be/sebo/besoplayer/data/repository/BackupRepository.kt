@@ -13,7 +13,9 @@ import be.sebo.besoplayer.data.model.TmdbBackup
 import be.sebo.besoplayer.data.network.DnsSettingsManager
 import be.sebo.besoplayer.data.trakt.TraktAuthManager
 import be.sebo.besoplayer.data.tmdb.TmdbSettingsManager
+import be.sebo.besoplayer.util.LectureSauvegarde
 import com.google.gson.Gson
+import kotlinx.coroutines.CancellationException
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -87,102 +89,159 @@ class BackupRepository @Inject constructor(
 
     suspend fun importBackup(json: String): Result<ImportResult> = withContext(Dispatchers.IO) {
         try {
-            val backup = gson.fromJson(json, BackupData::class.java) ?: return@withContext Result.failure(Exception("Format invalide"))
+            // Lecture tolérante (24/11/2026) : une sauvegarde d'une ancienne version (progression sans profil…)
+            // est complétée avant la conversion, au lieu d'arrêter l'import en route (util/LectureSauvegarde.kt).
+            val lecture = LectureSauvegarde.lire(json, gson) ?: return@withContext Result.failure(Exception("Format invalide"))
+            val backup = lecture.sauvegarde
+            if (lecture.elementsEcartes > 0) {
+                Log.w("BackupRepository", "Éléments incomplets écartés de la sauvegarde : ${lecture.elementsEcartes}")
+            }
 
-            val currentAccounts = accountRepository.allAccounts.first()
-            val currentFavs = loadFavorites()
+            // Chaque rubrique à part : avant, la première erreur arrêtait tout, après avoir déjà ajouté
+            // comptes et radios, sans dire ce qui était repris ou non.
+            val nonRepris = mutableListOf<String>()
+            suspend fun rubrique(nom: String, bloc: suspend () -> Unit) {
+                try {
+                    bloc()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e("BackupRepository", "Import : rubrique « $nom » non reprise", e)
+                    nonRepris.add(nom)
+                }
+            }
 
             var accAdded = 0
-            backup.accounts?.forEach { bAcc ->
-                val exists = currentAccounts.any { 
-                    it.name == bAcc.name && 
-                    it.url == bAcc.url && 
-                    it.username == bAcc.username && 
-                    it.password == bAcc.password && 
-                    it.macAddress == bAcc.macAddress 
-                }
-                if (!exists) {
-                    accountRepository.addAccount(
-                        name = bAcc.name, 
-                        url = bAcc.url, 
-                        username = bAcc.username, 
-                        password = bAcc.password, 
-                        macAddress = bAcc.macAddress, 
-                        expiryDate = bAcc.expiryDate,
-                        isActive = false // Les comptes synchronisés/importés sont inactifs par défaut pour éviter la saturation
-                    )
-                    accAdded++
+            rubrique("comptes") {
+                val currentAccounts = accountRepository.allAccounts.first()
+                backup.accounts?.forEach { bAcc ->
+                    val exists = currentAccounts.any {
+                        it.name == bAcc.name &&
+                        it.url == bAcc.url &&
+                        it.username == bAcc.username &&
+                        it.password == bAcc.password &&
+                        it.macAddress == bAcc.macAddress
+                    }
+                    if (!exists) {
+                        accountRepository.addAccount(
+                            name = bAcc.name,
+                            url = bAcc.url,
+                            username = bAcc.username,
+                            password = bAcc.password,
+                            macAddress = bAcc.macAddress,
+                            expiryDate = bAcc.expiryDate,
+                            isActive = false // Les comptes synchronisés/importés sont inactifs par défaut pour éviter la saturation
+                        )
+                        accAdded++
+                    }
                 }
             }
 
             var epgAdded = 0
-            backup.epgSources?.forEach { bEpg ->
-                val currentList = epgRepository.allSources.first()
-                val exists = currentList.any { it.url == bEpg.url.trim() }
-                if (!exists) {
-                    epgRepository.addSource(bEpg.name, bEpg.url)
-                    epgAdded++
+            rubrique("sources EPG") {
+                backup.epgSources?.forEach { bEpg ->
+                    val currentList = epgRepository.allSources.first()
+                    val exists = currentList.any { it.url == bEpg.url.trim() }
+                    if (!exists) {
+                        epgRepository.addSource(bEpg.name, bEpg.url)
+                        epgAdded++
+                    }
                 }
             }
 
             var favAdded = 0
-            backup.favorites?.let { bFavs ->
-                val currentFavs = loadFavorites().toMutableList()
-                bFavs.forEach { f -> 
-                    if (currentFavs.none { it.id == f.id }) {
-                        currentFavs.add(f)
-                        favAdded++
+            rubrique("favoris") {
+                backup.favorites?.let { bFavs ->
+                    val currentFavs = loadFavorites().toMutableList()
+                    bFavs.forEach { f ->
+                        if (currentFavs.none { it.id == f.id }) {
+                            currentFavs.add(f)
+                            favAdded++
+                        }
+                    }
+                    saveFavorites(currentFavs)
+                }
+            }
+
+            rubrique("DNS") {
+                backup.dnsSettings?.let { dns ->
+                    dnsSettings.setSelectedProvider(dns.selectedProvider)
+                    dns.customProviders.forEach { dnsSettings.addCustomProvider(it) }
+                }
+            }
+
+            rubrique("Trakt") {
+                backup.traktAuth?.let { trakt ->
+                    if (!trakt.clientId.isNullOrBlank() && !trakt.clientSecret.isNullOrBlank()) {
+                        traktAuth.saveClientCredentials(trakt.clientId, trakt.clientSecret)
+                    }
+                    // Connexion reprise seulement si l'appareil n'en a pas (24/11/2026) : une connexion qui marche
+                    // n'est plus écrasée par celle d'une sauvegarde ou d'un autre appareil. Le code de
+                    // renouvellement de Trakt ne sert qu'une fois : deux appareils qui partagent une connexion
+                    // finissent par se déconnecter l'un l'autre ; mieux vaut que chacun se connecte par son code QR.
+                    if (trakt.accessToken != null && trakt.refreshToken != null && traktAuth.accessToken.first() == null) {
+                        traktAuth.saveTokens(trakt.accessToken, trakt.refreshToken)
                     }
                 }
-                saveFavorites(currentFavs)
             }
 
-            backup.dnsSettings?.let { dns ->
-                dnsSettings.setSelectedProvider(dns.selectedProvider)
-                dns.customProviders.forEach { dnsSettings.addCustomProvider(it) }
-            }
-
-            backup.traktAuth?.let { trakt ->
-                if (!trakt.clientId.isNullOrBlank() && !trakt.clientSecret.isNullOrBlank()) {
-                    traktAuth.saveClientCredentials(trakt.clientId, trakt.clientSecret)
+            rubrique("TheMovieDB") {
+                backup.tmdbSettings?.let { tmdb ->
+                    tmdb.apiKey?.let { tmdbSettings.saveApiKey(it) }
                 }
-                if (trakt.accessToken != null && trakt.refreshToken != null) {
-                    traktAuth.saveTokens(trakt.accessToken, trakt.refreshToken)
-                }
-            }
-
-            backup.tmdbSettings?.let { tmdb ->
-                tmdb.apiKey?.let { tmdbSettings.saveApiKey(it) }
             }
 
             var radiosAdded = 0
-            backup.radios?.forEach { bRadio ->
-                val currentRadios = radioRepository.allRadios.first()
-                if (currentRadios.none { it.url == bRadio.url }) {
-                    radioRepository.addRadio(bRadio.name, bRadio.url, bRadio.logo, bRadio.group)
-                    radiosAdded++
-                }
-            }
-
-            backup.playbackProgress?.forEach { progress ->
-                progressDao.saveProgress(progress)
-            }
-
-            backup.history?.let { bHistory ->
-                val currentHistory = loadHistory().toMutableList()
-                bHistory.forEach { h ->
-                    if (currentHistory.none { it.id == h.id }) {
-                        currentHistory.add(h)
+            rubrique("radios") {
+                backup.radios?.forEach { bRadio ->
+                    val currentRadios = radioRepository.allRadios.first()
+                    if (currentRadios.none { it.url == bRadio.url }) {
+                        radioRepository.addRadio(bRadio.name, bRadio.url, bRadio.logo, bRadio.group)
+                        radiosAdded++
                     }
                 }
-                saveHistory(currentHistory)
+            }
+
+            // Progression (24/11/2026) : celle de l'appareil gagne si elle est plus récente, pour qu'une
+            // sauvegarde ancienne (ou l'envoi d'un autre appareil) ne ramène pas un film en arrière.
+            var progressionsReprises = 0
+            rubrique("progression") {
+                backup.playbackProgress?.forEach { progress ->
+                    val ici = progressDao.getProgressForProfile(progress.profileId, progress.mediaId)
+                    if (ici == null || ici.lastUpdated < progress.lastUpdated) {
+                        progressDao.saveProgress(progress)
+                        progressionsReprises++
+                    }
+                }
+            }
+
+            rubrique("historique") {
+                backup.history?.let { bHistory ->
+                    val currentHistory = loadHistory().toMutableList()
+                    bHistory.forEach { h ->
+                        if (currentHistory.none { it.id == h.id }) {
+                            currentHistory.add(h)
+                        }
+                    }
+                    saveHistory(currentHistory)
+                }
             }
 
             // Profils et réglages (22/11/2026) : complètent l'appareil sans rien y remplacer.
-            val profilsAjoutes = settings.completerDepuisSauvegarde(backup.profiles, backup.reglages)
-            if (profilsAjoutes > 0) Log.w("BackupRepository", "Profils ajoutés depuis la sauvegarde : $profilsAjoutes")
+            rubrique("profils et réglages") {
+                val profilsAjoutes = settings.completerDepuisSauvegarde(backup.profiles, backup.reglages)
+                if (profilsAjoutes > 0) Log.w("BackupRepository", "Profils ajoutés depuis la sauvegarde : $profilsAjoutes")
+            }
 
-            Result.success(ImportResult(accAdded, epgAdded, favAdded, radiosAdded))
+            if (nonRepris.isNotEmpty()) Log.w("BackupRepository", "Import partiel, non repris : ${nonRepris.joinToString(", ")}")
+            Result.success(
+                ImportResult(
+                    accAdded, epgAdded, favAdded, radiosAdded,
+                    progressionsReprises = progressionsReprises,
+                    nonRepris = nonRepris.toList(),
+                    elementsEcartes = lecture.elementsEcartes
+                )
+            )
         } catch (e: Exception) {
             Log.e("BackupRepository", "Import error", e)
             Result.failure(e)
@@ -229,6 +288,10 @@ class BackupRepository @Inject constructor(
         val accountsAdded: Int,
         val epgAdded: Int,
         val favoritesAdded: Int,
-        val radiosAdded: Int = 0
+        val radiosAdded: Int = 0,
+        // 24/11/2026 : ce que l'écran peut dire en plus après une restauration.
+        val progressionsReprises: Int = 0,
+        val nonRepris: List<String> = emptyList(),
+        val elementsEcartes: Int = 0
     )
 }

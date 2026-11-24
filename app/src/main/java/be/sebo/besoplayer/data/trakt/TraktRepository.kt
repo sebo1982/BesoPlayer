@@ -1,7 +1,15 @@
 package be.sebo.besoplayer.data.trakt
 
 import android.util.Log
+import be.sebo.besoplayer.util.AccesTrakt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import retrofit2.Response
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -10,6 +18,18 @@ class TraktRepository @Inject constructor(
     private val api: TraktApiService,
     private val auth: TraktAuthManager
 ) {
+    // Le code de renouvellement ne sert qu'une fois : deux renouvellements en même temps déconnecteraient le compte.
+    private val verrouRenouvellement = Mutex()
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    /** Messages pour l'écran : connexion Trakt perdue, à refaire (24/11/2026). */
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    /** Enregistre une connexion obtenue par code QR, par code ou par renouvellement, avec son échéance. */
+    suspend fun enregistrerConnexion(reponse: TraktTokenResponse) {
+        val echeance = AccesTrakt.echeance(reponse.createdAt, reponse.expiresIn, maintenant())
+        auth.saveTokens(reponse.accessToken, reponse.refreshToken, echeance)
+    }
     suspend fun authenticate(code: String): Boolean {
         val clientId = auth.clientId.first() ?: return false
         val clientSecret = auth.clientSecret.first() ?: return false
@@ -24,7 +44,7 @@ class TraktRepository @Inject constructor(
             val resp = api.getToken(body)
             if (resp.isSuccessful) {
                 resp.body()?.let {
-                    auth.saveTokens(it.accessToken, it.refreshToken)
+                    enregistrerConnexion(it)
                     return true
                 }
             }
@@ -71,7 +91,9 @@ class TraktRepository @Inject constructor(
 
     suspend fun findItem(title: String, year: Int? = null, type: String = "movie", tmdbId: String? = null, imdbId: String? = null): TraktSearchResponse? {
         if (title.isBlank() && tmdbId.isNullOrBlank() && imdbId.isNullOrBlank()) return null
-        val token = auth.accessToken.first() ?: return null
+        // Sans compte connecté, rien à signaler : inutile de chercher. Mais la recherche elle-même part avec la
+        // seule clé de l'appli (24/11/2026) : avec l'accès du compte, un accès périmé la faisait refuser (401).
+        auth.accessToken.first() ?: return null
         val clientId = auth.clientId.first() ?: return null
         
         // 1. Recherche par ID (Précision maximale)
@@ -82,7 +104,7 @@ class TraktRepository @Inject constructor(
                 val idValue = if (!imdbId.isNullOrBlank()) imdbId else tmdbId.orEmpty()
                 Log.d("TraktRepository", "Searching by ID: $idType=$idValue (type=$type)")
                 
-                val results = api.searchById(idType, idValue, type, token = "Bearer $token", clientId = clientId)
+                val results = api.searchById(idType, idValue, type, clientId = clientId)
                 if (results.isNotEmpty()) {
                     val match = results.find { 
                         (type == "movie" && it.movie != null) || (type == "show" && it.show != null) 
@@ -98,7 +120,7 @@ class TraktRepository @Inject constructor(
         try {
             val query = if (year != null) "$title $year" else title
             Log.d("TraktRepository", "Searching text: '$query' (type=$type)")
-            val results = api.search(type, query, token = "Bearer $token", clientId = clientId)
+            val results = api.search(type, query, clientId = clientId)
             
             val scoredResults = results.mapNotNull { res ->
                 // On donne la priorité au type demandé
@@ -133,24 +155,106 @@ class TraktRepository @Inject constructor(
     }
 
     suspend fun startScrobble(movie: TraktMovie? = null, show: TraktShow? = null, episode: TraktEpisode? = null, progress: Float): Boolean {
-        val token = auth.accessToken.first() ?: return false
-        val clientId = auth.clientId.first() ?: return false
         val request = TraktScrobbleRequest(movie = movie, show = show, episode = episode, progress = progress)
-        return try {
-            val resp = api.startScrobble(request, "Bearer $token", clientId)
-            resp.isSuccessful
-        } catch (e: Exception) { false }
+        return avecAcces { acces, clientId -> api.startScrobble(request, "Bearer $acces", clientId) }
     }
 
     suspend fun stopScrobble(movie: TraktMovie? = null, show: TraktShow? = null, episode: TraktEpisode? = null, progress: Float): Boolean {
-        val token = auth.accessToken.first() ?: return false
-        val clientId = auth.clientId.first() ?: return false
         val request = TraktScrobbleRequest(movie = movie, show = show, episode = episode, progress = progress)
-        return try {
-            val resp = api.stopScrobble(request, "Bearer $token", clientId)
-            resp.isSuccessful
-        } catch (e: Exception) { false }
+        return avecAcces { acces, clientId -> api.stopScrobble(request, "Bearer $acces", clientId) }
     }
+
+    /**
+     * Appel qui touche au compte (24/11/2026) : accès renouvelé avant son échéance ; si Trakt le refuse quand même
+     * (401 : connexion d'avant ce jour, sans échéance connue), un renouvellement puis un seul nouvel essai.
+     */
+    private suspend fun avecAcces(appel: suspend (acces: String, clientId: String) -> Response<Void>): Boolean {
+        val clientId = auth.clientId.first() ?: return false
+        val acces = accesValable() ?: return false
+        return try {
+            val resp = appel(acces, clientId)
+            if (resp.code() == 401) {
+                Log.w("TraktRepository", "Trakt : accès refusé (401), renouvellement")
+                val nouveau = renouveler(acces) ?: return false
+                appel(nouveau, clientId).isSuccessful
+            } else {
+                resp.isSuccessful
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private suspend fun accesValable(): String? {
+        val acces = auth.accessToken.first() ?: return null
+        if (!AccesTrakt.aRenouveler(auth.echeance.first(), maintenant())) return acces
+        // Renouvellement remis à plus tard (réseau, Trakt indisponible) : l'accès actuel sert encore.
+        return renouveler(acces) ?: auth.accessToken.first()
+    }
+
+    /**
+     * Renouvelle l'accès [accesUse] avec le code de renouvellement. Rend le nouvel accès, ou null.
+     * Si un autre appel l'a déjà renouvelé pendant l'attente du verrou, rend celui-là sans redemander.
+     */
+    private suspend fun renouveler(accesUse: String): String? = verrouRenouvellement.withLock {
+        val actuel = auth.accessToken.first() ?: return@withLock null
+        if (actuel != accesUse) return@withLock actuel
+        val code = auth.refreshToken.first()
+        val clientId = auth.clientId.first()
+        val clientSecret = auth.clientSecret.first()
+        if (code.isNullOrBlank() || clientId == null || clientSecret == null) {
+            connexionPerdue("pas de code de renouvellement")
+            return@withLock null
+        }
+        try {
+            val resp = api.getToken(
+                mapOf(
+                    "refresh_token" to code,
+                    "client_id" to clientId,
+                    "client_secret" to clientSecret,
+                    "redirect_uri" to TraktAuthManager.REDIRECT_URI,
+                    "grant_type" to "refresh_token"
+                )
+            )
+            when (AccesTrakt.issue(resp.code())) {
+                AccesTrakt.Issue.RENOUVELE -> {
+                    val reponse = resp.body()
+                    if (reponse == null) {
+                        Log.w("TraktRepository", "Trakt : renouvellement sans réponse lisible")
+                        null
+                    } else {
+                        enregistrerConnexion(reponse)
+                        Log.w("TraktRepository", "Trakt : accès renouvelé (${reponse.expiresIn / 86400} j)")
+                        reponse.accessToken
+                    }
+                }
+                AccesTrakt.Issue.PERDU -> {
+                    connexionPerdue("renouvellement refusé, HTTP ${resp.code()}")
+                    null
+                }
+                AccesTrakt.Issue.PLUS_TARD -> {
+                    Log.w("TraktRepository", "Trakt : renouvellement remis à plus tard, HTTP ${resp.code()}")
+                    null
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("TraktRepository", "Trakt : renouvellement impossible pour l'instant", e)
+            null
+        }
+    }
+
+    /** Connexion morte : on l'efface (les réglages proposent de nouveau le code QR) et on le dit. */
+    private suspend fun connexionPerdue(raison: String) {
+        Log.w("TraktRepository", "Trakt : connexion perdue ($raison), reconnexion nécessaire")
+        auth.clearTokens()
+        _messages.tryEmit("Trakt.tv : connexion expirée. Reconnectez-vous dans Options avancées > Comptes externes")
+    }
+
+    private fun maintenant(): Long = System.currentTimeMillis() / 1000
 
     private fun calculateSimilarity(s1: String, s2: String): Float {
         val norm1 = s1.lowercase().removeAccents()

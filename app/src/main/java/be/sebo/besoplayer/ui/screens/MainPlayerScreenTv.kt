@@ -299,6 +299,35 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
             .focusRequester(rootFocusRequester)
             .focusable()
             .onKeyEvent { event ->
+                // Fenêtres « épisode suivant » et « passer l'intro » en plein écran : OK les accepte, Retour les masque,
+                // que le curseur soit sur elles ou non (24/11/2026, util/FenetresLecture). Avant, resté sur cette
+                // racine, le curseur envoyait OK aux menus et la fenêtre ne pouvait pas être choisie. Appui gardé,
+                // geste au relâchement, comme les autres touches. Fenêtre qui a le curseur : son clic passe avant.
+                val toucheFenetre = when (event.key) {
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> be.sebo.besoplayer.util.FenetresLecture.Touche.OK
+                    Key.Back -> be.sebo.besoplayer.util.FenetresLecture.Touche.RETOUR
+                    else -> be.sebo.besoplayer.util.FenetresLecture.Touche.AUTRE
+                }
+                val gesteFenetre = be.sebo.besoplayer.util.FenetresLecture.geste(
+                    toucheFenetre,
+                    suivantAffiche = showNextEpisodeSuggestion != null,
+                    introAffichee = showSkipIntro,
+                    menusAffiches = isMenuVisible || isMenuContentVisible || isSplitMode,
+                    ficheOuverte = ficheParDessus()
+                )
+                if (gesteFenetre != be.sebo.besoplayer.util.FenetresLecture.Geste.AUCUN) {
+                    if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
+                        Log.w("TV", "Fenêtre de lecture : $gesteFenetre")
+                        when (gesteFenetre) {
+                            be.sebo.besoplayer.util.FenetresLecture.Geste.EPISODE_SUIVANT -> viewModel.playNext()
+                            be.sebo.besoplayer.util.FenetresLecture.Geste.MASQUER_SUIVANT -> viewModel.masquerEpisodeSuivant()
+                            be.sebo.besoplayer.util.FenetresLecture.Geste.PASSER_INTRO -> viewModel.skipIntro()
+                            be.sebo.besoplayer.util.FenetresLecture.Geste.MASQUER_INTRO -> viewModel.masquerPasserIntro()
+                            be.sebo.besoplayer.util.FenetresLecture.Geste.AUCUN -> {}
+                        }
+                    }
+                    return@onKeyEvent true
+                }
                 // Touche retour : Compose (1.12.1, FocusInteropUtils : Key.Back -> FocusDirection.Exit) s'en sert
                 // d'abord pour « sortir » de l'élément qui a le curseur, vers le premier parent sélectionnable, ici
                 // cette racine invisible. La touche était alors avalée : sur une fiche, le premier retour perdait le
@@ -744,6 +773,17 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                                     Spacer(Modifier.width(12.dp))
                                     Icon(Icons.Default.SkipNext, null, tint = Color.White)
                                 }
+                                // Mode d'emploi, seulement quand OK et Retour agissent sur la fenêtre (plein écran,
+                                // sans la barre de lecture : util/FenetresLecture, 24/11/2026)
+                                if (!isMenuVisible && !isSplitMode) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        "OK : regarder   ·   Retour : masquer",
+                                        color = Color.White.copy(alpha = 0.9f),
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 12.sp
+                                    )
+                                }
                             }
                         }
                     }
@@ -767,15 +807,27 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                             border = BorderStroke(3.dp, Color.White),
                             tonalElevation = 8.dp
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                horizontalAlignment = Alignment.End
                             ) {
-                                Icon(Icons.Default.KeyboardArrowUp, null, tint = Color.Black)
-                                Spacer(Modifier.width(8.dp))
-                                Icon(Icons.Default.FastForward, null, tint = Color.Black)
-                                Spacer(Modifier.width(12.dp))
-                                Text("PASSER L'INTRO", color = Color.Black, fontWeight = FontWeight.Black)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.KeyboardArrowUp, null, tint = Color.Black)
+                                    Spacer(Modifier.width(8.dp))
+                                    Icon(Icons.Default.FastForward, null, tint = Color.Black)
+                                    Spacer(Modifier.width(12.dp))
+                                    Text("PASSER L'INTRO", color = Color.Black, fontWeight = FontWeight.Black)
+                                }
+                                // Même mode d'emploi que « épisode suivant » (24/11/2026)
+                                if (!isMenuVisible && !isSplitMode) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        "OK : passer   ·   Retour : masquer",
+                                        color = Color.Black.copy(alpha = 0.85f),
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 12.sp
+                                    )
+                                }
                             }
                         }
                     }
