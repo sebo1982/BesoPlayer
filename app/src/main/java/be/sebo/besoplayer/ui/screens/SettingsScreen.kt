@@ -1443,7 +1443,8 @@ fun SettingsScreen(
                         Text(text = "BesoPlayer", style = MaterialTheme.typography.titleLarge, color = Color.White)
                         // Numéro lu dans l'appli elle-même (versionName de build.gradle.kts), plus écrit en dur :
                         // « À propos » affichait encore 0.95 après le passage en 0.96 (Sébastien, 25/11/2026).
-                        Text(text = be.sebo.besoplayer.BuildConfig.VERSION_NAME, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        // Depuis la 1.0, versionName ne contient que le numéro : « Version 1.0 » sous le nom.
+                        Text(text = "Version ${be.sebo.besoplayer.BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
                             text = "Pour le plaisir de partager ;-)",
