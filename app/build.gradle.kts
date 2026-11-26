@@ -44,8 +44,8 @@ android {
         minSdk = 24
         targetSdk = 37
         // À augmenter à chaque version publiée : un appareil ne voit une mise à jour que si ce numéro monte
-        versionCode = 6
-        versionName = "BesPlayertv 0.96 beta"
+        versionCode = 7
+        versionName = "BesPlayertv 1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -84,6 +84,28 @@ android {
         debug {
             isMinifyEnabled = false
         }
+        // Versions du banc d'essai (26/11/2026), pour l'émulateur dédié seulement (module :baselineprofile) :
+        // nom à part « be.sebo.besoplayer.banc » (les essais effacent ses données : jamais celles de la vraie appli),
+        // signature d'essai, profilable par l'outil de mesure (src/<version>/AndroidManifest.xml).
+        //   - benchmark : construite comme la version finale (même optimiseur, mêmes règles) -> mesures.
+        //   - profilage : même chose SANS optimiseur, pour que le profil garde les vrais noms du code
+        //     (l'optimiseur les traduit ensuite dans la version finale).
+        create("benchmark") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".banc"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+            isDebuggable = false
+        }
+        create("profilage") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".banc"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+            isDebuggable = false
+            isMinifyEnabled = false
+            isShrinkResources = false
+        }
     }
 
     compileOptions {
@@ -109,6 +131,19 @@ android {
         arg("ksp.incremental", "false")
     }
 }
+
+// Profil de démarrage (26/11/2026) : la liste du code utilisé au lancement et dans les parcours courants
+// (téléphone et télé), fabriquée par le module :baselineprofile sur un émulateur. Android compile ce code
+// d'avance au lieu de l'interpréter : démarrage et menus plus rapides dès le premier lancement.
+//   - Fichiers : src/main/baselineProfiles/baseline-prof.txt et startup-prof.txt, repris d'office par AGP à
+//     chaque version finale (aucun émulateur nécessaire pour construire). Surtout pas src/main/generated/... :
+//     seul le plugin androidx.baselineprofile lit ce dossier-là, AGP l'ignore (constaté le 26/11/2026).
+//     Pas dans un dossier « release » non plus : le .gitignore (**/release/) l'écarterait de GitHub.
+//   - startup-prof.txt : le code du démarrage est rangé en tête du premier fichier de code (actif d'office
+//     depuis AGP 8.3 quand le fichier existe).
+//   - Hors Google Play (APK installée à la main), profileinstaller installe le profil au premier lancement et
+//     Android le compile au repos (ou tout de suite : adb shell cmd package compile -f -m speed-profile <paquet>).
+//   - Le refaire : recette besoplayer-banc.ps1 -Action Generer (émulateur dédié).
 
 dependencies {
 
@@ -181,6 +216,9 @@ dependencies {
     // Codes QR fabriqués sur l'appareil (jumelage BesoLink, Trakt), au lieu du service en ligne api.qrserver.com.
     // Project Nayuki, licence MIT, sans dépendance. Version figée : ne pas monter sans relire le code.
     implementation("io.nayuki:qrcodegen:1.8.0")
+    // Installe le profil de démarrage au premier lancement quand l'APK ne vient pas de Google Play (26/11/2026).
+    // Déjà tirée par Compose ; déclarée pour que sa présence ne dépende pas d'une autre bibliothèque.
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     
     // UI TV (si nécessaire)
     implementation("androidx.tv:tv-foundation:1.0.0")

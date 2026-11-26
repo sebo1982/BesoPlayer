@@ -77,7 +77,9 @@
     <!-- ============================================================ -->
     <!-- APPLICATION -->
     <!-- ============================================================ -->
-    <!-- Icône (téléphones, tablettes) : le logo carré d'origine, ic_launcher.
+    <!-- Icône (téléphones, tablettes) : ic_launcher, le logo carré d'origine aux 5 densités, et en icône adaptative
+         (Android 8+, mipmap-anydpi-v26) que chaque téléphone découpe à sa forme (26/11/2026 ; avant, une seule image de
+         1024 px rangée comme pour les écrans les moins fins). Petite icône de notification : ic_notification.
          Bannière (accueil des télés Android TV et Google TV) : banner_tv, 16:9, logo + nom, 160x90 à 640x360
          selon la densité (règles Google : texte dans l'image, logo entier dans la zone sûre). Avant le 22/11/2026,
          la télé recevait le logo carré, mal adapté à sa case rectangulaire. -->
@@ -87,7 +89,7 @@
         android:largeHeap="true"
         android:requestLegacyExternalStorage="true"
         android:banner="@mipmap/banner_tv"
-        android:icon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"

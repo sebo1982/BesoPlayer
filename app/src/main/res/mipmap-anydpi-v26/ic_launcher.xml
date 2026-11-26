@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Icone adaptative (Android 8+) : le logo entier dans les 72 dp visibles, degrade prolonge dans la marge.
+     Fabriquee par l'outil d'icones de BesoPlayer le 26/11/2026 depuis le logo carre d'origine. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@mipmap/ic_launcher_background" />
+    <foreground android:drawable="@android:color/transparent" />
+</adaptive-icon>

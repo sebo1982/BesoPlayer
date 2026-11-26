@@ -217,7 +217,9 @@ class BesoLinkWidgetSyncService : Service() {
             .setShowActionsInCompactView(0, 1, 2)
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher)
+            // Silhouette blanche sur fond transparent, comme Android l'exige : le logo en couleur, sans transparence,
+            // donnait un carré uni (26/11/2026, outil d'icônes)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(displayTitle)
             .setContentText("Connecté à $tvName")
             .setContentIntent(contentIntent)

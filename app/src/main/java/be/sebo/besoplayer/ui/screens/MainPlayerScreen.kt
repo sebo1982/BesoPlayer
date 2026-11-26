@@ -120,6 +120,10 @@ private fun <T> rememberLoggedState(
 @Composable
 fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()) {
     val context = LocalContext.current
+    // Position de chaque liste (et ses groupes ouverts), gardée pendant que la vidéo occupe l'écran : la liste quitte
+    // l'écran pendant la lecture et revenait en haut, groupes repliés (Sébastien, 25/11/2026). Une mémoire par section
+    // et par catégorie : entrer dans une catégorie part du haut, en ressortir retrouve l'endroit d'où l'on venait.
+    val etatsDesListes = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
     val allAccounts by viewModel.allAccounts.collectAsStateWithLifecycle(emptyList())
     val currentAccount by viewModel.currentAccount.collectAsStateWithLifecycle()
@@ -669,6 +673,8 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                             val screenTitle = if (isInsideFolder && currentFolderTitle.isNotBlank()) currentFolderTitle else ""
                             val groupedChannels by viewModel.groupedPlaylist.collectAsStateWithLifecycle()
                             val folderItems by viewModel.folderItemsList.collectAsStateWithLifecycle()
+                            val cleDeLaListe = currentScreen.name + "|" + (if (isInsideFolder) currentFolderTitle else "")
+                            etatsDesListes.SaveableStateProvider(cleDeLaListe) {
                             ChannelListScreen(
                                 viewModel = viewModel,
                                 channels = channels,
@@ -710,6 +716,7 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                                 getUniversalId = { viewModel.getUniversalId(it) },
                                 onClose = { resetTimer(); viewModel.hideMenu() }
                             )
+                            }
                         }
                         Screen.EPG_GUIDE -> EpgGuideScreen(upcomingEpg = upcomingEpg, onChannelClick = { channel, program -> resetTimer(); viewModel.playChannel(channel, program) }, onClose = { viewModel.navigateTo(Screen.CHANNELS, addToStack = false) }, onRefreshEpg = { viewModel.forceRefreshEpgGuide() })
                         Screen.SETTINGS -> SettingsScreen(viewModel = viewModel)

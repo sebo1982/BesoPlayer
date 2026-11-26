@@ -64,6 +64,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.withLock
 import androidx.media3.datasource.HttpDataSource
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -1207,6 +1208,20 @@ class PlayerViewModel @Inject constructor(
     private val _isFullscreen = MutableStateFlow(false)
     val isFullscreen: StateFlow<Boolean> = _isFullscreen.asStateFlow()
 
+    // Guide : ce que l'émission en cours doit couvrir selon ce que l'écran montre (26/11/2026, util/RythmeGuide).
+    // L'activité dit si elle est à l'écran (MainActivity.onStart / onStop). Déclaré avant init, qui lance la boucle.
+    private val _appliVisible = MutableStateFlow(true)
+    private val porteeGuide: StateFlow<be.sebo.besoplayer.util.PorteeGuide> = combine(
+        _appliVisible, _currentChannel, _isSplitMode, _isMenuVisible, _isMenuContentVisible
+    ) { visible, chaine, scinde, menu, contenu ->
+        be.sebo.besoplayer.util.RythmeGuide.portee(visible, chaine != null, scinde, menu, contenu)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, be.sebo.besoplayer.util.PorteeGuide.LISTE)
+
+    /** L'activité est à l'écran (onStart) ou cachée (onStop) : le guide ne travaille pas pour un écran caché. */
+    fun appliVisible(visible: Boolean) {
+        _appliVisible.value = visible
+    }
+
     private val _showAccountMenu = MutableStateFlow(false)
     val showAccountMenu: StateFlow<Boolean> = _showAccountMenu.asStateFlow()
 
@@ -1616,6 +1631,13 @@ class PlayerViewModel @Inject constructor(
     private val screenPlaylist = mutableMapOf<Screen, List<PlaylistItem>>()
     private val screenFolderTitle = mutableMapOf<Screen, String>()
     private val screenFolderStacks = mutableMapOf<Screen, List<List<PlaylistItem>>>()
+    // Avec plusieurs comptes : vue « toutes les sources » et compte déplié de chaque section (25/11/2026)
+    private val screenMergedMode = mutableMapOf<Screen, Boolean>()
+    private val screenExpandedAccount = mutableMapOf<Screen, Long?>()
+    // Nombre de comptes actifs vu la dernière fois : la vue des sources ne revient que s'il change (MemoireSections)
+    private var nombreComptesActifsVus: Int? = null
+    // Une date d'indexation à la fois, écrite sur le compte relu en base (updateAccountIndexTime)
+    private val verrouIndexation = kotlinx.coroutines.sync.Mutex()
 
     private val _allLiveItems = MutableStateFlow<List<PlaylistItem>>(emptyList())
     private val _allVodItems = MutableStateFlow<List<PlaylistItem>>(emptyList())
@@ -2210,12 +2232,17 @@ class PlayerViewModel @Inject constructor(
             }
         }
 
-        // EPG Refresh cycle (différé au démarrage)
+        // Guide (différé au démarrage) : émission en cours recalculée chaque minute, et aussitôt que l'écran en montre
+        // plus (sortie du plein écran, retour dans l'appli). Plein écran : la seule chaîne en cours ; appli cachée :
+        // rien (26/11/2026, util/RythmeGuide ; avant, toute la liste chaque minute, même en plein écran).
         viewModelScope.launch {
             kotlinx.coroutines.delay(8000)
             while (true) {
-                updateEpgSnapshot()
-                kotlinx.coroutines.delay(60000) // Update every minute
+                val portee = porteeGuide.value
+                updateEpgSnapshot(portee)
+                kotlinx.coroutines.withTimeoutOrNull(60_000L) {
+                    porteeGuide.first { be.sebo.besoplayer.util.RythmeGuide.plusLarge(it, portee) }
+                }
             }
         }
 
@@ -2251,18 +2278,26 @@ class PlayerViewModel @Inject constructor(
 
                 updateCombinedItems()
 
-                // Ajuster automatiquement le mode fusionné si le nombre de comptes change
-                if (accounts.size > 1) {
-                    if (!_isInsideFolder.value) {
-                        _isShowingMergedAccounts.value = true
+                // Ajuster automatiquement le mode fusionné si le nombre de comptes change. Seulement alors : avant le
+                // 25/11/2026, chaque mise à jour d'un compte en base (date d'indexation toutes les 15 min, échéance)
+                // remettait la liste des sources à la place de la catégorie choisie (util/MemoireSections).
+                val nombreAvant = nombreComptesActifsVus
+                nombreComptesActifsVus = accounts.size
+                when (be.sebo.besoplayer.util.MemoireSections.fusionApresComptes(nombreAvant, accounts.size)) {
+                    be.sebo.besoplayer.util.MemoireSections.Fusion.ACTIVER -> {
+                        if (!_isInsideFolder.value) {
+                            _isShowingMergedAccounts.value = true
+                        }
                     }
-                } else {
-                    _isShowingMergedAccounts.value = false
-                    // Si un seul compte reste, on le sélectionne s'il n'y en avait pas
-                    if (accounts.size == 1 && _currentAccount.value == null) {
-                        _currentAccount.value = accounts.first()
-                        loadPlaylistForAccount(accounts.first(), shouldNavigate = false)
+                    be.sebo.besoplayer.util.MemoireSections.Fusion.DESACTIVER -> {
+                        _isShowingMergedAccounts.value = false
+                        // Si un seul compte reste, on le sélectionne s'il n'y en avait pas
+                        if (accounts.size == 1 && _currentAccount.value == null) {
+                            _currentAccount.value = accounts.first()
+                            loadPlaylistForAccount(accounts.first(), shouldNavigate = false)
+                        }
                     }
+                    be.sebo.besoplayer.util.MemoireSections.Fusion.GARDER -> {}
                 }
 
                 // Lancer l'indexation pour les nouveaux comptes actifs de manière séquentielle
@@ -2739,6 +2774,8 @@ class PlayerViewModel @Inject constructor(
         screenPlaylist.clear()
         screenFolderTitle.clear()
         screenFolderStacks.clear()
+        screenMergedMode.clear()
+        screenExpandedAccount.clear()
 
         // XTREAM, STALKER & ENIGMA API logic (Folder-based navigation)
         val isFolderBased = account.getAccountType() == AccountType.XTREAM || 
@@ -2859,21 +2896,25 @@ class PlayerViewModel @Inject constructor(
         val oldScreen = _currentScreen.value
 
         if (s != oldScreen) {
-            // Activer le mode "Merged" si plusieurs comptes sont actifs au moment d'arriver sur un écran de contenu
-            if (_activeAccounts.value.size > 1 && (s == Screen.CHANNELS || s == Screen.MOVIES || s == Screen.SERIES)) {
-                _isShowingMergedAccounts.value = true
-                _isInsideFolder.value = false
-                _expandedAccountIdInMergedMode.value = null
-            } else if (_activeAccounts.value.size <= 1) {
-                _isShowingMergedAccounts.value = false
-            }
+            val plusieursComptes = _activeAccounts.value.size > 1
+            val ecranDeContenu = s == Screen.CHANNELS || s == Screen.MOVIES || s == Screen.SERIES
 
-            // 1. Sauvegarder l'état de l'ancien écran
+            // 1. Sauvegarder l'état de l'ancien écran TEL QU'IL EST. Avant le 25/11/2026, avec plusieurs comptes, la
+            // catégorie ouverte était refermée (et le compte replié) AVANT cette sauvegarde quand on allait vers
+            // Chaînes, Films ou Séries : en revenant, la section montrait la liste des sources et la catégorie était
+            // perdue (Sébastien : « je dois revenir en arrière et recliquer dessus »). Voir util/MemoireSections.
             screenInsideFolder[oldScreen] = _isInsideFolder.value
             screenFolderItems[oldScreen] = _currentFolderItems.value
             screenPlaylist[oldScreen] = _playlist.value
             screenFolderTitle[oldScreen] = _currentFolderTitle.value
             screenFolderStacks[oldScreen] = folderItemsStack.toList()
+            screenMergedMode[oldScreen] = _isShowingMergedAccounts.value
+            screenExpandedAccount[oldScreen] = _expandedAccountIdInMergedMode.value
+            val arrivee = be.sebo.besoplayer.util.MemoireSections.arrivee(
+                dejaVisitee = screenInsideFolder.containsKey(s),
+                plusieursComptes = plusieursComptes,
+                ecranDeContenu = ecranDeContenu
+            )
 
             if (addToStack) {
                 navigationStack.push(oldScreen)
@@ -2900,7 +2941,24 @@ class PlayerViewModel @Inject constructor(
                 _currentFolderTitle.value = screenFolderTitle[s] ?: ""
                 folderItemsStack.clear()
                 screenFolderStacks[s]?.forEach { folderItemsStack.push(it) }
+                when (arrivee) {
+                    // Déjà vue : le compte déplié et la vue des sources reviennent aussi
+                    be.sebo.besoplayer.util.MemoireSections.Arrivee.RESTAURER -> {
+                        if (ecranDeContenu) {
+                            _isShowingMergedAccounts.value = plusieursComptes && (screenMergedMode[s] ?: true)
+                            _expandedAccountIdInMergedMode.value = screenExpandedAccount[s]
+                        }
+                    }
+                    // Première visite avec plusieurs comptes : la liste des sources, comme avant
+                    be.sebo.besoplayer.util.MemoireSections.Arrivee.RACINE_DES_COMPTES -> {
+                        _isShowingMergedAccounts.value = true
+                        _isInsideFolder.value = false
+                        _expandedAccountIdInMergedMode.value = null
+                    }
+                    be.sebo.besoplayer.util.MemoireSections.Arrivee.ORDINAIRE -> {}
+                }
             }
+            if (!plusieursComptes) _isShowingMergedAccounts.value = false
         }
 
         _currentScreen.value = s
@@ -5001,6 +5059,17 @@ class PlayerViewModel @Inject constructor(
 
     fun loadPlaylist(url: String, account: M3UAccount? = null, shouldNavigate: Boolean = true) {
         viewModelScope.launch {
+            // La liste lue ici ne remplace l'affichage que si c'est celle du compte affiché. Avant le 25/11/2026, le
+            // rechargement quotidien d'un compte M3U ou Enigma (boucle des 15 min) remplaçait la liste en cours, même
+            // celle d'un autre compte, et les catégories d'un compte Enigma par sa liste M3U (util/MemoireSections).
+            fun afficherSiCompteAffiche(liste: List<PlaylistItem>) {
+                val type = account?.getAccountType()
+                val parDossiers = type == AccountType.XTREAM || type == AccountType.STALKER ||
+                    (type == AccountType.ENIGMA && account?.url?.contains("enigma2.php") == true)
+                if (be.sebo.besoplayer.util.MemoireSections.remplacerListeAffichee(account?.id, _currentAccount.value?.id, parDossiers)) {
+                    _playlist.value = liste
+                }
+            }
             val effectiveUrl = if (url.startsWith("enigma2://")) {
                 buildEnigmaM3uUrl(url, account)
             } else {
@@ -5027,7 +5096,7 @@ class PlayerViewModel @Inject constructor(
                         }
                     }
                     withContext(Dispatchers.Main) {
-                        _playlist.value = list
+                        afficherSiCompteAffiche(list)
                         if (shouldNavigate && _currentScreen.value == Screen.ACCOUNTS) {
                             navigateTo(Screen.HOME)
                         }
@@ -5077,7 +5146,7 @@ class PlayerViewModel @Inject constructor(
                     }
                 }
                 withContext(Dispatchers.Main) {
-                    _playlist.value = list
+                    afficherSiCompteAffiche(list)
                     if (shouldNavigate && _currentScreen.value == Screen.ACCOUNTS) {
                         navigateTo(Screen.HOME)
                     }
@@ -5093,7 +5162,7 @@ class PlayerViewModel @Inject constructor(
                     val cachedList = withContext(Dispatchers.IO) { parseCacheFile(cacheFile) }
                     account?.let { acc -> cacheLive[acc.id] = cachedList }
                     withContext(Dispatchers.Main) {
-                        _playlist.value = cachedList
+                        afficherSiCompteAffiche(cachedList)
                         if (shouldNavigate && _currentScreen.value == Screen.ACCOUNTS) {
                             navigateTo(Screen.HOME)
                         }
@@ -5162,7 +5231,7 @@ class PlayerViewModel @Inject constructor(
                         }
 
                         withContext(Dispatchers.Main) {
-                            _playlist.value = freshList
+                            afficherSiCompteAffiche(freshList)
                             if (!isBackgroundDownload && shouldNavigate && _currentScreen.value == Screen.ACCOUNTS) {
                                 navigateTo(Screen.HOME)
                             }
@@ -6340,13 +6409,16 @@ class PlayerViewModel @Inject constructor(
 
     private fun updateAccountIndexTime(account: M3UAccount, type: String) {
         viewModelScope.launch {
-            val updated = when(type) {
-                "live" -> account.copy(lastIndexedLive = System.currentTimeMillis())
-                "vod" -> account.copy(lastIndexedVod = System.currentTimeMillis())
-                "series" -> account.copy(lastIndexedSeries = System.currentTimeMillis())
-                else -> account
+            // La date s'écrit sur le compte RELU en base, une écriture à la fois. Avant le 25/11/2026, elle partait de
+            // la copie reçue par l'indexation : celle des films remettait l'ancienne date des chaînes, et les chaînes
+            // des comptes Xtream étaient retéléchargées toutes les 15 min (journal de l'émulateur : Prime et king à
+            // 22:07 puis 22:25), chaque fois avec une mise à jour du compte (util/MemoireSections).
+            val updated = verrouIndexation.withLock {
+                val actuel = accountRepository.getAccountById(account.id) ?: return@launch
+                val maj = be.sebo.besoplayer.util.MemoireSections.avecIndexation(actuel, type, System.currentTimeMillis())
+                accountRepository.updateAccount(maj)
+                maj
             }
-            accountRepository.updateAccount(updated)
 
             // Mettre à jour _currentAccount si c'est celui qui est actif
             if (_currentAccount.value?.id == updated.id) {
@@ -6407,10 +6479,15 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    private suspend fun updateEpgSnapshot() {
+    private suspend fun updateEpgSnapshot(portee: be.sebo.besoplayer.util.PorteeGuide = porteeGuide.value) {
+        // Appli cachée : rien à afficher, l'ancien instantané reste (recalculé dès le retour, voir la boucle du guide)
+        if (portee == be.sebo.besoplayer.util.PorteeGuide.RIEN) return
+        val seuleChaineEnCours = portee == be.sebo.besoplayer.util.PorteeGuide.CHAINE_EN_COURS
         val items = withContext(Dispatchers.Default) {
-            // Uniquement ce qui est potentiellement visible ou dans la playlist active (util/GuideProgrammes, lot 4b2)
-            GuideProgrammes.elementsPourInstantane(_isInsideFolder.value, _currentFolderItems.value, _playlist.value)
+            // Plein écran : la chaîne en cours seule (programme de la barre de lecture, currentChannelEpgPrograms) ;
+            // sinon ce qui est potentiellement visible ou dans la playlist active (util/GuideProgrammes, lot 4b2)
+            if (seuleChaineEnCours) listOfNotNull(_currentChannel.value)
+            else GuideProgrammes.elementsPourInstantane(_isInsideFolder.value, _currentFolderItems.value, _playlist.value)
         }
 
         if (items.isEmpty()) {
@@ -6418,19 +6495,22 @@ class PlayerViewModel @Inject constructor(
             return
         }
 
+        val maintenant = System.currentTimeMillis()
+        // Une demande par paquet de 900 chaînes, au lieu d'une à deux par chaîne (26/11/2026)
+        val duGuide = epgRepository.getCurrentPrograms(items.map { GuideProgrammes.cleCanal(it) }, maintenant)
         val newEpgMap = mutableMapOf<String, be.sebo.besoplayer.data.model.EpgProgram>()
-
-        withContext(Dispatchers.IO) {
-            val maintenant = System.currentTimeMillis()
-            for (item in items) {
-                val channelId = GuideProgrammes.cleCanal(item)
-                // Guide d'abord, sinon l'émission envoyée par le serveur Enigma si elle est encore en cours
-                (epgRepository.getCurrentProgram(channelId) ?: NomChaine.enCours(emissionsServeur[item.id], maintenant))?.let { program ->
-                    newEpgMap[item.id] = program
-                }
+        for (item in items) {
+            // Guide d'abord, sinon l'émission envoyée par le serveur Enigma si elle est encore en cours
+            (duGuide[GuideProgrammes.cleCanal(item)] ?: NomChaine.enCours(emissionsServeur[item.id], maintenant))?.let { program ->
+                newEpgMap[item.id] = program
             }
         }
-        _epgMap.value = newEpgMap
+        // Plein écran : les autres chaînes gardent leur émission, pour que la liste ne revienne pas vide
+        _epgMap.value = if (seuleChaineEnCours) {
+            be.sebo.besoplayer.util.RythmeGuide.remplacer(_epgMap.value, items.mapTo(HashSet()) { it.id }, newEpgMap)
+        } else {
+            newEpgMap
+        }
     }
 
     private suspend fun updateUpcomingEpg() {
@@ -7190,6 +7270,11 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun clearMemoryCaches() {
+        // Ce qui est À L'ÉCRAN reste : la liste des catégories (_playlist), les éléments de la catégorie ouverte
+        // (_currentFolderItems) et la mémoire des sections. Avant le 25/11/2026, ils étaient vidés ici alors que la
+        // catégorie restait « ouverte » : en revenant dans l'appli, son titre s'affichait au-dessus d'une liste vide
+        // (Sébastien : « je dois revenir en arrière et recliquer dessus »). Ils pèsent peu ; les index complets des
+        // comptes, eux, se relisent sur le disque (util/MemoireSections).
         cacheLive.clear()
         cacheFolders.clear()
         cacheFolderContent.clear()
@@ -7199,13 +7284,12 @@ class PlayerViewModel @Inject constructor(
         cacheAllLivePerAccount.clear()
         cacheAllVodPerAccount.clear()
         cacheAllSeriesPerAccount.clear()
-        _playlist.value = emptyList()
-        _currentFolderItems.value = emptyList()
         _allLiveItems.value = emptyList()
         _allVodItems.value = emptyList()
         _allSeriesItems.value = emptyList()
         System.gc() // Suggérer au système de libérer la mémoire
-        Log.d("PlayerViewModel", "Memory caches cleared due to system request")
+        // En avertissement : la version finale retire les journaux d'information (diagnostic)
+        Log.w("PlayerViewModel", "Mémoire libérée à la demande d'Android (liste affichée gardée)")
     }
 
     override fun onCleared() {

@@ -15,6 +15,11 @@ interface EpgDao {
     @Query("SELECT * FROM epg_programs WHERE channelId = :channelId AND :currentTime >= startTime AND :currentTime < endTime LIMIT 1")
     suspend fun getCurrentProgram(channelId: String, currentTime: Long): EpgProgram?
 
+    // Émission en cours de plusieurs chaînes en une demande (26/11/2026, EpgRepository.getCurrentPrograms) : au plus
+    // 900 identifiants par appel (limite de SQLite) ; le choix entre deux émissions qui se chevauchent est fait à part.
+    @Query("SELECT * FROM epg_programs WHERE channelId IN (:channelIds) AND :currentTime >= startTime AND :currentTime < endTime")
+    suspend fun getCurrentProgramsForChannels(channelIds: List<String>, currentTime: Long): List<EpgProgram>
+
     @Query("SELECT * FROM epg_programs WHERE channelId = :channelId AND :currentTime >= startTime AND :currentTime < endTime LIMIT 1")
     fun observeCurrentProgram(channelId: String, currentTime: Long): Flow<EpgProgram?>
 

@@ -248,10 +248,13 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         // BesoLink : l'appli est visible, elle peut afficher un code d'appairage ou confirmer une sauvegarde reçue
         besoLink.ecranVisible = true
+        // Guide : recalculé dès le retour à l'écran, plus du tout appli cachée (26/11/2026, util/RythmeGuide)
+        viewModel.appliVisible(true)
     }
 
     override fun onStop() {
         besoLink.ecranVisible = false
+        viewModel.appliVisible(false)
         super.onStop()
     }
 
@@ -507,7 +510,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+        // Plus au simple passage en arrière-plan (niveau 20, envoyé à chaque écran verrouillé ou changement d'appli) :
+        // seulement sous une vraie pression (util/MemoireSections, 25/11/2026). Avant, « >= 15 » l'incluait.
+        if (be.sebo.besoplayer.util.MemoireSections.viderSurNiveau(level)) {
             viewModel.clearMemoryCaches()
         }
     }

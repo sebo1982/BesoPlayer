@@ -1429,7 +1429,11 @@ fun SettingsScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Image(
-                            painter = painterResource(id = R.drawable.ic_launcher),
+                            // Logo à sa taille (320 px pour 80 dp), dans un dossier sans densité : avant le 26/11/2026,
+                            // le logo de 1024 px, rangé comme pour les écrans les moins fins, était agrandi par Android
+                            // avant l'affichage (environ 17 Mo de mémoire sur une télé, plus de 30 Mo sur un téléphone).
+                            // Pas l'icône de l'appli : painterResource ne sait pas dessiner une icône adaptative.
+                            painter = painterResource(id = R.drawable.logo_besoplayer),
                             contentDescription = "Logo BesoPlayer",
                             modifier = Modifier
                                 .size(80.dp)
@@ -1437,7 +1441,9 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.height(16.dp))
                         Text(text = "BesoPlayer", style = MaterialTheme.typography.titleLarge, color = Color.White)
-                        Text(text = "BesPlayertv 0.95 beta", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        // Numéro lu dans l'appli elle-même (versionName de build.gradle.kts), plus écrit en dur :
+                        // « À propos » affichait encore 0.95 après le passage en 0.96 (Sébastien, 25/11/2026).
+                        Text(text = be.sebo.besoplayer.BuildConfig.VERSION_NAME, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
                             text = "Pour le plaisir de partager ;-)",

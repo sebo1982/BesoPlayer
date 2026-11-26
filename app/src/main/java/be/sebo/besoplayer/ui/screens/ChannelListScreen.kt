@@ -60,6 +60,15 @@ import be.sebo.besoplayer.util.DeviceUtils
 import be.sebo.besoplayer.util.Identifiants
 import kotlinx.coroutines.launch
 
+/** Groupes ouverts d'une liste, en texte (« 1 » ouvert, « 0 » fermé, puis le nom) pour la mémoire d'Android. */
+private val SaverGroupesOuverts: androidx.compose.runtime.saveable.Saver<androidx.compose.runtime.snapshots.SnapshotStateMap<String, Boolean>, ArrayList<String>> =
+    androidx.compose.runtime.saveable.Saver(
+        save = { carte -> ArrayList(carte.map { (groupe, ouvert) -> (if (ouvert) "1" else "0") + groupe }) },
+        restore = { liste ->
+            mutableStateMapOf<String, Boolean>().apply { liste.forEach { put(it.drop(1), it.startsWith("1")) } }
+        }
+    )
+
 @androidx.media3.common.util.UnstableApi
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -120,7 +129,9 @@ fun ChannelListScreen(
     val folders = remember(channels, foldersInput) {
         Identifiants.sansDoublons(foldersInput ?: channels.filter { it.id.startsWith("folder_") })
     }
-    val expandedGroups = remember(channels) {
+    // Groupes ouverts : gardés quand la liste quitte l'écran pendant une vidéo (téléphone, MainPlayerScreen, 25/11/2026).
+    // Remis à zéro, comme avant, quand la liste elle-même change pendant qu'elle est affichée.
+    val expandedGroups = androidx.compose.runtime.saveable.rememberSaveable(channels, saver = SaverGroupesOuverts) {
         val map = mutableStateMapOf<String, Boolean>()
         // Auto-expand if few groups (Radios usually only has 1 or 2)
         if (channels.isNotEmpty() && (groupedChannels.size <= 3 || screenTitle.contains("Radio", ignoreCase = true))) {

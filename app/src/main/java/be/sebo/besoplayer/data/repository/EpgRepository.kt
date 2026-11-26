@@ -263,6 +263,22 @@ class EpgRepository @Inject constructor(
         return program
     }
 
+    /**
+     * Émission en cours de plusieurs chaînes : une demande par paquet de 900 identifiants, au lieu d'une à deux par
+     * chaîne avec getCurrentProgram (26/11/2026, util/RythmeGuide). Même règle : identifiant résolu par le nom d'abord,
+     * sinon l'identifiant tel quel. Clés du résultat = identifiants demandés (sans les vides).
+     */
+    suspend fun getCurrentPrograms(idsOrNames: List<String>, currentTime: Long): Map<String, EpgProgram> = withContext(Dispatchers.IO) {
+        val demandes = idsOrNames.filter { it.isNotBlank() }.distinct()
+        if (demandes.isEmpty()) return@withContext emptyMap()
+        val resolus = LinkedHashMap<String, String>(demandes.size)
+        for (id in demandes) resolus[id] = resolveChannelId(id)
+        val cibles = (resolus.values + resolus.keys).distinct()
+        val trouvees = ArrayList<EpgProgram>()
+        cibles.chunked(900).forEach { paquet -> trouvees.addAll(epgDao.getCurrentProgramsForChannels(paquet, currentTime)) }
+        be.sebo.besoplayer.util.RythmeGuide.emissionsEnCours(resolus, trouvees)
+    }
+
     suspend fun getUpcomingPrograms(idOrName: String): List<EpgProgram> {
         if (idOrName.isBlank()) return emptyList()
         val currentTime = System.currentTimeMillis()
