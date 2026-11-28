@@ -162,18 +162,31 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
         cancelFocusChange()
     }
 
-    // Minuteur d'inactivité pour cacher les contrôles
-    LaunchedEffect(isMenuVisible, isMenuContentVisible, currentChannel, currentScreen, isImeActive) {
-        if (isMenuVisible && !isMenuContentVisible && currentChannel != null 
-            && currentScreen != Screen.ACCOUNTS && currentScreen != Screen.SETTINGS && !isImeActive) {
-            delay(15000L) // 15 secondes
+    // Fenêtre « Langue, sous-titres et image », ouverte par-dessus tout (barre de lecture, touches audio et
+    // sous-titres de la télécommande, télécommande du téléphone)
+    var showTrackSettingsGlobal by remember { mutableStateOf(false) }
+    // Bouton de la barre qui l'ouvre : le curseur y revient quand elle se ferme
+    val optionsLectureFocusRequester = remember { FocusRequester() }
+    // Heure de la dernière touche, sans redessiner l'écran (lue par le minuteur de la barre)
+    val activiteBarre = remember { object { var derniere = 0L } }
+
+    // Minuteur d'inactivité pour cacher les contrôles : 15 s après la DERNIÈRE touche, et jamais pendant la fenêtre
+    // des langues (27/11/2026). Avant, 15 s après l'apparition de la barre, même en pleine utilisation : la fenêtre
+    // des langues, dessinée dans la barre, disparaissait avec elle (Sébastien : « difficilement accessible »).
+    LaunchedEffect(isMenuVisible, isMenuContentVisible, currentChannel, currentScreen, isImeActive, showTrackSettingsGlobal) {
+        if (isMenuVisible && !isMenuContentVisible && currentChannel != null
+            && currentScreen != Screen.ACCOUNTS && currentScreen != Screen.SETTINGS && !isImeActive
+            && !showTrackSettingsGlobal) {
+            activiteBarre.derniere = android.os.SystemClock.elapsedRealtime()
+            while (android.os.SystemClock.elapsedRealtime() - activiteBarre.derniere < 15000L) {
+                delay(1000L)
+            }
             viewModel.hideMenu()
         }
     }
 
     val showTrackSelectionByVm by viewModel.showTrackSelection.collectAsStateWithLifecycle()
     val aspectRatioMode by viewModel.aspectRatioMode.collectAsStateWithLifecycle()
-    var showTrackSettingsGlobal by remember { mutableStateOf(false) }
 
     LaunchedEffect(showTrackSelectionByVm) {
         if (showTrackSelectionByVm) {
@@ -185,6 +198,20 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
     var showExitConfirmation by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
+
+    // Ferme la fenêtre des langues et rend le curseur au bouton qui l'ouvre (barre affichée), sinon à la racine
+    // (plein écran, où les touches de lecture passent par elle) : il ne reste pas sur une ligne disparue.
+    fun fermerOptionsLecture() {
+        if (!showTrackSettingsGlobal) return
+        showTrackSettingsGlobal = false
+        scope.launch {
+            delay(60)
+            val barreAffichee = isMenuVisible && !isMenuContentVisible && currentChannel != null
+            try {
+                if (barreAffichee) optionsLectureFocusRequester.requestFocus() else rootFocusRequester.requestFocus()
+            } catch (_: Exception) {}
+        }
+    }
 
     // Ramène un curseur perdu (sur la racine invisible) : d'abord l'entrée ouverte du menu, toujours affichée
     // avec le menu, puis un vrai déplacement vers la droite pour entrer dans le contenu. S'il n'y entre pas,
@@ -298,7 +325,34 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
             }
             .focusRequester(rootFocusRequester)
             .focusable()
+            // Toute touche repousse le masquage de la barre de lecture (27/11/2026) ; rien n'est gardé ici
+            .onPreviewKeyEvent {
+                activiteBarre.derniere = android.os.SystemClock.elapsedRealtime()
+                false
+            }
             .onKeyEvent { event ->
+                // Fenêtre « Langue, sous-titres et image » ouverte (27/11/2026) : Retour la ferme ; flèches et OK restent
+                // à la fenêtre. Avant, plein écran, haut et bas y changeaient de chaîne au relâchement.
+                if (showTrackSettingsGlobal) {
+                    when (event.key) {
+                        Key.Back -> {
+                            if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) fermerOptionsLecture()
+                            return@onKeyEvent true
+                        }
+                        Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight,
+                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Menu -> return@onKeyEvent false
+                        else -> {}
+                    }
+                }
+                // Touches « audio » et « sous-titres » de la télécommande, si elle en a : ouvrent la fenêtre des
+                // langues pendant une vidéo (27/11/2026). Appui gardé aussi, geste au relâchement.
+                if ((event.key == Key.MediaAudioTrack || event.key == Key.Captions) && currentChannel != null && !ficheParDessus()) {
+                    if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
+                        Log.w("TV", "Touche ${if (event.key == Key.Captions) "sous-titres" else "audio"} : fenêtre des langues")
+                        showTrackSettingsGlobal = true
+                    }
+                    return@onKeyEvent true
+                }
                 // Fenêtres « épisode suivant » et « passer l'intro » en plein écran : OK les accepte, Retour les masque,
                 // que le curseur soit sur elles ou non (24/11/2026, util/FenetresLecture). Avant, resté sur cette
                 // racine, le curseur envoyait OK aux menus et la fenêtre ne pouvait pas être choisie. Appui gardé,
@@ -682,7 +736,10 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                     player = exoPlayer,
                     title = currentChannel?.let { viewModel.getFormattedTitleForItem(it) },
                     viewModel = viewModel,
-                    playFocusRequester = playbackFocusRequester
+                    playFocusRequester = playbackFocusRequester,
+                    optionsFocusRequester = optionsLectureFocusRequester,
+                    // La fenêtre est dessinée par l'écran, par-dessus tout : elle ne disparaît plus avec la barre
+                    onOpenOptions = { showTrackSettingsGlobal = true }
                 )
             }
         }
@@ -868,7 +925,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
             be.sebo.besoplayer.ui.components.TvTrackSelectionDialog(
                 player = exoPlayer,
                 viewModel = viewModel,
-                onDismiss = { showTrackSettingsGlobal = false }
+                onDismiss = { fermerOptionsLecture() }
             )
         }
 

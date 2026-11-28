@@ -52,6 +52,10 @@ class VideoStreamerApp : Application(), ImageLoaderFactory {
         // Carnet de plantages avant tout le reste, pour noter aussi un plantage au démarrage
         CrashJournal.install(this)
         super.onCreate()
+        // Boîte noire de la télé (util/BoiteNoire, 28/11/2026) : ce qui s'est passé reste lisible après un redémarrage
+        if (DeviceUtils.isTv(this)) {
+            be.sebo.besoplayer.util.BoiteNoire.demarrer(this)
+        }
         activerControleAndroidEnEssai()
         createNotificationChannel()
 

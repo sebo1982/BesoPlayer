@@ -152,11 +152,21 @@ class MainActivity : AppCompatActivity() {
         handleBesoLinkIntent(intent)
         handleSyncIntent(intent)
 
-        // Carnet de plantages : lu hors du fil principal, le rapport en attente s'affiche ensuite
+        // Carnet de plantages : lu hors du fil principal, le rapport en attente s'affiche ensuite.
+        // Depuis le 27/11/2026, seulement si « Afficher le rapport au démarrage » est activé (Réglages > Options
+        // avancées). Le carnet est lu dans tous les cas (relevés d'Android compris) ; coupé, le rapport n'est pas
+        // marqué vu et reste en attente pour le jour où la fenêtre est remise.
         lifecycleScope.launch {
-            rapportPlantage = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val rapport = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 be.sebo.besoplayer.util.CrashJournal.pendingReport(applicationContext)
             }
+            // Réglage illisible (fichier des réglages abîmé) : on garde le comportement d'avant, la fenêtre
+            val afficher = try {
+                viewModel.showCrashReportOnStartup.first()
+            } catch (e: java.io.IOException) {
+                true
+            }
+            rapportPlantage = if (afficher) rapport else null
         }
 
         // Écouter l'ouverture/fermeture du clavier virtuel (IME) sur TV et notifier la télécommande
@@ -512,13 +522,19 @@ class MainActivity : AppCompatActivity() {
         super.onTrimMemory(level)
         // Plus au simple passage en arrière-plan (niveau 20, envoyé à chaque écran verrouillé ou changement d'appli) :
         // seulement sous une vraie pression (util/MemoireSections, 25/11/2026). Avant, « >= 15 » l'incluait.
-        if (be.sebo.besoplayer.util.MemoireSections.viderSurNiveau(level)) {
+        val vider = be.sebo.besoplayer.util.MemoireSections.viderSurNiveau(level)
+        // Boîte noire de la télé (28/11/2026) : 20 = appli passée en arrière-plan ; au-delà, vraie pression
+        be.sebo.besoplayer.util.BoiteNoire.evenement(
+            "Android demande de la mémoire (niveau $level)" + if (vider) " : listes vidées" else ""
+        )
+        if (vider) {
             viewModel.clearMemoryCaches()
         }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
+        be.sebo.besoplayer.util.BoiteNoire.evenement("Android manque de mémoire : listes vidées")
         viewModel.clearMemoryCaches()
     }
 }

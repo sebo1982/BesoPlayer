@@ -56,9 +56,11 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -1544,6 +1546,8 @@ class PlayerViewModel @Inject constructor(
 
     private val _introDurations = MutableStateFlow<Map<String, Long>>(emptyMap())
     val autoSkipIntros = settingsDataStore.autoSkipIntros
+    /** Fenêtre du rapport de plantage au démarrage (Réglages > Options avancées), propre à l'appareil. */
+    val showCrashReportOnStartup = settingsDataStore.showCrashReportOnStartup
 
     private val _showSkipIntro = MutableStateFlow(false)
     val showSkipIntro: StateFlow<Boolean> = _showSkipIntro.asStateFlow()
@@ -1679,6 +1683,70 @@ class PlayerViewModel @Inject constructor(
 
     private var currentRetryCount = 0
     private val MAX_RETRIES = 5
+
+    // Vidéo en cours (lecture demandée, image prête ou en chargement) : les mises à jour de fond de la télé
+    // l'attendent (27/11/2026, loadAllItems). Une vidéo en pause sous les menus ne compte pas.
+    private val _videoEnCours = MutableStateFlow(false)
+    // Garde-fou d'un direct resté en attente sans image (27/11/2026, util/GardeFouDirect)
+    private var gardeFouDirectJob: kotlinx.coroutines.Job? = null
+
+    private fun majVideoEnCours() {
+        val etat = player.playbackState
+        _videoEnCours.value = player.playWhenReady && (etat == Player.STATE_READY || etat == Player.STATE_BUFFERING)
+        // Boîte noire de la télé (util/BoiteNoire, 28/11/2026)
+        be.sebo.besoplayer.util.BoiteNoire.etatLecture = when {
+            etat == Player.STATE_READY && player.playWhenReady -> "lit"
+            etat == Player.STATE_BUFFERING && player.playWhenReady -> "recharge"
+            etat == Player.STATE_READY || etat == Player.STATE_BUFFERING -> "pause"
+            else -> "arrêt"
+        }
+    }
+
+    // Dernier état du lecteur vu par l'écoute : un passage de « lit » à « en attente » est un rechargement
+    // (boîte noire, 28/11/2026). Le premier chargement d'une vidéo, lui, n'en est pas un.
+    private var dernierEtatLecteur = Player.STATE_IDLE
+
+    /**
+     * Direct en attente depuis 20 s : on le relance, avec le même compteur que la reprise sur erreur (27/11/2026).
+     * Le 27/11 de 18:03 à 18:08, TF1 est restée figée 5 minutes sur la Bravia : lecteur en attente, aucune connexion
+     * ouverte, aucune erreur. La reprise sur erreur ne se déclenchait donc jamais ; il a fallu changer de chaîne.
+     * Films et épisodes ne sont pas concernés (une attente y est souvent un saut dans la vidéo).
+     */
+    private fun surveillerDirect(etat: Int) {
+        if (etat != Player.STATE_BUFFERING || !player.playWhenReady) {
+            gardeFouDirectJob?.cancel()
+            gardeFouDirectJob = null
+            return
+        }
+        if (gardeFouDirectJob?.isActive == true) return
+        val item = _currentChannel.value ?: return
+        if (isMovieItem(item) || isSeriesItem(item)) return
+        val debut = android.os.SystemClock.elapsedRealtime()
+        gardeFouDirectJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(be.sebo.besoplayer.util.GardeFouDirect.ATTENTE_MAX_MS)
+            val toujoursEnAttente = player.playbackState == Player.STATE_BUFFERING && player.playWhenReady &&
+                _currentChannel.value?.id == item.id
+            if (!toujoursEnAttente) return@launch
+            if (!be.sebo.besoplayer.util.GardeFouDirect.doitRelancer(
+                    enAttenteDepuisMs = debut,
+                    maintenantMs = android.os.SystemClock.elapsedRealtime(),
+                    relancesFaites = currentRetryCount,
+                    relancesMax = MAX_RETRIES
+                )) {
+                Log.w("PlayerViewModel", "Garde-fou direct : ${item.title} toujours en attente, plus de relance ($currentRetryCount/$MAX_RETRIES)")
+                return@launch
+            }
+            currentRetryCount++
+            Log.w("PlayerViewModel", "Garde-fou direct : ${item.title} en attente depuis 20 s, relance $currentRetryCount/$MAX_RETRIES")
+            be.sebo.besoplayer.util.BoiteNoire.evenement("Garde-fou : chaîne figée 20 s, relance $currentRetryCount/$MAX_RETRIES")
+            _statusMessage.emit("⚠️ Chaîne figée. Relance $currentRetryCount/$MAX_RETRIES...")
+            retryJob?.cancel()
+            // La relance repasse par « en attente » : la surveillance suivante doit pouvoir démarrer (et ne pas
+            // annuler celle-ci en cours de route)
+            gardeFouDirectJob = null
+            startPlayback(item, isRetry = true, forceFullscreen = !_isSplitMode.value)
+        }
+    }
 
     private var currentTraktMovie: be.sebo.besoplayer.data.trakt.TraktMovie? = null
     private var currentTraktShow: be.sebo.besoplayer.data.trakt.TraktShow? = null
@@ -1965,6 +2033,22 @@ class PlayerViewModel @Inject constructor(
      * Tente d'assigner un TMDB ID à un item en le comparant aux tendances actuelles
      * Améliore la précision de recherche en mémorisant l'ID dès l'indexation.
      */
+    /** Une tendance TheMovieDB prête à comparer : titre en minuscules et année calculés une seule fois. */
+    private class TendancePreparee(val source: be.sebo.besoplayer.data.model.TmdbItem, val titre: String, val annee: Int?)
+    private class TendancesPreparees(val liste: List<be.sebo.besoplayer.data.model.TmdbItem>, val entrees: List<TendancePreparee>)
+    @Volatile private var tendancesSeriesPreparees: TendancesPreparees? = null
+    @Volatile private var tendancesFilmsPreparees: TendancesPreparees? = null
+
+    /** Reprend la préparation tant que la liste des tendances est la même (même objet), sinon la refait. */
+    private fun preparerTendances(
+        liste: List<be.sebo.besoplayer.data.model.TmdbItem>,
+        actuelle: TendancesPreparees?
+    ): TendancesPreparees =
+        if (actuelle != null && actuelle.liste === liste) actuelle
+        else TendancesPreparees(liste, liste.map { t ->
+            TendancePreparee(t, t.getDisplayName().lowercase(), (t.releaseDate ?: t.firstAirDate)?.take(4)?.toIntOrNull())
+        })
+
     private fun enrichItemWithTmdbId(item: PlaylistItem): PlaylistItem {
         if (!item.tmdbId.isNullOrBlank() && item.tmdbId != "0") return item
 
@@ -1975,25 +2059,32 @@ class PlayerViewModel @Inject constructor(
 
         val trending = if (isSeries) _trendingSeries.value else _trendingMovies.value
         if (trending.isEmpty()) return item
+        // Tendances préparées une seule fois par liste (27/11/2026) : avant, chaque série d'une mise à jour recalculait
+        // le nom et l'année de chaque tendance, puis les comparait sans tenir compte de la casse, caractère par
+        // caractère. Sur la Bravia, la mise à jour des séries de Prime occupait la télé 4 minutes pendant une chaîne.
+        val tendances = if (isSeries) {
+            preparerTendances(trending, tendancesSeriesPreparees).also { tendancesSeriesPreparees = it }
+        } else {
+            preparerTendances(trending, tendancesFilmsPreparees).also { tendancesFilmsPreparees = it }
+        }
 
-        val cleanedTitle = cleanTitle(item.title)
+        val cleanedTitle = cleanTitle(item.title).lowercase()
         val year = extractYear(item.title)
 
-        val match = trending.find { t ->
-            val tTitle = t.getDisplayName()
-            val tYear = (t.releaseDate ?: t.firstAirDate)?.take(4)?.toIntOrNull()
+        val match = tendances.entrees.find { t ->
+            val tTitle = t.titre
 
-            // Match exact cleaned title ou forte contenance
-            val titleMatch = cleanedTitle.equals(tTitle, ignoreCase = true) ||
-                            (cleanedTitle.length > 3 && tTitle.contains(cleanedTitle, ignoreCase = true)) ||
-                            (tTitle.length > 3 && cleanedTitle.contains(tTitle, ignoreCase = true))
+            // Match exact cleaned title ou forte contenance (les deux titres sont déjà en minuscules)
+            val titleMatch = cleanedTitle == tTitle ||
+                            (cleanedTitle.length > 3 && tTitle.contains(cleanedTitle)) ||
+                            (tTitle.length > 3 && cleanedTitle.contains(tTitle))
 
             if (titleMatch) {
-                if (year != null && tYear != null) {
-                    year == tYear // Précision par année si disponible
+                if (year != null && t.annee != null) {
+                    year == t.annee // Précision par année si disponible
                 } else true
             } else false
-        }
+        }?.source
 
         return if (match != null) {
             item.copy(
@@ -2332,6 +2423,18 @@ class PlayerViewModel @Inject constructor(
                         }
                     } else if (type == AccountType.M3U || type == AccountType.ENIGMA) {
                         if (acc.lastIndexedLive > 0L && now - acc.lastIndexedLive >= twentyFourHours) {
+                            // Télé : comme pour Xtream et Stalker (loadAllItems), pas pendant une vidéo (27/11/2026),
+                            // et seulement après 30 s sans vidéo (28/11/2026 : un changement de chaîne ne suffit plus).
+                            // Pas d'interruption en route ici : la liste M3U s'écrit sur le disque pendant son
+                            // téléchargement, l'arrêter laisserait un fichier coupé.
+                            if (isTvDevice) {
+                                if (_videoEnCours.value) {
+                                    Log.w("PlayerViewModel", "Mise à jour de ${acc.name} reportée : vidéo en cours")
+                                    be.sebo.besoplayer.util.BoiteNoire.evenement("Mise à jour M3U de ${acc.name} : reportée, vidéo en cours")
+                                }
+                                be.sebo.besoplayer.util.HorsVideo.attendreCalme(_videoEnCours)
+                                be.sebo.besoplayer.util.BoiteNoire.evenement("Mise à jour M3U de ${acc.name} : je la fais")
+                            }
                             loadPlaylist(acc.url, acc, shouldNavigate = false)
                         }
                     }
@@ -2507,6 +2610,30 @@ class PlayerViewModel @Inject constructor(
             }
         }
 
+        // Boîte noire de la télé (util/BoiteNoire, 28/11/2026) : images affichées et perdues par le décodeur vidéo,
+        // relevées toutes les 10 s sur le fil principal (le lecteur ne se lit que là). 0 et 0 sans vidéo.
+        if (isTvDevice) {
+            viewModelScope.launch {
+                while (true) {
+                    kotlinx.coroutines.delay(10_000)
+                    try {
+                        val compteurs = player.videoDecoderCounters
+                        if (compteurs != null) {
+                            compteurs.ensureUpdated()
+                            be.sebo.besoplayer.util.BoiteNoire.noterImages(
+                                compteurs.renderedOutputBufferCount.toLong(),
+                                compteurs.droppedBufferCount.toLong()
+                            )
+                        } else {
+                            be.sebo.besoplayer.util.BoiteNoire.noterImages(0L, 0L)
+                        }
+                    } catch (e: Exception) {
+                        if (MessageErreur.estAnnulation(e)) throw e
+                    }
+                }
+            }
+        }
+
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 Log.e("PlayerViewModel", "Playback Error: ${error.message}", error)
@@ -2521,6 +2648,10 @@ class PlayerViewModel @Inject constructor(
 
                 val statusCode = findHttpStatusCode(error)
                 val statusPrefix = if (statusCode != null) "[$statusCode] " else ""
+                be.sebo.besoplayer.util.BoiteNoire.noterErreur(
+                    "Erreur de lecture ${error.errorCodeName}" + (statusCode?.let { " (HTTP $it)" } ?: "") +
+                        " · reprise ${currentRetryCount + 1}/$MAX_RETRIES"
+                )
 
                 val item = _currentChannel.value
                 if (item != null && currentRetryCount < MAX_RETRIES) {
@@ -2554,6 +2685,16 @@ class PlayerViewModel @Inject constructor(
             }
 
             override fun onPlaybackStateChanged(state: Int) {
+                majVideoEnCours()
+                surveillerDirect(state)
+                // Boîte noire (28/11/2026) : rechargement en pleine lecture, et titre de ce qui joue
+                if (state == Player.STATE_BUFFERING && dernierEtatLecteur == Player.STATE_READY && player.playWhenReady) {
+                    be.sebo.besoplayer.util.BoiteNoire.noterRecharge()
+                }
+                if (state == Player.STATE_READY) {
+                    be.sebo.besoplayer.util.BoiteNoire.titre = _currentChannel.value?.title.orEmpty()
+                }
+                dernierEtatLecteur = state
                 if (state == Player.STATE_READY) {
                     _playerState.value = PlayerUIState.Playing
                     if (currentRetryCount > 0) {
@@ -2628,12 +2769,15 @@ class PlayerViewModel @Inject constructor(
 
             // Progression enregistrée aussi pendant la lecture et à chaque pause (21/11/2026, voir suivreProgression)
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                majVideoEnCours()
                 suivreProgression(isPlaying)
             }
 
             // Télé : la vidéo en pause sous les menus reprend (touche lecture, télécommande du téléphone, widget) :
             // on revient à elle en plein écran, au lieu de la laisser tourner derrière les menus (22/11/2026)
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                majVideoEnCours()
+                surveillerDirect(player.playbackState)
                 if (playWhenReady && _menusSurVideoEnPause.value) quitterMenusPourLaVideo()
             }
         })
@@ -5727,10 +5871,18 @@ class PlayerViewModel @Inject constructor(
         _currentInputText.value = text
     }
 
-    private fun saveMappedItemsToDisk(accountId: Long, type: String, items: List<PlaylistItem>) {
+    // Écriture hors du fil principal (27/11/2026). Avant, la mise en JSON de milliers d'éléments se faisait sur le
+    // fil principal (loadAllItems y tourne : boucle des listes de plus de 24 h, changement d'écran, préchargement) :
+    // sur la Bravia, l'écran ne répondait plus pendant plus de 5 s (blocage du 27/11 à 13:41, pile dans
+    // Gson.toJson <- CacheManager.saveCacheStream). L'appelant attend toujours la fin de l'écriture avant de noter
+    // l'heure d'indexation, comme avant ; le verrou de CacheManager fait patienter une lecture pendant l'écriture.
+    // Les listes ne changent plus une fois prêtes (remplacées en bloc) : pas besoin de les copier.
+    private suspend fun saveMappedItemsToDisk(accountId: Long, type: String, items: List<PlaylistItem>, fond: Boolean = false) {
         val key = "mapped_${type}_$accountId"
-        cacheManager.saveCacheStream(key, items)
-        viewModelScope.launch(Dispatchers.IO) {
+        // Mise à jour de fond : écriture et index de recherche sur le fil à basse priorité (27/11/2026)
+        val fil = if (fond) filDeFond else Dispatchers.IO
+        withContext(fil) { cacheManager.saveCacheStream(key, items) }
+        viewModelScope.launch(fil) {
             playlistSearchRepository.indexItems(accountId, type, items)
         }
     }
@@ -5831,6 +5983,16 @@ class PlayerViewModel @Inject constructor(
                 Log.d("PlayerViewModel", "Re-téléchargement silencieux en arrière-plan pour ${account.name} $type")
             }
 
+            // Calculs d'une mise à jour de fond sur un fil à basse priorité : le lecteur passe toujours avant
+            val calcul = if (isBackgroundUpdate) filDeFond else Dispatchers.Default
+
+            // Télé : une mise à jour de fond se fait HORS des vidéos (util/HorsVideo, 28/11/2026). Le 27/11 à 17:58, celle
+            // des séries de Prime a occupé les deux tiers du processeur de la Bravia pendant 4 minutes, avec un ménage de
+            // mémoire toutes les 3 s : TF1 est tombée à 4 images par seconde, puis s'est coupée. Elle attend 30 s sans
+            // vidéo, et s'arrête si une vidéo démarre en route (le 27/11, la règle n'était regardée qu'au départ : une
+            // mise à jour commencée avant la vidéo continuait pendant). La liste de la veille reste affichée en attendant ;
+            // une liste n'est remplacée et notée « à jour » qu'une fois prête (ensureActive dans les calculs).
+            val miseAJour: suspend () -> Unit = {
                 val (effUser, effPass) = getEffectiveCredentials(account)
                 val pin = if (_isParentalUnlocked.value) lastEnteredPin else "0000"
 
@@ -5846,8 +6008,9 @@ class PlayerViewModel @Inject constructor(
                             val res = xtreamRepository.getLiveStreams(baseUrl, user, pass, "0")
                             val streams = res.getOrNull() ?: xtreamRepository.getLiveStreams(baseUrl, user, pass, null).getOrNull()
                             streams?.let { sList: List<be.sebo.besoplayer.data.remote.XtreamLiveStream> ->
-                                val mapped = withContext(Dispatchers.Default) {
+                                val mapped = withContext(calcul) {
                                     sList.map { s ->
+                                        ensureActive() // une vidéo démarre : on s'arrête ici (util/HorsVideo)
                                         val title = s.name ?: "Chaîne"
                                         val streamId = s.stream_id?.toString()?.trim()?.substringBefore(".0") ?: "0"
                                         val item = PlaylistItem(
@@ -5867,7 +6030,7 @@ class PlayerViewModel @Inject constructor(
                                     }
                                 }
                                 cacheAllLivePerAccount[account.id] = mapped
-                                saveMappedItemsToDisk(account.id, "live", mapped)
+                                saveMappedItemsToDisk(account.id, "live", mapped, fond = isBackgroundUpdate)
                                 updateAccountIndexTime(account, "live")
                             }
                         }
@@ -5875,8 +6038,9 @@ class PlayerViewModel @Inject constructor(
                             val res = xtreamRepository.getVodStreams(baseUrl, user, pass, "0")
                             val streams = res.getOrNull() ?: xtreamRepository.getVodStreams(baseUrl, user, pass, null).getOrNull()
                             streams?.let { sList: List<be.sebo.besoplayer.data.remote.XtreamVodStream> ->
-                                val mapped = withContext(Dispatchers.Default) {
+                                val mapped = withContext(calcul) {
                                     sList.map { s ->
+                                        ensureActive() // une vidéo démarre : on s'arrête ici (util/HorsVideo)
                                         val title = s.name ?: "Film"
                                         val streamId = s.stream_id?.toString()?.trim()?.substringBefore(".0") ?: "0"
                                         val item = PlaylistItem(
@@ -5894,7 +6058,7 @@ class PlayerViewModel @Inject constructor(
                                     }
                                 }
                                 cacheAllVodPerAccount[account.id] = mapped
-                                saveMappedItemsToDisk(account.id, "vod", mapped)
+                                saveMappedItemsToDisk(account.id, "vod", mapped, fond = isBackgroundUpdate)
                                 updateAccountIndexTime(account, "vod")
                             }
                         }
@@ -5905,8 +6069,9 @@ class PlayerViewModel @Inject constructor(
                             }
 
                             res.getOrNull()?.let { series: List<be.sebo.besoplayer.data.remote.XtreamSeries> ->
-                                val mapped = withContext(Dispatchers.Default) {
+                                val mapped = withContext(calcul) {
                                     series.map { s ->
+                                        ensureActive() // une vidéo démarre : on s'arrête ici (util/HorsVideo)
                                         val title = s.name ?: "Série"
                                         val sIdRaw = s.series_id?.toString()?.trim() ?: ""
                                         val cleanSId = if (sIdRaw.endsWith(".0")) sIdRaw.substringBefore(".0") else sIdRaw
@@ -5927,7 +6092,7 @@ class PlayerViewModel @Inject constructor(
                                     }
                                 }
                                 cacheAllSeriesPerAccount[account.id] = mapped
-                                saveMappedItemsToDisk(account.id, "series", mapped)
+                                saveMappedItemsToDisk(account.id, "series", mapped, fond = isBackgroundUpdate)
                                 updateAccountIndexTime(account, "series")
                             }
                         }
@@ -5944,12 +6109,15 @@ class PlayerViewModel @Inject constructor(
                                 categoryName = "Live"
                             )
                             res.getOrNull()?.let { list: List<PlaylistItem> ->
-                                cacheAllLivePerAccount[account.id] = list.map { it.copy(
-                                    id = "stalker_live_${account.id}_${it.id.substringAfterLast("_")}",
-                                    title = accountPrefix + it.title,
-                                    group = "Live",
-                                    accountId = account.id
-                                ) }.also { saveMappedItemsToDisk(account.id, "live", it) }
+                                // Préparation hors du fil principal, comme pour Xtream (27/11/2026)
+                                cacheAllLivePerAccount[account.id] = withContext(calcul) {
+                                    list.map { it.copy(
+                                        id = "stalker_live_${account.id}_${it.id.substringAfterLast("_")}",
+                                        title = accountPrefix + it.title,
+                                        group = "Live",
+                                        accountId = account.id
+                                    ) }
+                                }.also { saveMappedItemsToDisk(account.id, "live", it, fond = isBackgroundUpdate) }
                                 updateAccountIndexTime(account, "live")
                             }
                         }
@@ -5959,7 +6127,9 @@ class PlayerViewModel @Inject constructor(
                             if (resStalker.isFailure || resStalker.getOrNull()?.isEmpty() == true) {
                                 val cats = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), type).getOrNull()
                                 val allItems = java.util.Collections.synchronizedList(mutableListOf<PlaylistItem>())
-                                kotlinx.coroutines.coroutineScope {
+                                // Hors du fil principal (27/11/2026) : chaque dossier est préparé à côté, et withContext
+                                // attend la fin de tous, comme coroutineScope avant. allItems est déjà protégée.
+                                withContext(Dispatchers.Default) {
                                     cats?.forEach { cat ->
                                         launch {
                                             val catId = cat.id.substringAfter("_cat_").substringBefore(".0")
@@ -5987,27 +6157,31 @@ class PlayerViewModel @Inject constructor(
                                 isAlreadyMapped = true
                             }
                             resStalker.getOrNull()?.let { list: List<PlaylistItem> ->
-                                val mapped = if (isAlreadyMapped) list else list.map {
-                                    val rawId = it.id.removePrefix("stalker_vod_").removePrefix("stalker_series_")
-                                    val finalId = if (type == "series") "folder_series_info_${account.id}_$rawId" else "stalker_vod_${account.id}_$rawId"
-                                    val enrichedItem = it.copy(
-                                        id = finalId,
-                                        title = accountPrefix + it.title,
-                                        url = if (type == "series") "folder://${it.id}" else it.url,
-                                        group = if (type == "series") "Séries" else "VOD",
-                                        seriesId = it.seriesId ?: if (type == "series") rawId else null,
-                                        seriesTitle = if (type == "series") it.title else null,
-                                        categoryId = it.categoryId ?: "0"
-                                    )
-                                    enrichItemWithTmdbId(enrichedItem)
+                                // Préparation hors du fil principal, comme pour Xtream (27/11/2026)
+                                val mapped = if (isAlreadyMapped) list else withContext(calcul) {
+                                    list.map {
+                                        ensureActive() // une vidéo démarre : on s'arrête ici (util/HorsVideo)
+                                        val rawId = it.id.removePrefix("stalker_vod_").removePrefix("stalker_series_")
+                                        val finalId = if (type == "series") "folder_series_info_${account.id}_$rawId" else "stalker_vod_${account.id}_$rawId"
+                                        val enrichedItem = it.copy(
+                                            id = finalId,
+                                            title = accountPrefix + it.title,
+                                            url = if (type == "series") "folder://${it.id}" else it.url,
+                                            group = if (type == "series") "Séries" else "VOD",
+                                            seriesId = it.seriesId ?: if (type == "series") rawId else null,
+                                            seriesTitle = if (type == "series") it.title else null,
+                                            categoryId = it.categoryId ?: "0"
+                                        )
+                                        enrichItemWithTmdbId(enrichedItem)
+                                    }
                                 }
                                 if (type == "vod") {
                                     cacheAllVodPerAccount[account.id] = mapped
-                                    saveMappedItemsToDisk(account.id, "vod", mapped)
+                                    saveMappedItemsToDisk(account.id, "vod", mapped, fond = isBackgroundUpdate)
                                     updateAccountIndexTime(account, "vod")
                                 } else {
                                     cacheAllSeriesPerAccount[account.id] = mapped
-                                    saveMappedItemsToDisk(account.id, "series", mapped)
+                                    saveMappedItemsToDisk(account.id, "series", mapped, fond = isBackgroundUpdate)
                                     updateAccountIndexTime(account, "series")
                                 }
                             }
@@ -6020,10 +6194,32 @@ class PlayerViewModel @Inject constructor(
                     // 10 s, sans bloquer l'indexation (avant : elle attendait ces 10 s, roue d'attente comprise)
                     afficherPendant(targetScreen, "[${account.name}] Indexation terminée ✅", be.sebo.besoplayer.util.MessagesEcrans.DUREE_INDEXATION_MS)
                 }
+            }
+
+            if (be.sebo.besoplayer.util.GardeFouDirect.tenirHorsVideo(isTvDevice, isBackgroundUpdate)) {
+                val nom = "Mise à jour $type de ${account.name}"
+                be.sebo.besoplayer.util.HorsVideo.faire(_videoEnCours, noter = { etape ->
+                    Log.w("PlayerViewModel", "$nom : $etape")
+                    be.sebo.besoplayer.util.BoiteNoire.evenement("$nom : $etape")
+                }) {
+                    be.sebo.besoplayer.util.BoiteNoire.majListes(+1)
+                    try {
+                        miseAJour()
+                    } finally {
+                        be.sebo.besoplayer.util.BoiteNoire.majListes(-1)
+                    }
+                }
+                be.sebo.besoplayer.util.BoiteNoire.evenement("$nom : terminée")
+            } else {
+                miseAJour()
+            }
             } catch (e: Exception) {
                 // Une annulation (compte changé) n'est pas une erreur : avant, « Erreur indexation ❌ » restait pour toujours
                 if (MessageErreur.estAnnulation(e)) throw e
                 Log.e("PlayerViewModel", "Erreur recherche globale ${account.name} $type", e)
+                if (isBackgroundUpdate) {
+                    be.sebo.besoplayer.util.BoiteNoire.evenement("Mise à jour $type de ${account.name} : échec (${e.javaClass.simpleName})")
+                }
                 if (!isBackgroundUpdate) {
                     afficherPendant(targetScreen, "Erreur indexation ${account.name} ❌", be.sebo.besoplayer.util.MessagesEcrans.DUREE_INDEXATION_MS)
                 }
@@ -7012,6 +7208,12 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    fun setShowCrashReportOnStartup(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setShowCrashReportOnStartup(enabled)
+        }
+    }
+
     fun setAutoPlayNext(enabled: Boolean) {
         viewModelScope.launch {
             settingsDataStore.setAutoPlayNext(enabled)
@@ -7326,3 +7528,22 @@ data class PlayerAppInfo(
 )
 
 val LocalPlayerViewModel = androidx.compose.runtime.staticCompositionLocalOf<PlayerViewModel?> { null }
+
+/**
+ * Fil unique à basse priorité pour les mises à jour de listes faites en fond (27/11/2026) : préparation des listes,
+ * rapprochement avec TheMovieDB, enregistrement et index de recherche. Android le fait passer après le lecteur et
+ * l'écran ; avant, ces calculs prenaient deux fils de calcul ordinaires et jusqu'aux deux tiers de la Bravia.
+ * Un seul pour toute l'appli, même si l'écran est recréé.
+ */
+private val filDeFond: kotlinx.coroutines.CoroutineDispatcher by lazy {
+    java.util.concurrent.Executors.newSingleThreadExecutor { tache ->
+        Thread({
+            try {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            } catch (_: Throwable) {
+                // Tests sur ordinateur : pas de priorité Android, le fil reste ordinaire
+            }
+            tache.run()
+        }, "BesoPlayer-fond").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+}

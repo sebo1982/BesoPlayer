@@ -1000,6 +1000,35 @@ fun SettingsScreen(
                                 }
                             }
                         }
+
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+
+                        // Fenêtre du rapport de plantage au démarrage (27/11/2026, demande de Sébastien).
+                        // Propre à cet appareil : couper sur la télé ne la coupe pas sur le téléphone.
+                        SettingsSubSection(
+                            title = "Rapport de plantage",
+                            icon = Icons.Default.BugReport,
+                            isExpanded = expandedSubCategory == "SUB_CRASH_REPORT",
+                            onToggle = { expandedSubCategory = if (expandedSubCategory == "SUB_CRASH_REPORT") null else "SUB_CRASH_REPORT" }
+                        ) {
+                            val afficherRapport by viewModel.showCrashReportOnStartup.collectAsStateWithLifecycle(true)
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable { viewModel.setShowCrashReportOnStartup(!afficherRapport) }.padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Switch(checked = afficherRapport, onCheckedChange = { viewModel.setShowCrashReportOnStartup(it) })
+                                Spacer(Modifier.width(12.dp))
+                                Column {
+                                    Text("Afficher le rapport au démarrage", color = Color.White)
+                                    Text(
+                                        "Après une fermeture imprévue, le rapport s'ouvre au démarrage suivant. " +
+                                            "Coupé, il reste gardé sur cet appareil et s'affichera si vous le réactivez.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.Gray
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

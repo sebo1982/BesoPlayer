@@ -41,6 +41,11 @@ fun CrashReportDialog(report: String, onDismiss: () -> Unit) {
                         "Copiez-le ou partagez-le pour qu'on trouve la cause. " +
                         "Les identifiants de vos fournisseurs y sont masqués."
                 )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Pour ne plus voir cette fenêtre : Réglages > Options avancées > Rapport de plantage.",
+                    style = MaterialTheme.typography.bodySmall
+                )
                 Spacer(Modifier.height(8.dp))
                 Box(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
                     Text(

@@ -49,6 +49,9 @@ class SettingsDataStore(private val context: Context) {
         val USER_PROFILES_JSON = stringPreferencesKey("user_profiles_json")
         val ACTIVE_PROFILE_ID = stringPreferencesKey("active_profile_id")
         val ASK_PROFILE_ON_STARTUP = booleanPreferencesKey("ask_profile_on_startup")
+        // Propre à chaque appareil (27/11/2026) : volontairement absent de reglagesPortables et des sauvegardes,
+        // pour pouvoir couper la fenêtre sur la télé et la garder sur le téléphone.
+        val SHOW_CRASH_REPORT_ON_STARTUP = booleanPreferencesKey("show_crash_report_on_startup")
     }
 
     val pinnedHomeFolders: Flow<Set<String>> = context.dataStore.data.map { prefs ->
@@ -164,6 +167,19 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setAutoSkipIntros(enabled: Boolean) {
         context.dataStore.edit { it[AUTO_SKIP_INTROS] = enabled }
+    }
+
+    /**
+     * Fenêtre « BesoPlayer s'est fermé la dernière fois » au démarrage qui suit un plantage (27/11/2026).
+     * Activée par défaut, comme avant. Coupée, le carnet continue de noter : le rapport attend sur l'appareil
+     * et s'affiche au premier démarrage après la remise en marche.
+     */
+    val showCrashReportOnStartup: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[SHOW_CRASH_REPORT_ON_STARTUP] ?: true
+    }
+
+    suspend fun setShowCrashReportOnStartup(enabled: Boolean) {
+        context.dataStore.edit { it[SHOW_CRASH_REPORT_ON_STARTUP] = enabled }
     }
 
     val autoPlayNext: Flow<Boolean> = context.dataStore.data.map { prefs ->
