@@ -22,7 +22,10 @@ import be.sebo.besoplayer.data.model.PlaylistItemFtsEntity
         PlaylistItemEntity::class,
         PlaylistItemFtsEntity::class
     ],
-    version = 15,
+    // 16 (29/11/2026) : repère sur playlist_items.tmdbId, ajouté par MIGRATION_15_16 (di/DatabaseModule). Toute
+    // nouvelle version DOIT avoir sa migration : sans elle, fallbackToDestructiveMigration efface la base entière,
+    // comptes et progression compris.
+    version = 16,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

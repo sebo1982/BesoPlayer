@@ -3,9 +3,13 @@ package be.sebo.besoplayer.data.model
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Fts4
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "playlist_items")
+// Repère sur le numéro TheMovieDB (29/11/2026, base version 16, MIGRATION_15_16 de di/DatabaseModule) : la recherche
+// cherche les numéros des œuvres trouvées par TheMovieDB dans tous les comptes ; sans repère, chaque recherche
+// parcourrait tout l'index.
+@Entity(tableName = "playlist_items", indices = [Index(value = ["tmdbId"])])
 data class PlaylistItemEntity(
     @PrimaryKey
     val id: String,

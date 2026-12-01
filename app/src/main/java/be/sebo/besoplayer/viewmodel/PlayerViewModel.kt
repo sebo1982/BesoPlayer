@@ -90,6 +90,7 @@ import be.sebo.besoplayer.util.FicheEnigma
 import be.sebo.besoplayer.util.RechercheTmdb
 import be.sebo.besoplayer.util.FileSaison
 import be.sebo.besoplayer.util.FenetresLecture
+import be.sebo.besoplayer.util.RechercheComptes
 import java.net.URLEncoder
 import java.util.Collections
 import java.util.LinkedHashMap
@@ -1318,80 +1319,58 @@ class PlayerViewModel @Inject constructor(
 
         globalSearchJob = viewModelScope.launch(Dispatchers.IO) {
             kotlinx.coroutines.delay(350) // Debounce pour soulager le CPU/RAM lors de la saisie rapide
-            val account = _currentAccount.value
+            val debut = System.currentTimeMillis()
 
-            // Si Xtream / Stalker / Enigma et que VOD / Séries ne sont pas en mémoire, charger le cache disque
-            if (account != null && (account.getAccountType() == AccountType.XTREAM || account.getAccountType() == AccountType.STALKER || account.getAccountType() == AccountType.ENIGMA)) {
-                if (_allVodItems.value.isEmpty()) {
-                    loadMappedItemsFromDisk(account.id, "vod")?.let {
-                        cacheAllVodPerAccount[account.id] = it
-                        _allVodItems.value = it
-                        playlistSearchRepository.indexItems(account.id, "vod", it)
-                    }
+            // 29/11/2026 (util/RechercheComptes) : TOUS les comptes actifs, par l'index de l'appareil, sans charger de
+            // liste. Avant : les films et séries du compte affiché étaient chargés en mémoire s'ils n'y étaient pas, le
+            // complément « flou » parcourait toutes les listes en mémoire, et seul le 1er résultat TheMovieDB servait,
+            // cherché dans la mémoire (3 comptes au plus sur la télé) et sans distinguer films et séries.
+            val comptes = _activeAccounts.value.map { it.id }
+
+            // 1. Numéros TheMovieDB : films et séries à part (un même numéro désigne un film ET une série différente)
+            val numeroTape = RechercheComptes.numeroTape(trimmed)
+            val (numerosFilms, numerosSeries) = when {
+                numeroTape != null -> listOf(numeroTape) to listOf(numeroTape)
+                RechercheComptes.interrogerTmdb(trimmed) -> coroutineScope {
+                    val films = async { tmdbRepository.numerosRecherche(trimmed, serie = false) }
+                    val series = async { tmdbRepository.numerosRecherche(trimmed, serie = true) }
+                    films.await() to series.await()
                 }
-                if (_allSeriesItems.value.isEmpty()) {
-                    loadMappedItemsFromDisk(account.id, "series")?.let {
-                        cacheAllSeriesPerAccount[account.id] = it
-                        _allSeriesItems.value = it
-                        playlistSearchRepository.indexItems(account.id, "series", it)
-                    }
-                }
+                else -> emptyList<String>() to emptyList<String>()
             }
 
-            // 1. Résolution de l'ID TMDB (par saisie directe d'un ID numérique ou par appel à l'API TMDB)
-            val targetTmdbIds = mutableSetOf<String>()
-            if (trimmed.all { it.isDigit() }) {
-                targetTmdbIds.add(trimmed)
-            }
-            try {
-                val tmdbRes = tmdbRepository.searchMedia(trimmed).getOrNull()
-                if (tmdbRes != null) {
-                    val idStr = tmdbRes.id.toString()
-                    if (idStr.isNotBlank()) {
-                        targetTmdbIds.add(idStr)
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e("PlayerViewModel", "Erreur recherche TMDB ID pour $trimmed", e)
-            }
+            // 2. Par le titre, dans l'index de tous les comptes actifs
+            val dbMatches = playlistSearchRepository.rechercherDansComptes(trimmed, comptes, RechercheComptes.TOUS_LES_TYPES, limit = 500)
 
-            // 2. Recherche rapide Room FTS
-            val dbMatches = playlistSearchRepository.search(trimmed, account?.id, categoryType = null, limit = 500)
-
-            // 3. Recherche complémentaire en mémoire
-            val memoryItems = (_playlist.value + _allLiveItems.value + _allVodItems.value + _allSeriesItems.value).distinctBy { it.id }
-
-            val memoryMatches = memoryItems.asSequence()
-                .map { Pair(it, be.sebo.besoplayer.util.FuzzySearchUtils.calculateScore(trimmed, it.title, it.group)) }
-                .filter { it.second > 0 }
-                .sortedByDescending { it.second }
-                .map { it.first }
-                .take(300)
-                .toList()
+            // 3. Complément en mémoire seulement si l'index ne trouve rien, et seulement sur la liste affichée
+            val memoryMatches = if (dbMatches.isEmpty()) {
+                _playlist.value.asSequence()
+                    .map { Pair(it, be.sebo.besoplayer.util.FuzzySearchUtils.calculateScore(trimmed, it.title, it.group)) }
+                    .filter { it.second > 0 }
+                    .sortedByDescending { it.second }
+                    .map { it.first }
+                    .take(300)
+                    .toList()
+            } else emptyList()
 
             val combinedMatches = (dbMatches + memoryMatches).distinctBy { it.id }
 
-            // 4. Extrapolation des correspondances exactes par TMDB ID
-            val allAvailableItems = (combinedMatches + memoryItems).distinctBy { it.id }
-            val exactTmdbMatches = if (targetTmdbIds.isNotEmpty()) {
-                allAvailableItems.filter { item ->
-                    val cleanTmdbId = item.tmdbId?.trim()?.substringBefore(".0")
-                    cleanTmdbId != null && cleanTmdbId in targetTmdbIds
-                }
-            } else emptyList()
+            // 4. Par numéro TheMovieDB, dans l'index de tous les comptes actifs : en tête des films et des séries
+            val filmsParNumero = playlistSearchRepository.parNumerosTmdb(
+                RechercheComptes.numerosPourIndex(numerosFilms), comptes, RechercheComptes.typesIndex("vod")
+            ) { type, item -> RechercheComptes.garderPourSection(type, "vod", isMovieItem(item), isSeriesItem(item), item.isRadio) }
+            val seriesParNumero = playlistSearchRepository.parNumerosTmdb(
+                RechercheComptes.numerosPourIndex(numerosSeries), comptes, RechercheComptes.typesIndex("series")
+            ) { type, item -> RechercheComptes.garderPourSection(type, "series", isMovieItem(item), isSeriesItem(item), item.isRadio) }
 
             val channels = combinedMatches.filter { !isMovieItem(it) && !isSeriesItem(it) && !it.isRadio && !it.id.startsWith("folder_") }.take(100)
-
-            // Prioriser les résultats TMDB ID en tête de liste pour Films et Séries
-            val rawMovies = combinedMatches.filter { isMovieItem(it) }
-            val exactMovies = exactTmdbMatches.filter { isMovieItem(it) }
-            val otherMovies = rawMovies.filter { m -> exactMovies.none { it.id == m.id } }
-            val movies = (exactMovies + otherMovies).take(100)
-
-            val rawSeries = combinedMatches.filter { isSeriesItem(it) }
-            val exactSeries = exactTmdbMatches.filter { isSeriesItem(it) }
-            val otherSeries = rawSeries.filter { s -> exactSeries.none { it.id == s.id } }
-            val series = (exactSeries + otherSeries).take(100)
+            val movies = RechercheComptes.fusionner(filmsParNumero, combinedMatches.filter { isMovieItem(it) }, 100)
+            val series = RechercheComptes.fusionner(seriesParNumero, combinedMatches.filter { isSeriesItem(it) }, 100)
+            be.sebo.besoplayer.util.BoiteNoire.evenement(
+                "Recherche générale : ${channels.size} chaînes, ${movies.size} films (${filmsParNumero.size} par TheMovieDB), " +
+                    "${series.size} séries (${seriesParNumero.size} par TheMovieDB), ${comptes.size} comptes, " +
+                    be.sebo.besoplayer.util.BoiteNoireTexte.secondes(System.currentTimeMillis() - debut)
+            )
 
             _globalSearchResults.update {
                 it.copy(
@@ -1640,6 +1619,8 @@ class PlayerViewModel @Inject constructor(
     private val screenExpandedAccount = mutableMapOf<Screen, Long?>()
     // Nombre de comptes actifs vu la dernière fois : la vue des sources ne revient que s'il change (MemoireSections)
     private var nombreComptesActifsVus: Int? = null
+    // Comptes déjà préchargés pendant cette session (téléphone, util/RechercheComptes.aPrecharger, 29/11/2026)
+    private val comptesPrecharges: MutableSet<Long> = Collections.synchronizedSet(mutableSetOf())
     // Une date d'indexation à la fois, écrite sur le compte relu en base (updateAccountIndexTime)
     private val verrouIndexation = kotlinx.coroutines.sync.Mutex()
 
@@ -1754,10 +1735,40 @@ class PlayerViewModel @Inject constructor(
 
     val allAccounts = accountRepository.allAccounts
 
+    // Numéros TheMovieDB de la recherche en cours (29/11/2026, util/RechercheComptes) : films dans Films, séries dans
+    // Séries. Calculés à part : la liste montre d'abord les résultats trouvés par le titre, puis, dès leur arrivée,
+    // ceux trouvés par numéro, en tête. Une nouvelle recherche annule la demande précédente (mapLatest).
+    private data class NumerosRecherche(val requete: String, val ecran: Screen, val numeros: List<String>)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val numerosTmdbRecherche: StateFlow<NumerosRecherche> =
+        combine(debouncedSearchQuery, _currentScreen) { q, s -> q to s }
+            .distinctUntilChanged()
+            .mapLatest { (q, s) ->
+                val serie = when (s) {
+                    Screen.MOVIES -> false
+                    Screen.SERIES -> true
+                    else -> null
+                }
+                val tape = RechercheComptes.numeroTape(q)
+                val numeros = when {
+                    serie == null -> emptyList()
+                    tape != null -> listOf(tape)
+                    RechercheComptes.interrogerTmdb(q) -> tmdbRepository.numerosRecherche(q, serie)
+                    else -> emptyList()
+                }
+                NumerosRecherche(q, s, numeros)
+            }
+            .flowOn(Dispatchers.IO)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), NumerosRecherche("", Screen.HOME, emptyList()))
+
+    // 29/11/2026 : les listes complètes des comptes (_allLiveItems, _allVodItems, _allSeriesItems) ne font plus partie
+    // de ce calcul : la recherche passe par l'index. Avant, chaque liste chargée en fond (8 comptes sur la télé)
+    // relançait tout le calcul de la liste affichée.
     @Suppress("UNCHECKED_CAST")
     val filteredPlaylist: StateFlow<List<PlaylistItem>> = combine(
         _playlist, _radios, _currentFolderItems, _isInsideFolder, _currentScreen, filteredFavoritesList, _history, debouncedSearchQuery, _currentAccount,
-        _allLiveItems, _allVodItems, _allSeriesItems, _hiddenGroups, _activeAccounts, _isShowingMergedAccounts, _expandedAccountIdInMergedMode,
+        numerosTmdbRecherche, _hiddenGroups, _activeAccounts, _isShowingMergedAccounts, _expandedAccountIdInMergedMode,
         _downloads, _searchTmdbId, _uiRefreshSignal
     ) { args ->
         val playlist = args[0] as List<PlaylistItem>
@@ -1769,16 +1780,14 @@ class PlayerViewModel @Inject constructor(
         val historyItems = args[6] as List<PlaylistItem>
         val query = args[7] as String
         val account = args[8] as M3UAccount?
-        val allLive = args[9] as List<PlaylistItem>
-        val allVod = args[10] as List<PlaylistItem>
-        val allSeries = args[11] as List<PlaylistItem>
-        val hidden = args[12] as Set<String>
-        val activeAccs = args[13] as List<M3UAccount>
-        val showingMerged = args[14] as Boolean
-        val expandedAccId = args[15] as Long?
-        val downloadItems = args[16] as List<PlaylistItem>
-        val searchTmdbId = args[17] as String?
-        // _uiRefreshSignal est args[18], on ne l'utilise pas directement, sa simple présence force le recalcul
+        val tmdbNumeros = args[9] as NumerosRecherche
+        val hidden = args[10] as Set<String>
+        val activeAccs = args[11] as List<M3UAccount>
+        val showingMerged = args[12] as Boolean
+        val expandedAccId = args[13] as Long?
+        val downloadItems = args[14] as List<PlaylistItem>
+        val searchTmdbId = args[15] as String?
+        // _uiRefreshSignal est args[16], on ne l'utilise pas directement, sa simple présence force le recalcul
 
         // Calculer le filtrage sur un thread de calcul (Default) pour éviter les lags/crashs UI
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
@@ -1810,15 +1819,8 @@ class PlayerViewModel @Inject constructor(
                     } else emptyList()
                     radios.map { it.toPlaylistItem() } + accountRadios
                 }
-                query.isNotBlank() && !inside && account?.getAccountType() != AccountType.M3U && account?.getAccountType() != AccountType.ENIGMA -> {
-                    // RECHERCHE GLOBALE POUR XTREAM/STALKER
-                    when (screen) {
-                        Screen.CHANNELS -> if (allLive.isNotEmpty()) allLive else playlist
-                        Screen.MOVIES -> if (allVod.isNotEmpty()) allVod else playlist
-                        Screen.SERIES -> if (allSeries.isNotEmpty()) allSeries else playlist
-                        else -> playlist
-                    }
-                }
+                // (29/11/2026) Plus de branche « recherche globale » sur les listes complètes en mémoire : la recherche
+                // passe par l'index de tous les comptes actifs, plus bas ; la liste affichée ne sert qu'au repli.
                 screen == Screen.SERIES && (account?.getAccountType() == AccountType.M3U || account?.getAccountType() == AccountType.ENIGMA) && !inside && query.isBlank() -> {
                     // AFFICHAGE DES CATÉGORIES DE SÉRIES (GROUP-TITLE) POUR M3U CLASSIQUE
                     val seriesItems = playlist.filter { isSeriesItem(it) }
@@ -1909,8 +1911,35 @@ class PlayerViewModel @Inject constructor(
                     else -> null
                 }
 
-                // 1. Recherche haute vitesse via Room FTS
-                val ftsResults = if (searchTmdbId == null) {
+                // 1. Index de l'appareil. Chaînes, films et séries (29/11/2026, util/RechercheComptes) : TOUS les comptes
+                // actifs (règle de Sébastien), par le titre et, pour les films et les séries, par les numéros
+                // TheMovieDB en tête. Avant : l'index du seul compte affiché, et à chaque lettre le chargement en
+                // mémoire des listes complètes des autres comptes (setSearchQuery), pour le repli ci-dessous.
+                val sectionIndex = categoryType?.takeIf { it == "live" || it == "vod" || it == "series" }
+                val ftsResults = if (sectionIndex != null) {
+                    val debut = System.currentTimeMillis()
+                    val comptes = activeAccs.map { it.id }
+                    val types = RechercheComptes.typesIndex(sectionIndex)
+                    val garder: (String, PlaylistItem) -> Boolean = { type, item ->
+                        RechercheComptes.garderPourSection(type, sectionIndex, isMovieItem(item), isSeriesItem(item), item.isRadio)
+                    }
+                    val numeros: List<String> = when {
+                        sectionIndex == "live" -> emptyList()
+                        searchTmdbId != null -> listOf(searchTmdbId)
+                        tmdbNumeros.requete == query && tmdbNumeros.ecran == screen -> tmdbNumeros.numeros
+                        else -> emptyList()
+                    }
+                    val parNumero = playlistSearchRepository.parNumerosTmdb(
+                        RechercheComptes.numerosPourIndex(numeros), comptes, types, 300, garder
+                    )
+                    val parTitre = playlistSearchRepository.rechercherDansComptes(query, comptes, types, 500, garder)
+                    val resultats = RechercheComptes.fusionner(parNumero, parTitre, 500)
+                    be.sebo.besoplayer.util.BoiteNoire.evenement(
+                        "Recherche $sectionIndex : ${resultats.size} résultats (${parNumero.size} par TheMovieDB), " +
+                            "${comptes.size} comptes, " + be.sebo.besoplayer.util.BoiteNoireTexte.secondes(System.currentTimeMillis() - debut)
+                    )
+                    resultats
+                } else if (searchTmdbId == null) {
                     playlistSearchRepository.search(
                         query = query,
                         accountId = account?.id,
@@ -2391,14 +2420,24 @@ class PlayerViewModel @Inject constructor(
                     be.sebo.besoplayer.util.MemoireSections.Fusion.GARDER -> {}
                 }
 
-                // Lancer l'indexation pour les nouveaux comptes actifs de manière séquentielle
+                // Préchargement des listes complètes des autres comptes (util/RechercheComptes.aPrecharger, 29/11/2026).
+                // Télé : plus du tout (le compte affiché se charge à son ouverture, loadPlaylistForAccount). Le 29/11,
+                // les 8 comptes étaient relus l'un après l'autre à chaque ouverture (6 min de calcul pendant la vidéo,
+                // de 20:54 à 21:00) et 5 étaient jetés aussitôt, la mémoire de la télé n'en gardant que 3 ; le tour
+                // recommençait à chaque mise à jour d'un compte en base (7 à 15 min après chaque mise à jour de listes).
+                // Téléphone : une seule fois par compte et par session (après un manque de mémoire, rien n'est relu
+                // d'office), et l'enrichissement TheMovieDB une seule fois à la fin, au lieu d'une fois par compte.
+                var unComptePrecharge = false
                 for (acc in accounts) {
-                    if (!cacheAllLivePerAccount.containsKey(acc.id)) {
-                        preloadAccountContent(acc)
+                    if (RechercheComptes.aPrecharger(isTvDevice, acc.id, comptesPrecharges)) {
+                        comptesPrecharges.add(acc.id)
+                        preloadAccountContent(acc, enrichir = false)
+                        unComptePrecharge = true
                         // Laisser un peu de répit au CPU entre chaque compte
                         kotlinx.coroutines.delay(2000)
                     }
                 }
+                if (unComptePrecharge) enrichAllCachedItems()
             }
         }
 
@@ -2469,6 +2508,28 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             epgRepository.refreshAllEnabledSources()
             updateEpgSnapshot()
+        }
+
+        // Boîte noire de la télé (29/11/2026) : pour chaque compte, combien de titres l'index contient et quelle part
+        // porte un numéro TheMovieDB (ce que la recherche par TheMovieDB peut trouver). Une fois par ouverture,
+        // 2 minutes après, hors vidéo ; une seule requête de comptage sur l'index, rien n'est chargé en mémoire.
+        if (isTvDevice) {
+            viewModelScope.launch {
+                kotlinx.coroutines.delay(120_000)
+                be.sebo.besoplayer.util.HorsVideo.attendreCalme(_videoEnCours)
+                val noms = try {
+                    accountRepository.allAccounts.first().associate { it.id to it.name }
+                } catch (e: Exception) { emptyMap() }
+                playlistSearchRepository.comptageNumeros()
+                    .filter { it.total > 0 }
+                    .groupBy { it.accountId }
+                    .forEach { (id, lignes) ->
+                        val detail = lignes.sortedBy { it.categoryType }.joinToString(" ; ") {
+                            "${it.categoryType} ${it.total} dont ${RechercheComptes.part(it.avecNumero, it.total)} numérotés"
+                        }
+                        be.sebo.besoplayer.util.BoiteNoire.evenement("Index de recherche, ${id?.let { noms[it] } ?: "compte $id"} : $detail")
+                    }
+            }
         }
 
         // Fetch Trending from TMDB at startup (différé)
@@ -5282,11 +5343,21 @@ class PlayerViewModel @Inject constructor(
             // Si le cache existe et date de moins de 24h, on l'utilise directement sans rien télécharger sur le réseau
             if (isCacheValid) {
                 Log.d("PlayerViewModel", "Chargement depuis le cache disque M3U (<24h) : $cacheFileName")
+                val debutLecture = System.currentTimeMillis()
                 val list = withContext(Dispatchers.IO) { parseCacheFile(cacheFile) }
                 account?.let { acc ->
                     cacheLive[acc.id] = list
+                    // 29/11/2026 : réenregistrée dans l'index seulement si elle a changé (util/RechercheComptes.reindexerM3u).
+                    // Avant, chaque ouverture du compte effaçait puis réécrivait toutes ses lignes dans l'index.
                     viewModelScope.launch(Dispatchers.IO) {
-                        playlistSearchRepository.indexItems(acc.id, "m3u", list)
+                        val deja = playlistSearchRepository.nombreIndexes(acc.id, "m3u")
+                        val reindexer = RechercheComptes.reindexerM3u(deja, list.size)
+                        be.sebo.besoplayer.util.BoiteNoire.evenement(
+                            "Liste M3U de ${acc.name} relue sur le disque : ${list.size} titres, " +
+                                be.sebo.besoplayer.util.BoiteNoireTexte.secondes(System.currentTimeMillis() - debutLecture) +
+                                if (reindexer) ", index refait" else ", index déjà à jour"
+                        )
+                        if (reindexer) playlistSearchRepository.indexItems(acc.id, "m3u", list)
                     }
                 }
                 withContext(Dispatchers.Main) {
@@ -5317,6 +5388,14 @@ class PlayerViewModel @Inject constructor(
             }
 
             val isBackgroundDownload = cacheExists
+
+            // Télé (29/11/2026) : la liste de la veille est affichée, son téléchargement attend la fin de la vidéo, comme
+            // dans la boucle des 15 min. Avant, l'ouverture du compte le lançait tout de suite, même pendant une vidéo.
+            if (isTvDevice && isBackgroundDownload && _videoEnCours.value) {
+                be.sebo.besoplayer.util.BoiteNoire.evenement("Mise à jour M3U de ${account?.name} : reportée, vidéo en cours")
+                be.sebo.besoplayer.util.HorsVideo.attendreCalme(_videoEnCours)
+                be.sebo.besoplayer.util.BoiteNoire.evenement("Mise à jour M3U de ${account?.name} : je la fais")
+            }
 
             // Mise à jour en arrière-plan (ancienne liste déjà affichée) : aucun travail montré, comme avant
             val travail = if (!isBackgroundDownload) {
@@ -5833,22 +5912,10 @@ class PlayerViewModel @Inject constructor(
         if (_searchQuery.value == q) return
         _searchQuery.value = q
         _searchTmdbId.value = tmdbId
-
-        if (q.isNotBlank()) {
-            viewModelScope.launch {
-                _activeAccounts.value.forEach { account ->
-                    val type = account.getAccountType()
-                    if (type != AccountType.M3U && type != AccountType.ENIGMA && !_isInsideFolder.value) {
-                        when (_currentScreen.value) {
-                            Screen.CHANNELS -> if (!cacheAllLivePerAccount.containsKey(account.id)) loadAllItems("live", specificAccount = account)
-                            Screen.MOVIES -> if (!cacheAllVodPerAccount.containsKey(account.id)) loadAllItems("vod", specificAccount = account)
-                            Screen.SERIES -> if (!cacheAllSeriesPerAccount.containsKey(account.id)) loadAllItems("series", specificAccount = account)
-                            else -> {}
-                        }
-                    }
-                }
-            }
-        }
+        // 29/11/2026 : plus aucun chargement de liste ici. Avant, CHAQUE lettre lançait, sans attendre ni annuler la
+        // précédente, le chargement en mémoire de la liste de la section pour chaque compte absent de la mémoire
+        // (3 places sur la télé) : le 29/11 à 20:25, la Bravia a manqué de mémoire et Android a fermé BesoPlayer.
+        // La recherche passe par l'index de tous les comptes actifs (filteredPlaylist, util/RechercheComptes).
     }
 
     fun syncRemoteText(text: String) {
@@ -5919,9 +5986,15 @@ class PlayerViewModel @Inject constructor(
             }
             if (alreadyInRam) return
 
+            val debutLecture = System.currentTimeMillis()
             val cachedItems = withContext(Dispatchers.IO) { loadMappedItemsFromDisk(account.id, type) }
             if (cachedItems != null && cachedItems.isNotEmpty()) {
                 Log.d("PlayerViewModel", "LOADED MAPPED CACHE (<24h) from disk for ${account.name} $type")
+                // Boîte noire (29/11/2026) : chaque relecture se voit, avec sa taille et sa durée
+                be.sebo.besoplayer.util.BoiteNoire.evenement(
+                    "Listes $type de ${account.name} relues sur le disque : ${cachedItems.size} titres, " +
+                        be.sebo.besoplayer.util.BoiteNoireTexte.secondes(System.currentTimeMillis() - debutLecture)
+                )
                 when(type) {
                     "live" -> cacheAllLivePerAccount[account.id] = cachedItems
                     "vod" -> cacheAllVodPerAccount[account.id] = cachedItems
@@ -6231,24 +6304,39 @@ class PlayerViewModel @Inject constructor(
             }
     }
 
-    private suspend fun preloadAccountContent(specificAccount: M3UAccount? = null, force: Boolean = false) {
+    private suspend fun preloadAccountContent(specificAccount: M3UAccount? = null, force: Boolean = false, enrichir: Boolean = true) {
         val account = specificAccount ?: _currentAccount.value ?: return
-        
+
         if (account.id == _currentAccount.value?.id) {
             handshakeJob?.join()
         }
 
+        // Télé (29/11/2026) : la relecture des listes depuis le disque attend la fin de la vidéo, comme les mises à
+        // jour (util/HorsVideo). Le 29/11, à l'ouverture de BesoPlayer suivie d'un épisode, elle a pris un cœur entier
+        // et fait perdre des images à la vidéo pendant plusieurs minutes. Une pause compte comme « pas de vidéo ».
+        suspend fun horsVideo(type: String) {
+            if (isTvDevice && _videoEnCours.value) {
+                be.sebo.besoplayer.util.BoiteNoire.evenement("Listes $type de ${account.name} : chargement reporté, vidéo en cours")
+                be.sebo.besoplayer.util.HorsVideo.attendreCalme(_videoEnCours)
+            }
+        }
+
         // On lance les indexations de manière séquentielle pour économiser la RAM
         // On désactive l'enrichissement TMDB immédiat pour fluidifier le démarrage
+        horsVideo("live")
         loadAllItems("live", force = force, specificAccount = account, enrichTmdb = false)
         kotlinx.coroutines.delay(5000)
+        horsVideo("vod")
         loadAllItems("vod", force = force, specificAccount = account, enrichTmdb = false)
         kotlinx.coroutines.delay(5000)
+        horsVideo("series")
         loadAllItems("series", force = force, specificAccount = account, enrichTmdb = false)
-        
+
         // Une fois que tout est indexé, on peut lancer l'enrichissement en arrière-plan basse priorité
-        kotlinx.coroutines.delay(15000)
-        enrichAllCachedItems()
+        if (enrichir) {
+            kotlinx.coroutines.delay(15000)
+            enrichAllCachedItems()
+        }
     }
     fun addRadio(name: String, url: String) {
         viewModelScope.launch(Dispatchers.IO) {

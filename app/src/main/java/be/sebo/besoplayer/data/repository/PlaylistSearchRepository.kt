@@ -90,6 +90,95 @@ class PlaylistSearchRepository @Inject constructor(
         }
     }
 
+    /**
+     * Recherche par le titre dans l'index de PLUSIEURS comptes (29/11/2026, util/RechercheComptes) : tous les comptes
+     * actifs, sans charger leurs listes en mémoire. Même ordre que [search] : plein texte, puis contient, puis
+     * tolérance aux fautes sur un échantillon borné. [garder] reçoit le type d'index de chaque ligne (les listes M3U
+     * mêlent chaînes, films et séries) et le titre ; il trie ce qui a sa place dans la section.
+     */
+    suspend fun rechercherDansComptes(
+        query: String,
+        accountIds: List<Long>,
+        categoryTypes: List<String>,
+        limit: Int = 500,
+        garder: (String, PlaylistItem) -> Boolean = { _, _ -> true }
+    ): List<PlaylistItem> {
+        val trimmed = query.trim()
+        if (trimmed.isBlank() || accountIds.isEmpty() || categoryTypes.isEmpty()) return emptyList()
+        return withContext(Dispatchers.IO) {
+            fun noter(entites: List<PlaylistItemEntity>, minimum: Int, garderSansScore: Boolean): List<PlaylistItem> =
+                entites.asSequence()
+                    .map { e -> e to e.toPlaylistItem() }
+                    .filter { (e, item) -> garder(e.categoryType, item) }
+                    .map { (e, item) ->
+                        val score = be.sebo.besoplayer.util.FuzzySearchUtils.calculateScore(trimmed, e.title, e.groupName)
+                        item to (if (score > 0) score else if (garderSansScore) minimum else 0)
+                    }
+                    .filter { it.second > 0 }
+                    .sortedByDescending { it.second }
+                    .map { it.first }
+                    .take(limit)
+                    .toList()
+            try {
+                val ftsQuery = formatFtsQuery(trimmed)
+                if (ftsQuery.isNotBlank()) {
+                    val fts = noter(playlistItemDao.searchFtsComptes(ftsQuery, accountIds, categoryTypes, limit), 50, true)
+                    if (fts.isNotEmpty()) return@withContext fts
+                }
+                val like = noter(playlistItemDao.searchLikeComptes(trimmed, accountIds, categoryTypes, limit), 40, true)
+                if (like.isNotEmpty()) return@withContext like
+                noter(playlistItemDao.getCandidatesComptes(accountIds, categoryTypes, 3000), 0, false)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Erreur de recherche sur plusieurs comptes", e)
+                emptyList()
+            }
+        }
+    }
+
+    /**
+     * Titres de l'index qui portent l'un des [tmdbIds] (numéros TheMovieDB, déjà mis sous leurs deux formes par
+     * util/RechercheComptes.numerosPourIndex), dans plusieurs comptes. Rangés dans l'ordre des numéros : la 1re œuvre
+     * trouvée par TheMovieDB d'abord.
+     */
+    suspend fun parNumerosTmdb(
+        tmdbIds: List<String>,
+        accountIds: List<Long>,
+        categoryTypes: List<String>,
+        limit: Int = 300,
+        garder: (String, PlaylistItem) -> Boolean = { _, _ -> true }
+    ): List<PlaylistItem> {
+        if (tmdbIds.isEmpty() || accountIds.isEmpty() || categoryTypes.isEmpty()) return emptyList()
+        return withContext(Dispatchers.IO) {
+            try {
+                val rang = tmdbIds.withIndex().associate { (i, n) -> n.removeSuffix(".0") to i }
+                playlistItemDao.parNumerosTmdb(tmdbIds, accountIds, categoryTypes, limit)
+                    .asSequence()
+                    .map { e -> e to e.toPlaylistItem() }
+                    .filter { (e, item) -> garder(e.categoryType, item) }
+                    .sortedBy { (e, _) -> rang[e.tmdbId.orEmpty().trim().removeSuffix(".0")] ?: Int.MAX_VALUE }
+                    .map { it.second }
+                    .toList()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Erreur de recherche par numéro TheMovieDB", e)
+                emptyList()
+            }
+        }
+    }
+
+    /** Nombre de lignes de l'index pour un compte et un type (liste M3U inchangée : pas de réenregistrement). */
+    suspend fun nombreIndexes(accountId: Long, categoryType: String): Int = withContext(Dispatchers.IO) {
+        try { playlistItemDao.countByAccountAndType(accountId, categoryType) } catch (e: Exception) { -1 }
+    }
+
+    /** Comptage de l'index par compte et par type, avec la part des titres qui ont un numéro TheMovieDB. */
+    suspend fun comptageNumeros(): List<be.sebo.besoplayer.data.local.ComptageIndex> = withContext(Dispatchers.IO) {
+        try { playlistItemDao.comptageNumeros() } catch (e: Exception) { emptyList() }
+    }
+
     suspend fun clearAccount(accountId: Long) {
         withContext(Dispatchers.IO) {
             try {

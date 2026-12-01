@@ -32,6 +32,15 @@ val MIGRATION_14_15 = object : Migration(14, 15) {
     }
 }
 
+// 29/11/2026 : repère sur le numéro TheMovieDB de l'index de recherche (data/model/PlaylistItemEntity). Seulement un
+// index ajouté : aucune donnée touchée. Le nom et la forme sont ceux que Room attend pour Index("tmdbId"), sinon sa
+// vérification d'après migration refuserait la base.
+val MIGRATION_15_16 = object : Migration(15, 16) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_playlist_items_tmdbId` ON `playlist_items` (`tmdbId`)")
+    }
+}
+
 @Module
 @InstallIn(SingletonComponent::class)
 object DatabaseModule {
@@ -44,7 +53,7 @@ object DatabaseModule {
             AppDatabase::class.java,
             "besoplayer_database"
         )
-            .addMigrations(MIGRATION_14_15)
+            .addMigrations(MIGRATION_14_15, MIGRATION_15_16)
             .fallbackToDestructiveMigration()
             .build()
     }

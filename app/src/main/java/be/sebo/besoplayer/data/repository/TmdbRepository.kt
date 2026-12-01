@@ -39,6 +39,37 @@ class TmdbRepository @Inject constructor(
         }
     }
 
+    // Mémoire des recherches récentes (29/11/2026) : la même recherche ne repart pas chez TheMovieDB, 100 au plus
+    private val memoNumeros = object : LinkedHashMap<String, List<String>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>?): Boolean = size > 100
+    }
+
+    /**
+     * Numéros TheMovieDB des films ([serie] faux) ou des séries ([serie] vrai) qui répondent à une recherche, dans
+     * l'ordre de TheMovieDB, [max] au plus (29/11/2026, util/RechercheComptes) : les premiers résultats, pas seulement
+     * le premier (« Vigil » désigne plusieurs œuvres). Films et séries à part : un même numéro désigne un film ET une
+     * série différente. Vide sans clé, sans réseau ou en cas d'erreur : la recherche par le titre reste.
+     */
+    suspend fun numerosRecherche(texte: String, serie: Boolean, max: Int = 8): List<String> {
+        val t = texte.trim()
+        if (t.isEmpty()) return emptyList()
+        val cle = (if (serie) "s:" else "f:") + t.lowercase()
+        synchronized(memoNumeros) { memoNumeros[cle] }?.let { return it }
+        return try {
+            val key = tmdbSettings.apiKey.first() ?: return emptyList()
+            val reponse = if (serie) tmdbApiService.searchTv(key, t) else tmdbApiService.searchMovie(key, t)
+            val numeros = reponse.results.asSequence().map { it.id }.filter { it > 0 }.distinct().take(max)
+                .map { it.toString() }.toList()
+            synchronized(memoNumeros) { memoNumeros[cle] = numeros }
+            numeros
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("TmdbRepository", "Recherche TheMovieDB impossible : ${e.javaClass.simpleName}")
+            emptyList()
+        }
+    }
+
     suspend fun searchMedia(query: String): Result<TmdbItem?> {
         return try {
             val key = tmdbSettings.apiKey.first() ?: return Result.failure(Exception("Clé API TMDB manquante"))
