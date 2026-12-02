@@ -382,7 +382,8 @@ fun HomeDashboard(
                                             plot = movie.plot,
                                             watchStatus = watchStatus,
                                             onClick = { viewModel.playMediaDirectly(movie) },
-                                            onLongClick = { itemToRemove = movie }
+                                            // Le menu d'options (vu, favoris, historique…), comme sur le téléphone (01/12/2026)
+                                            onLongClick = { if (onItemLongClick != null) onItemLongClick(movie, true) else itemToRemove = movie }
                                         )
                                     } else if (isLandscape) {
                                         MediaVignetteItem(
@@ -447,7 +448,8 @@ fun HomeDashboard(
                                     val uId = viewModel.getUniversalId(series)
                                     val isFolder = series.id.startsWith("folder_")
                                     val sStatus = if (isFolder) {
-                                        getSeriesWatchStatus(seriesProgressMap[series.seriesTitle ?: series.title])
+                                        // Clé en majuscules, comme seriesProgressMap et les listes (01/12/2026)
+                                        getSeriesWatchStatus(seriesProgressMap[(series.seriesTitle ?: series.title).uppercase(java.util.Locale.ROOT)])
                                     } else {
                                         getWatchStatus(playbackProgressMap[uId] ?: playbackProgressMap[series.id])
                                     }
@@ -466,7 +468,7 @@ fun HomeDashboard(
                                                 if (viewModel.isEpisode(series)) viewModel.playMediaDirectly(series) 
                                                 else viewModel.showMediaDetail(series, recentSeries) 
                                             },
-                                            onLongClick = { itemToRemove = series }
+                                            onLongClick = { if (onItemLongClick != null) onItemLongClick(series, true) else itemToRemove = series }
                                         )
                                     } else if (isLandscape) {
                                         MediaVignetteItem(

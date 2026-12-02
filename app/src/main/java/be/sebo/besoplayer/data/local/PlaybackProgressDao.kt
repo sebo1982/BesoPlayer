@@ -21,6 +21,10 @@ interface PlaybackProgressDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveProgress(progress: PlaybackProgress)
 
+    /** Plusieurs progressions d'un coup (une saison marquée « vu », 01/12/2026) : une seule écriture, sans changer la base. */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveAllProgress(progress: List<PlaybackProgress>)
+
     @Query("DELETE FROM playback_progress WHERE profileId = :profileId AND mediaId = :mediaId")
     suspend fun deleteProgressForProfile(profileId: String, mediaId: String)
 

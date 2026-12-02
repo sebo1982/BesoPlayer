@@ -57,6 +57,8 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
     val context = LocalContext.current
     val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
     val currentChannel by viewModel.currentChannel.collectAsStateWithLifecycle()
+    // Émission en cours de la chaîne qui joue, pour la barre de lecture (01/12/2026, util/ProgrammeEnCours)
+    val programmeEnCours by viewModel.programmeEnCours.collectAsStateWithLifecycle()
     val isMenuVisible by viewModel.isMenuVisible.collectAsStateWithLifecycle()
     val isMenuContentVisible by viewModel.isMenuContentVisible.collectAsStateWithLifecycle()
     val isImeActive by viewModel.isImeActive.collectAsStateWithLifecycle()
@@ -735,6 +737,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                 TvPlaybackControls(
                     player = exoPlayer,
                     title = currentChannel?.let { viewModel.getFormattedTitleForItem(it) },
+                    programme = programmeEnCours?.takeIf { it.first == currentChannel?.id }?.second,
                     viewModel = viewModel,
                     playFocusRequester = playbackFocusRequester,
                     optionsFocusRequester = optionsLectureFocusRequester,
@@ -788,6 +791,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                 },
                 onPlayExternal = { item -> viewModel.dismissMediaDetail(forPlayback = true); viewModel.playWithExternalPlayer(item) },
                 onDownload = { item -> viewModel.downloadItem(item) },
+                onMarquerVu = { titres, vu, libelle, nomSerie -> viewModel.marquerVu(titres, vu, libelle, nomSerie) },
                 onClose = { viewModel.dismissMediaDetail(forPlayback = false) }
             )
         }
@@ -970,7 +974,24 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
         }
 
         itemWithOptions?.let { (item, inHistory) ->
+            // Vu / non vu dans le menu de l'appui long (01/12/2026, util/MarquageVu)
+            val porteeVu = remember(item) { viewModel.porteeMarquageVu(item) }
+            val etatVu = remember(item, playbackProgressMap) {
+                when (porteeVu) {
+                    be.sebo.besoplayer.util.MarquageVu.Portee.TITRE -> viewModel.etatVu(listOf(item))
+                    be.sebo.besoplayer.util.MarquageVu.Portee.SERIE, be.sebo.besoplayer.util.MarquageVu.Portee.SAISON -> viewModel.etatVuSerie(item)
+                    else -> null
+                }
+            }
+            val nomVu = when (porteeVu) {
+                be.sebo.besoplayer.util.MarquageVu.Portee.SERIE -> "la série "
+                be.sebo.besoplayer.util.MarquageVu.Portee.SAISON -> "la saison "
+                else -> ""
+            }
+            val accordVu = if (nomVu.isNotEmpty()) "e" else ""
             AlertDialog(
+                // Ouverte par un appui long sur OK : ni le relâchement ni la touche maintenue n'activent un bouton
+                modifier = be.sebo.besoplayer.ui.components.rememberGardeAppuiLong(),
                 onDismissRequest = { itemWithOptions = null },
                 title = { Text("Options") },
                 containerColor = Color(0xFF1A1A1A),
@@ -978,9 +999,17 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                 textContentColor = Color.White,
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.toggleFavorite(item); itemWithOptions = null }) { 
+                        Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.toggleFavorite(item); itemWithOptions = null }) {
                             Text(if (favorites.contains(item.id)) "Retirer des favoris" else "Ajouter aux favoris")
                         }
+                        if (etatVu?.proposerVu == true) Button(modifier = Modifier.fillMaxWidth(), onClick = {
+                            if (porteeVu == be.sebo.besoplayer.util.MarquageVu.Portee.TITRE) viewModel.marquerVu(listOf(item), true) else viewModel.marquerSerieVue(item, true)
+                            itemWithOptions = null
+                        }) { Text("Marquer ${nomVu}comme vu$accordVu") }
+                        if (etatVu?.proposerNonVu == true) Button(modifier = Modifier.fillMaxWidth(), onClick = {
+                            if (porteeVu == be.sebo.besoplayer.util.MarquageVu.Portee.TITRE) viewModel.marquerVu(listOf(item), false) else viewModel.marquerSerieVue(item, false)
+                            itemWithOptions = null
+                        }) { Text("Marquer ${nomVu}comme non vu$accordVu") }
                         Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.playWithExternalPlayer(item); itemWithOptions = null }) { Text("Lire avec VLC") }
                         if (inHistory) Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.removeFromHistory(item); itemWithOptions = null }) { Text("Supprimer l'historique") }
                         if (viewModel.isMovieItem(item) || viewModel.isSeriesItem(item)) Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.downloadItem(item); itemWithOptions = null }) { Text("Télécharger") }
@@ -1252,6 +1281,8 @@ fun TvMenuContent(
         Screen.HOME -> HomeDashboard(
             viewModel = viewModel, 
             onClose = { viewModel.hideMenu() },
+            // Appui long sur une vignette de l'accueil : le menu d'options, comme sur le téléphone (01/12/2026)
+            onItemLongClick = { item, inHistory -> itemWithOptions(item to inHistory) },
             sidebarFocusRequester = sidebarFocusRequester,
             modifier = Modifier.focusRequester(contentFocusRequester)
         )

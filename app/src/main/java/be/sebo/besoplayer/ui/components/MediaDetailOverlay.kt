@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package be.sebo.besoplayer.ui.components
 
 import androidx.compose.foundation.*
@@ -33,6 +35,7 @@ import be.sebo.besoplayer.ui.getWatchStatus
 import be.sebo.besoplayer.viewmodel.MediaDetail
 import be.sebo.besoplayer.util.TitresMedia
 import be.sebo.besoplayer.util.ProchainEpisode
+import be.sebo.besoplayer.util.MarquageVu
 
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.draw.scale
@@ -62,6 +65,8 @@ fun MediaDetailOverlay(
     onPlay: (PlaylistItem) -> Unit,
     onPlayExternal: (PlaylistItem) -> Unit = {},
     onDownload: (PlaylistItem) -> Unit = {},
+    // Appui long sur un épisode ou une saison : vu / non vu (titres, vu, libellé de l'ensemble, nom de la série), 01/12/2026
+    onMarquerVu: (List<PlaylistItem>, Boolean, String?, String?) -> Unit = { _, _, _, _ -> },
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -139,6 +144,7 @@ fun MediaDetailOverlay(
                         onPlay = onPlay,
                         onPlayExternal = onPlayExternal,
                         onDownload = onDownload,
+                        onMarquerVu = onMarquerVu,
                         onClose = onClose
                     )
                 } else {
@@ -176,9 +182,38 @@ private fun DetailContent(
     onPlay: (PlaylistItem) -> Unit,
     onPlayExternal: (PlaylistItem) -> Unit,
     onDownload: (PlaylistItem) -> Unit,
+    onMarquerVu: (List<PlaylistItem>, Boolean, String?, String?) -> Unit,
     onClose: () -> Unit
 ) {
     var selectedSeason by remember(detail.item.id) { mutableStateOf("") }
+    // Menu d'options de l'appui long : un épisode, ou une saison (par son titre), 01/12/2026
+    var menuEpisode by remember(detail.item.id) { mutableStateOf<PlaylistItem?>(null) }
+    var menuSaison by remember(detail.item.id) { mutableStateOf<String?>(null) }
+    val nomSerie = detail.item.seriesTitle ?: detail.item.title
+    val progressionDe: (PlaylistItem) -> PlaybackProgress? = { ep -> playbackProgressMap[getUniversalId(ep)] ?: playbackProgressMap[ep.id] }
+
+    menuEpisode?.let { ep ->
+        MenuVuDialog(
+            titre = ep.title,
+            etat = MarquageVu.etat(listOf(ep), progressionDe),
+            onVu = { onMarquerVu(listOf(ep), true, null, nomSerie); menuEpisode = null },
+            onNonVu = { onMarquerVu(listOf(ep), false, null, nomSerie); menuEpisode = null },
+            onDismiss = { menuEpisode = null }
+        )
+    }
+    menuSaison?.let { saison ->
+        val episodesSaison = detail.episodes[saison].orEmpty()
+        MenuVuDialog(
+            titre = saison,
+            etat = MarquageVu.etat(episodesSaison, progressionDe),
+            quoi = "la saison",
+            feminin = true,
+            enChargement = episodesSaison.isEmpty(),
+            onVu = { onMarquerVu(episodesSaison, true, saison, nomSerie); menuSaison = null },
+            onNonVu = { onMarquerVu(episodesSaison, false, saison, nomSerie); menuSaison = null },
+            onDismiss = { menuSaison = null }
+        )
+    }
     // Tant que la personne n'a pas choisi de saison, la fiche suit l'épisode à reprendre
     // (sur Stalker, les épisodes arrivent après les saisons).
     var saisonTouchee by remember(detail.item.id) { mutableStateOf(false) }
@@ -223,12 +258,14 @@ private fun DetailContent(
     val episodes = detail.episodes[selectedSeason] ?: emptyList()
     val updatedDetail = remember(detail, sortedSeasons) { detail.copy(seasons = sortedSeasons) }
 
+    val surEpisodeLong: (PlaylistItem) -> Unit = { menuEpisode = it }
+    val surSaisonLong: (String) -> Unit = { menuSaison = it }
     if (isTv) {
-        TvLayout(updatedDetail, playbackProgressMap, getUniversalId, selectedSeason, episodes, nextEpisode, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it; saisonTouchee = true }, showSearchButton, isFavorite, onToggleFavorite, onSearch, onPlay, onPlayExternal, onDownload, onClose)
+        TvLayout(updatedDetail, playbackProgressMap, getUniversalId, selectedSeason, episodes, nextEpisode, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it; saisonTouchee = true }, showSearchButton, isFavorite, onToggleFavorite, onSearch, onPlay, onPlayExternal, onDownload, onClose, onEpisodeLongClick = surEpisodeLong, onSeasonLongClick = surSaisonLong)
     } else if (isLandscape) {
-        LandscapeLayout(updatedDetail, playbackProgressMap, getUniversalId, selectedSeason, episodes, nextEpisode, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it; saisonTouchee = true }, showSearchButton, isFavorite, onToggleFavorite, onSearch, onPlay, onPlayExternal, onDownload, onClose)
+        LandscapeLayout(updatedDetail, playbackProgressMap, getUniversalId, selectedSeason, episodes, nextEpisode, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it; saisonTouchee = true }, showSearchButton, isFavorite, onToggleFavorite, onSearch, onPlay, onPlayExternal, onDownload, onClose, onEpisodeLongClick = surEpisodeLong, onSeasonLongClick = surSaisonLong)
     } else {
-        PortraitLayout(updatedDetail, playbackProgressMap, getUniversalId, selectedSeason, episodes, nextEpisode, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it; saisonTouchee = true }, showSearchButton, isFavorite, onToggleFavorite, onSearch, onPlay, onPlayExternal, onDownload, onClose)
+        PortraitLayout(updatedDetail, playbackProgressMap, getUniversalId, selectedSeason, episodes, nextEpisode, isExpanded, onToggleExpand, onSeasonSelect = { selectedSeason = it; saisonTouchee = true }, showSearchButton, isFavorite, onToggleFavorite, onSearch, onPlay, onPlayExternal, onDownload, onClose, onEpisodeLongClick = surEpisodeLong, onSeasonLongClick = surSaisonLong)
     }
 }
 
@@ -289,7 +326,9 @@ private fun TvLayout(
     onPlay: (PlaylistItem) -> Unit,
     onPlayExternal: (PlaylistItem) -> Unit,
     onDownload: (PlaylistItem) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onEpisodeLongClick: (PlaylistItem) -> Unit = {},
+    onSeasonLongClick: (String) -> Unit = {}
 ) {
     val firstItemFocusRequester = remember { FocusRequester() }
     val seasonsFocusRequester = remember { FocusRequester() }
@@ -422,7 +461,7 @@ private fun TvLayout(
                         
                         Spacer(modifier = Modifier.height(24.dp))
                         Text("Saisons", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                        TvSeasonSelector(detail.seasons, selectedSeason, onSeasonSelect, seasonsFocusRequester)
+                        TvSeasonSelector(detail.seasons, selectedSeason, onSeasonSelect, seasonsFocusRequester, onSeasonLongClick)
                         Spacer(modifier = Modifier.height(16.dp))
                     }
                     
@@ -448,9 +487,10 @@ private fun TvLayout(
                             val uId = getUniversalId(episode)
                             val watchStatus = getWatchStatus(playbackProgressMap[uId] ?: playbackProgressMap[episode.id])
                             TvEpisodeItemDetail(
-                                episode = episode, 
-                                watchStatus = watchStatus, 
-                                onClick = { onPlay(episode) }
+                                episode = episode,
+                                watchStatus = watchStatus,
+                                onClick = { onPlay(episode) },
+                                onLongClick = { onEpisodeLongClick(episode) }
                             )
                         }
                     }
@@ -470,7 +510,8 @@ private fun TvSeasonSelector(
     seasons: List<PlaylistItem>,
     selectedSeason: String,
     onSeasonSelect: (String) -> Unit,
-    firstItemFocusRequester: FocusRequester
+    firstItemFocusRequester: FocusRequester,
+    onSeasonLongClick: (String) -> Unit = {}
 ) {
     androidx.compose.foundation.lazy.LazyRow(
         modifier = Modifier
@@ -490,7 +531,11 @@ private fun TvSeasonSelector(
                     .then(if (index == 0) Modifier.focusRequester(firstItemFocusRequester) else Modifier)
                     .onFocusChanged { isFocused = it.isFocused }
                     .scale(scale)
-                    .clickable { onSeasonSelect(season.title) },
+                    // Appui long sur OK : menu vu / non vu de la saison (01/12/2026)
+                    .combinedClickable(
+                        onClick = { onSeasonSelect(season.title) },
+                        onLongClick = { onSeasonLongClick(season.title) }
+                    ),
                 color = if (isFocused) MaterialTheme.colorScheme.primary 
                         else if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
                         else Color.White.copy(alpha = 0.08f),
@@ -607,18 +652,20 @@ private fun TvMovieAction(
 @Composable
 private fun TvEpisodeItemDetail(
     episode: PlaylistItem, 
-    watchStatus: WatchStatus = WatchStatus.NONE, 
-    onClick: () -> Unit
+    watchStatus: WatchStatus = WatchStatus.NONE,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (isFocused) 1.03f else 1f)
-    
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .scale(scale)
             .onFocusChanged { isFocused = it.isFocused }
-            .clickable { onClick() },
+            // Appui long sur OK : menu vu / non vu de l'épisode (01/12/2026)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         color = if (isFocused) MaterialTheme.colorScheme.primary
                 else Color.White.copy(alpha = 0.05f),
         shape = RoundedCornerShape(14.dp),
@@ -740,7 +787,9 @@ private fun LandscapeLayout(
     onPlay: (PlaylistItem) -> Unit,
     onPlayExternal: (PlaylistItem) -> Unit,
     onDownload: (PlaylistItem) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onEpisodeLongClick: (PlaylistItem) -> Unit = {},
+    onSeasonLongClick: (String) -> Unit = {}
 ) {
     Row(modifier = Modifier.fillMaxSize()) {
         // Poster gauche
@@ -822,7 +871,7 @@ private fun LandscapeLayout(
                         BoutonFavori(isFavorite, onToggleFavorite)
                         Spacer(modifier = Modifier.height(16.dp))
                         Text("Saisons", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
-                        SeasonSelector(detail.seasons, selectedSeason, onSeasonSelect)
+                        SeasonSelector(detail.seasons, selectedSeason, onSeasonSelect, onSeasonLongClick)
                         Spacer(modifier = Modifier.height(8.dp))
                     }
                     
@@ -859,6 +908,7 @@ private fun LandscapeLayout(
                                 watchStatus = watchStatus, 
                                 showDownloadButton = !showSearchButton,
                                 onClick = { onPlay(episode) },
+                                onLongClick = { onEpisodeLongClick(episode) },
                                 onExternalClick = { onPlayExternal(episode) },
                                 onDownload = { onDownload(episode) }
                             )
@@ -897,7 +947,9 @@ private fun PortraitLayout(
     onPlay: (PlaylistItem) -> Unit,
     onPlayExternal: (PlaylistItem) -> Unit,
     onDownload: (PlaylistItem) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onEpisodeLongClick: (PlaylistItem) -> Unit = {},
+    onSeasonLongClick: (String) -> Unit = {}
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         // Background Image (Top)
@@ -978,7 +1030,7 @@ private fun PortraitLayout(
                         BoutonFavori(isFavorite, onToggleFavorite)
                         Spacer(modifier = Modifier.height(16.dp))
                         Text("Saisons", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
-                        SeasonSelector(detail.seasons, selectedSeason, onSeasonSelect)
+                        SeasonSelector(detail.seasons, selectedSeason, onSeasonSelect, onSeasonLongClick)
                         Spacer(modifier = Modifier.height(8.dp))
                     }
                     
@@ -1015,6 +1067,7 @@ private fun PortraitLayout(
                                 watchStatus = watchStatus, 
                                 showDownloadButton = !showSearchButton,
                                 onClick = { onPlay(episode) },
+                                onLongClick = { onEpisodeLongClick(episode) },
                                 onExternalClick = { onPlayExternal(episode) },
                                 onDownload = { onDownload(episode) }
                             )
@@ -1080,7 +1133,8 @@ private fun BoutonFavori(isFavorite: Boolean, onToggleFavorite: () -> Unit) {
 private fun SeasonSelector(
     seasons: List<PlaylistItem>,
     selectedSeason: String,
-    onSeasonSelect: (String) -> Unit
+    onSeasonSelect: (String) -> Unit,
+    onSeasonLongClick: (String) -> Unit = {}
 ) {
     Row(
         modifier = Modifier
@@ -1092,7 +1146,11 @@ private fun SeasonSelector(
         seasons.forEach { season ->
             val isSelected = selectedSeason == season.title
             Surface(
-                modifier = Modifier.clickable { onSeasonSelect(season.title) },
+                // Appui long : menu vu / non vu de la saison (01/12/2026)
+                modifier = Modifier.combinedClickable(
+                    onClick = { onSeasonSelect(season.title) },
+                    onLongClick = { onSeasonLongClick(season.title) }
+                ),
                 color = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.05f),
                 shape = RoundedCornerShape(8.dp)
             ) {
@@ -1319,11 +1377,13 @@ fun EpisodeItemDetail(
     watchStatus: WatchStatus = WatchStatus.NONE, 
     showDownloadButton: Boolean = false,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     onExternalClick: () -> Unit = {},
     onDownload: () -> Unit = {}
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth().clickable { onClick() },
+        // Appui long : menu vu / non vu de l'épisode (01/12/2026)
+        modifier = Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick),
         color = Color.White.copy(alpha = 0.05f),
         shape = RoundedCornerShape(12.dp)
     ) {

@@ -136,6 +136,8 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
     val isImeActive by viewModel.isImeActive.collectAsStateWithLifecycle()
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()
     val epgMap by viewModel.epgMap.collectAsStateWithLifecycle()
+    // Émission en cours de la chaîne qui joue, pour la barre de lecture (01/12/2026, util/ProgrammeEnCours)
+    val programmeEnCours by viewModel.programmeEnCours.collectAsStateWithLifecycle()
     val upcomingEpg by viewModel.upcomingEpg.collectAsStateWithLifecycle()
     val screenStatuses by viewModel.screenStatuses.collectAsStateWithLifecycle()
     val pendingLockedItem by viewModel.pendingLockedItem.collectAsStateWithLifecycle()
@@ -739,6 +741,7 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
         ) {
             PlaybackControls(
                 player = exoPlayer, isCasting = isCasting, title = currentChannel?.let { viewModel.getFormattedTitleForItem(it) },
+                programme = programmeEnCours?.takeIf { it.first == currentChannel?.id }?.second,
                 onNext = { resetTimer(); viewModel.playNext() }, onPrevious = { resetTimer(); viewModel.playPrevious() },
                 onStop = { resetTimer(); viewModel.stopAndShowMenu() }, onStopCast = { resetTimer(); viewModel.stopCasting() },
                 onInteraction = resetTimer, viewModel = viewModel, modifier = Modifier.focusRequester(playbackFocusRequester)
@@ -853,7 +856,23 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
             )
         }
         itemWithOptions?.let { (item, inHistory) ->
+            // Vu / non vu dans le menu de l'appui long (01/12/2026, util/MarquageVu)
+            val porteeVu = remember(item) { viewModel.porteeMarquageVu(item) }
+            val etatVu = remember(item, playbackProgressMap) {
+                when (porteeVu) {
+                    be.sebo.besoplayer.util.MarquageVu.Portee.TITRE -> viewModel.etatVu(listOf(item))
+                    be.sebo.besoplayer.util.MarquageVu.Portee.SERIE, be.sebo.besoplayer.util.MarquageVu.Portee.SAISON -> viewModel.etatVuSerie(item)
+                    else -> null
+                }
+            }
+            val nomVu = when (porteeVu) {
+                be.sebo.besoplayer.util.MarquageVu.Portee.SERIE -> "la série "
+                be.sebo.besoplayer.util.MarquageVu.Portee.SAISON -> "la saison "
+                else -> ""
+            }
+            val accordVu = if (nomVu.isNotEmpty()) "e" else ""
             AlertDialog(
+                modifier = be.sebo.besoplayer.ui.components.rememberGardeAppuiLong(),
                 onDismissRequest = { itemWithOptions = null },
                 title = { Text("Options") },
                 containerColor = Color(0xFF1A1A1A),
@@ -864,6 +883,14 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                         Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.toggleFavorite(item); itemWithOptions = null }) {
                             Text(if (favorites.contains(item.id)) "Retirer des favoris" else "Ajouter aux favoris")
                         }
+                        if (etatVu?.proposerVu == true) Button(modifier = Modifier.fillMaxWidth(), onClick = {
+                            if (porteeVu == be.sebo.besoplayer.util.MarquageVu.Portee.TITRE) viewModel.marquerVu(listOf(item), true) else viewModel.marquerSerieVue(item, true)
+                            itemWithOptions = null
+                        }) { Text("Marquer ${nomVu}comme vu$accordVu") }
+                        if (etatVu?.proposerNonVu == true) Button(modifier = Modifier.fillMaxWidth(), onClick = {
+                            if (porteeVu == be.sebo.besoplayer.util.MarquageVu.Portee.TITRE) viewModel.marquerVu(listOf(item), false) else viewModel.marquerSerieVue(item, false)
+                            itemWithOptions = null
+                        }) { Text("Marquer ${nomVu}comme non vu$accordVu") }
                         Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.playWithExternalPlayer(item); itemWithOptions = null }) { Text("Lire avec VLC") }
                         if (inHistory) Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.removeFromHistory(item); itemWithOptions = null }) { Text("Supprimer l'historique") }
                         if (viewModel.isMovieItem(item) || viewModel.isSeriesItem(item)) Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.downloadItem(item); itemWithOptions = null }) { Text("Télécharger") }
@@ -940,7 +967,9 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                     isFavorite = favorites.contains(detail.item.id), onToggleFavorite = { viewModel.toggleFavorite(detail.item) },
                     onSearch = { viewModel.searchForItem(it) },
                     onPlay = { viewModel.dismissMediaDetail(forPlayback = true); viewModel.playMediaDirectly(it) }, onPlayExternal = { viewModel.dismissMediaDetail(forPlayback = true); viewModel.playWithExternalPlayer(it) },
-                    onDownload = { viewModel.downloadItem(it) }, onClose = { viewModel.dismissMediaDetail(forPlayback = false) }
+                    onDownload = { viewModel.downloadItem(it) },
+                    onMarquerVu = { titres, vu, libelle, nomSerie -> viewModel.marquerVu(titres, vu, libelle, nomSerie) },
+                    onClose = { viewModel.dismissMediaDetail(forPlayback = false) }
                 )
             }
         }
@@ -973,7 +1002,8 @@ private fun ChannelInfoOverlay(title: String, isFavorite: Boolean, onToggleFavor
 @androidx.media3.common.util.UnstableApi
 @Composable
 private fun PlaybackControls(
-    player: Player, isCasting: Boolean, title: String?, onNext: () -> Unit, onPrevious: () -> Unit,
+    player: Player, isCasting: Boolean, title: String?, programme: be.sebo.besoplayer.data.model.EpgProgram?,
+    onNext: () -> Unit, onPrevious: () -> Unit,
     onStop: () -> Unit, onStopCast: () -> Unit, onInteraction: () -> Unit, viewModel: PlayerViewModel, modifier: Modifier
 ) {
     var isPlaying by remember { mutableStateOf(player.isPlaying) }
@@ -1030,6 +1060,20 @@ private fun PlaybackControls(
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            // Émission en cours d'une chaîne en direct (01/12/2026) : son titre, qui défile s'il est coupé comme dans
+            // les listes du téléphone, puis ses heures autour d'une barre d'avancement (un direct n'a pas de position)
+            if (programme != null) {
+                be.sebo.besoplayer.ui.components.EmissionEnCours(
+                    emission = programme,
+                    defilant = be.sebo.besoplayer.ui.components.titreDefilantActif(sousLeCurseur = false),
+                    styleTitre = MaterialTheme.typography.bodyMedium,
+                    taillePoliceHeures = 12.sp,
+                    hauteurBarre = 4.dp,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
                 )
                 Spacer(modifier = Modifier.height(8.dp))
             }

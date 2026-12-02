@@ -1,6 +1,9 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package be.sebo.besoplayer.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,7 +54,8 @@ fun TvMediaVignetteItem(
             .width(160.dp) // Plus grand sur TV
             .scale(scale)
             .onFocusChanged { state -> isFocused = state.isFocused }
-            .clickable { onClick() }
+            // Appui long sur OK : le menu d'options (avant le 01/12/2026, onLongClick était reçu mais jamais branché)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -173,7 +177,8 @@ fun TvMediaPosterItem(
             .width(120.dp)
             .scale(scale)
             .onFocusChanged { state -> isFocused = state.isFocused }
-            .clickable { onClick() }
+            // Appui long sur OK : le menu d'options (avant le 01/12/2026, onLongClick était reçu mais jamais branché)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {

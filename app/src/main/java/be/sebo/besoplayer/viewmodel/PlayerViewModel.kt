@@ -91,6 +91,7 @@ import be.sebo.besoplayer.util.RechercheTmdb
 import be.sebo.besoplayer.util.FileSaison
 import be.sebo.besoplayer.util.FenetresLecture
 import be.sebo.besoplayer.util.RechercheComptes
+import be.sebo.besoplayer.util.ProgrammeEnCours
 import java.net.URLEncoder
 import java.util.Collections
 import java.util.LinkedHashMap
@@ -1563,6 +1564,66 @@ class PlayerViewModel @Inject constructor(
         }
         duGuide.ifEmpty { listOfNotNull(NomChaine.enCours(emissionsServeur[channel.id], now)) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Émission en cours de la chaîne qui joue, pour la barre de lecture (télé et téléphone) et la notification du
+    // téléphone (Sébastien, 01/12/2026 : « voir le titre joué dans la barre de lecture (le programme joué pour une
+    // chaîne) »). Une lecture du guide au changement de chaîne, puis à la fin de chaque émission (util/ProgrammeEnCours),
+    // même appli cachée puisque la notification et l'écran verrouillé la montrent : pas de boucle à la minute.
+    // Même règle que les listes (updateEpgSnapshot) : le guide d'abord, sinon l'émission annoncée par le serveur Enigma.
+    // Valeur = identifiant de la chaîne -> émission, pour qu'un écran n'affiche jamais l'émission d'une autre chaîne.
+    // Déclaré après _currentChannel, emissionsServeur et isTvDevice, que le suivi lit dès sa création.
+    private val _programmeEnCours = MutableStateFlow<Pair<String, be.sebo.besoplayer.data.model.EpgProgram>?>(null)
+    val programmeEnCours: StateFlow<Pair<String, be.sebo.besoplayer.data.model.EpgProgram>?> = _programmeEnCours.asStateFlow()
+
+    @Suppress("unused")
+    private val suiviProgrammeEnCours = viewModelScope.launch {
+        _currentChannel.collectLatest { chaine ->
+            _programmeEnCours.value = null
+            if (chaine == null || !ProgrammeEnCours.concerne(chaine)) return@collectLatest
+            val cle = GuideProgrammes.cleCanal(chaine)
+            while (true) {
+                val maintenant = System.currentTimeMillis()
+                val duGuide = try {
+                    epgRepository.getCurrentPrograms(listOf(cle), maintenant)[cle]
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("PlayerViewModel", "Émission en cours de ${chaine.title} : ${e.message}")
+                    null
+                }
+                val emission = duGuide ?: NomChaine.enCours(emissionsServeur[chaine.id], maintenant)
+                val avant = _programmeEnCours.value?.second
+                _programmeEnCours.value = emission?.let { chaine.id to it }
+                if (emission != avant) majNotificationProgramme(chaine, emission)
+                kotlinx.coroutines.delay(ProgrammeEnCours.delaiAvantRelecture(emission, System.currentTimeMillis()))
+            }
+        }
+    }
+
+    /**
+     * Notification et écran verrouillé du téléphone : l'émission en cours à la place de la catégorie (01/12/2026).
+     * Seul le texte change : dans Media3 1.9.4 (ExoPlayerImpl.replaceMediaItems, puis canUpdateMediaItem de
+     * ProgressiveMediaSource et HlsMediaSource, lus dans les sources), une vidéo dont l'adresse et le réglage du direct
+     * ne changent pas est mise à jour sans rouvrir le flux ; buildUpon de la vidéo en cours les garde tels quels.
+     * Jamais sur la télé (pas de notification : sa lecture reste intacte), ni sur un lecteur arrêté ou une autre vidéo.
+     */
+    private fun majNotificationProgramme(chaine: PlaylistItem, emission: be.sebo.besoplayer.data.model.EpgProgram?) {
+        if (isTvDevice) return
+        val enCours = player.currentMediaItem ?: return
+        if (enCours.mediaId != chaine.id || player.playbackState == Player.STATE_IDLE) return
+        val artiste = ProgrammeEnCours.artisteNotification(chaine, emission, estTele = false)
+        if (enCours.mediaMetadata.artist?.toString() == artiste) return
+        try {
+            player.replaceMediaItem(
+                player.currentMediaItemIndex,
+                enCours.buildUpon()
+                    .setMediaMetadata(enCours.mediaMetadata.buildUpon().setArtist(artiste).build())
+                    .build()
+            )
+        } catch (e: Exception) {
+            Log.w("PlayerViewModel", "Notification de l'émission : ${e.message}")
+        }
+    }
 
     private var isFetchingContent = false
 
@@ -5138,7 +5199,13 @@ class PlayerViewModel @Inject constructor(
                 .setMediaId(_currentChannel.value?.id ?: url)
                 .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder()
                     .setTitle(_currentChannel.value?.title ?: "BesoPlayer")
-                    .setArtist(_currentChannel.value?.group ?: "")
+                    // Téléphone : l'émission en cours si elle est déjà connue pour cette chaîne, sinon la catégorie
+                    // (01/12/2026, util/ProgrammeEnCours) ; la suite arrive par majNotificationProgramme
+                    .setArtist(ProgrammeEnCours.artisteNotification(
+                        _currentChannel.value,
+                        _programmeEnCours.value?.takeIf { it.first == _currentChannel.value?.id }?.second,
+                        estTele = isTvDevice
+                    ))
                     .setArtworkUri(_currentChannel.value?.logo?.let { Uri.parse(it) })
                     .setExtras(android.os.Bundle().apply { putBoolean("is_radio", isRadioItem) })
                     .build())
@@ -5586,6 +5653,100 @@ class PlayerViewModel @Inject constructor(
                 seriesTitle = item.seriesTitle,
                 tmdbId = item.tmdbId
             ))
+        }
+    }
+
+    // --- Marquer « vu » ou « non vu » depuis le menu de l'appui long (demande de Sébastien, 01/12/2026, util/MarquageVu) ---
+
+    /** Ce que le menu d'options peut marquer pour ce titre : lui-même, sa saison, sa série, ou rien. */
+    fun porteeMarquageVu(item: PlaylistItem): be.sebo.besoplayer.util.MarquageVu.Portee = be.sebo.besoplayer.util.MarquageVu.portee(item)
+
+    /** Ce que le menu propose pour des films ou des épisodes, d'après la progression du profil actif. */
+    fun etatVu(titres: List<PlaylistItem>): be.sebo.besoplayer.util.MarquageVu.Etat {
+        val carte = playbackProgressMap.value
+        return be.sebo.besoplayer.util.MarquageVu.etat(titres) { carte[getUniversalId(it)] ?: carte[it.id] }
+    }
+
+    /**
+     * Ce que le menu propose pour une série ou une saison vue depuis son dossier : « vu » toujours (on ne connaît pas
+     * tous ses épisodes sans la fiche), « non vu » dès qu'un épisode a une progression (repère du dossier, _sN_).
+     */
+    fun etatVuSerie(serie: PlaylistItem): be.sebo.besoplayer.util.MarquageVu.Etat {
+        val saison = saisonDuDossier(serie)
+        val cle = (serie.seriesTitle ?: serie.title).uppercase(java.util.Locale.ROOT)
+        val progressions = seriesProgressMap.value[cle].orEmpty()
+            .filter { saison == null || it.mediaId.contains("_s${saison}_", ignoreCase = true) }
+        return be.sebo.besoplayer.util.MarquageVu.Etat(tousVus = false, unCommence = progressions.isNotEmpty())
+    }
+
+    private fun saisonDuDossier(item: PlaylistItem): Int? =
+        if (be.sebo.besoplayer.util.MarquageVu.portee(item) == be.sebo.besoplayer.util.MarquageVu.Portee.SAISON)
+            be.sebo.besoplayer.util.MarquageVu.numeroSaison(item) else null
+
+    /**
+     * Marquer des films ou des épisodes comme vus (progression arrivée au bout, sous l'identifiant de la lecture) ou
+     * non vus (progression effacée), pour le profil actif. [libelle] nomme l'ensemble dans le message (« Saison 2 »),
+     * [titreSerie] complète le nom de série d'un épisode qui n'en a pas (repère vert du dossier de la série).
+     */
+    fun marquerVu(titres: List<PlaylistItem>, vu: Boolean, libelle: String? = null, titreSerie: String? = null) {
+        viewModelScope.launch { marquerVuMaintenant(titres, vu, libelle, titreSerie) }
+    }
+
+    /**
+     * Toute une série, ou une saison si c'est un dossier de saison, depuis son dossier dans une liste ou l'accueil :
+     * ses épisodes viennent de la fiche (gardée, sinon chargée comme à l'ouverture de la fiche, sans l'afficher).
+     */
+    fun marquerSerieVue(serie: PlaylistItem, vu: Boolean) {
+        viewModelScope.launch {
+            val saison = saisonDuDossier(serie)
+            val nomSerie = serie.seriesTitle ?: serie.title
+            val libelle = if (saison != null) "Saison $saison" else getFormattedTitleForItem(serie)
+            val detail = try {
+                _mediaDetailCache[serie.id]?.takeIf { it.episodes.isNotEmpty() } ?: fetchMediaDetailInternal(serie)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("MarquageVu", "Fiche illisible pour le marquage : ${e.javaClass.simpleName}")
+                null
+            }
+            val tous = detail?.let { be.sebo.besoplayer.util.ProchainEpisode.dansLOrdre(it.seasons, it.episodes) }.orEmpty()
+            val episodes = if (saison == null) tous else be.sebo.besoplayer.util.MarquageVu.episodesDeLaSaison(tous, saison)
+                .ifEmpty { if ((detail?.seasons?.size ?: 0) <= 1) tous else emptyList() }
+            // « Non vu » efface aussi ce que le repère du dossier lit (même nom de série), même si la fiche n'a rien donné.
+            val enPlus = if (vu) emptyList() else progressDao.getAllProgressForProfile(activeProfile.value.id).first()
+                .filter { it.seriesTitle != null && it.seriesTitle.equals(nomSerie, ignoreCase = true) }
+                .filter { saison == null || it.mediaId.contains("_s${saison}_", ignoreCase = true) }
+                .map { it.mediaId }
+            if (episodes.isEmpty() && enPlus.isEmpty()) {
+                _statusMessage.emit("Aucun épisode trouvé pour « $libelle »")
+                return@launch
+            }
+            marquerVuMaintenant(episodes, vu, libelle, nomSerie, enPlus)
+        }
+    }
+
+    private suspend fun marquerVuMaintenant(
+        titres: List<PlaylistItem>,
+        vu: Boolean,
+        libelle: String?,
+        titreSerie: String?,
+        idsEnPlus: List<String> = emptyList()
+    ) {
+        // Même règle que savePlaybackProgress (films et séries), jamais un dossier
+        val liste = titres.filter { !it.id.startsWith("folder_") && (isMovieItem(it) || isSeriesItem(it) || isEpisode(it)) }
+        val profil = activeProfile.value.id
+        val nom = libelle ?: liste.singleOrNull()?.let { getFormattedTitleForItem(it) }
+        if (vu) {
+            if (liste.isEmpty()) return
+            val avant = liste.associateWith { progressDao.getProgressForProfile(profil, getUniversalId(it)) ?: progressDao.getProgressForProfile(profil, it.id) }
+            val vues = be.sebo.besoplayer.util.MarquageVu.progressionsVues(liste, profil, { getUniversalId(it) }, { avant[it] }, titreSerie)
+            progressDao.saveAllProgress(vues)
+            _statusMessage.emit(be.sebo.besoplayer.util.MarquageVu.message(vues.size, true, nom))
+        } else {
+            val ids = (be.sebo.besoplayer.util.MarquageVu.identifiantsAEffacer(liste) { getUniversalId(it) } + idsEnPlus).distinct()
+            if (ids.isEmpty()) return
+            ids.forEach { progressDao.deleteProgressForProfile(profil, it) }
+            _statusMessage.emit(be.sebo.besoplayer.util.MarquageVu.message(if (liste.isNotEmpty()) liste.size else idsEnPlus.size, false, nom))
         }
     }
 

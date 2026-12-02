@@ -58,6 +58,7 @@ import be.sebo.besoplayer.ui.getSeriesWatchStatus
 import be.sebo.besoplayer.viewmodel.MediaDetail
 import be.sebo.besoplayer.util.DeviceUtils
 import be.sebo.besoplayer.util.Identifiants
+import be.sebo.besoplayer.util.MarquageVu
 import kotlinx.coroutines.launch
 
 /** Groupes ouverts d'une liste, en texte (« 1 » ouvert, « 0 » fermé, puis le nom) pour la mémoire d'Android. */
@@ -228,6 +229,40 @@ fun ChannelListScreen(
                         Icon(Icons.Default.Home, null)
                         Spacer(Modifier.width(8.dp))
                         Text("Ajouter à l'écran d'accueil")
+                    }
+                    // Dossier d'une série ou d'une saison : vu / non vu de tous ses épisodes (01/12/2026, util/MarquageVu)
+                    val porteeVu = remember(f.id) { viewModel.porteeMarquageVu(f) }
+                    if (porteeVu == MarquageVu.Portee.SERIE || porteeVu == MarquageVu.Portee.SAISON) {
+                        val nomVu = if (porteeVu == MarquageVu.Portee.SAISON) "la saison" else "la série"
+                        val etatVu = remember(f.id, seriesProgressMap) { viewModel.etatVuSerie(f) }
+                        Button(
+                            onClick = {
+                                if (canInteract) {
+                                    viewModel.marquerSerieVue(f, true)
+                                    selectedFolderForMenu = null
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.CheckCircle, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Marquer $nomVu comme vue")
+                        }
+                        if (etatVu.proposerNonVu) {
+                            Button(
+                                onClick = {
+                                    if (canInteract) {
+                                        viewModel.marquerSerieVue(f, false)
+                                        selectedFolderForMenu = null
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Replay, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Marquer $nomVu comme non vue")
+                            }
+                        }
                     }
                 }
             },

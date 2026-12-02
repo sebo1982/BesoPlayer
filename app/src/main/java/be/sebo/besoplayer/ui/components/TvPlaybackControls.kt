@@ -60,6 +60,8 @@ fun TvPlaybackControls(
     player: Player,
     title: String?,
     viewModel: PlayerViewModel,
+    /** Émission en cours d'une chaîne en direct (01/12/2026, util/ProgrammeEnCours) ; null : rien sous le titre. */
+    programme: be.sebo.besoplayer.data.model.EpgProgram? = null,
     modifier: Modifier = Modifier,
     playFocusRequester: FocusRequester = remember { FocusRequester() },
     optionsFocusRequester: FocusRequester = remember { FocusRequester() },
@@ -101,6 +103,22 @@ fun TvPlaybackControls(
                     maxLines = 2, // Permettre 2 lignes
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center
+                )
+            }
+
+            // Émission en cours d'une chaîne en direct (Sébastien, 01/12/2026) : son titre sur deux lignes au plus,
+            // sans défilement (pas d'animation par-dessus la vidéo de la télé), puis ses heures autour d'une barre
+            // d'avancement, un direct n'ayant pas de barre de position
+            if (programme != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                EmissionEnCours(
+                    emission = programme,
+                    defilant = false,
+                    styleTitre = MaterialTheme.typography.titleLarge,
+                    taillePoliceHeures = 14.sp,
+                    hauteurBarre = 8.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLignesTitre = 2
                 )
             }
 
