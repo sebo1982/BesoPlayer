@@ -160,7 +160,8 @@ class PlayerViewModel @Inject constructor(
     val settingsDataStore: be.sebo.besoplayer.data.preferences.SettingsDataStore,
     val besoLink: be.sebo.besoplayer.service.BesoLinkManager,
     private val backupRepository: be.sebo.besoplayer.data.repository.BackupRepository,
-    private val playlistSearchRepository: be.sebo.besoplayer.data.repository.PlaylistSearchRepository
+    private val playlistSearchRepository: be.sebo.besoplayer.data.repository.PlaylistSearchRepository,
+    private val traktVuEnvoi: be.sebo.besoplayer.data.trakt.TraktVuEnvoi
 ) : ViewModel() {
 
     private val gson = Gson()
@@ -2335,6 +2336,13 @@ class PlayerViewModel @Inject constructor(
             traktRepository.messages.collect { _statusMessage.emit(it) }
         }
 
+        // « Vu » marqués qui n'ont pas pu partir vers Trakt (réseau, Trakt en panne) : renvoyés une fois l'appli
+        // installée, loin du démarrage (02/12/2026). Quelques petites demandes réseau, rien sur le fil de l'écran.
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(90_000)
+            traktVuEnvoi.reprendre()
+        }
+
         viewModelScope.launch {
             settingsDataStore.aspectRatioMode.collect { key ->
                 val mode = AspectRatioMode.entries.find { it.keyName == key } ?: AspectRatioMode.AUTO
@@ -4458,35 +4466,39 @@ class PlayerViewModel @Inject constructor(
                             finalItem.title.contains(Regex("(?i)S\\d{2} E\\d{2}"))
 
             if (isEpisode) {
-                val seasonNum = (parseSeasonNumber(finalItem.title, finalItem.group, finalItem.id) ?: "1").toIntOrNull() ?: 1
-                val epNum = parseEpisodeNumber(finalItem.title).toIntOrNull() ?: 1
+                // Numéros lus comme pour le « vu » (util/TraktVu.numeros, 02/12/2026) : saison de la fiche ou du titre,
+                // sinon 1 ; sans numéro d'épisode lisible, rien n'est signalé (avant : l'épisode 1, au hasard).
+                val numeros = be.sebo.besoplayer.util.TraktVu.numeros(finalItem)
+                if (numeros == null) {
+                    Log.w("Trakt", "Épisode sans numéro lisible : rien signalé à Trakt")
+                    return@launch
+                }
+                val seasonNum = numeros.saison
+                val epNum = numeros.numero
 
                 if (tmdbId != null || imdbId != null) {
                     // PERFORMANCE : Utilisation directe de l'ID TMDB/IMDB
                     val show = TraktShow(title = name, year = year, ids = TraktIds(tmdb = tmdbId, imdb = imdbId))
-                    val ep = TraktEpisode(season = seasonNum, number = epNum, ids = TraktIds())
+                    val ep = TraktEpisode(season = seasonNum, number = epNum)
                     currentTraktShow = show
                     currentTraktEpisode = ep
                     Log.d("Trakt", "Scrobbling Episode using direct ID: $name S$seasonNum E$epNum (TMDB=$tmdbId)")
                     traktRepository.startScrobble(show = show, episode = ep, progress = 0f)
                 } else {
                     Log.d("Trakt", "Searching for Show by title: '$name' ($year) S$seasonNum E$epNum")
-                    var search = traktRepository.findItem(name, year = year, type = "show")
+                    val search = traktRepository.findItem(name, year = year, type = "show")
 
-                    if (search == null) {
-                        search = traktRepository.findItem(name, year = year, type = "movie")
-                    }
-
+                    // Avant le 02/12/2026 : l'épisode partait avec les numéros de la SÉRIE dans ses « ids », et une
+                    // série introuvable était signalée comme un film du même nom. Maintenant : la série, puis
+                    // l'épisode par sa saison et son numéro seulement (doc Trakt, Scrobble), ou rien.
                     if (search?.show != null) {
                         currentTraktShow = search.show
-                        val ep = TraktEpisode(season = seasonNum, number = epNum, ids = search.show.ids)
+                        val ep = TraktEpisode(season = seasonNum, number = epNum)
                         currentTraktEpisode = ep
                         Log.d("Trakt", "Scrobbling Episode found by search: ${search.show.title}")
                         traktRepository.startScrobble(show = currentTraktShow, episode = ep, progress = 0f)
-                    } else if (search?.movie != null) {
-                        currentTraktMovie = search.movie
-                        Log.d("Trakt", "Scrobbling Movie Fallback found by search: ${currentTraktMovie?.title}")
-                        traktRepository.startScrobble(movie = currentTraktMovie, progress = 0f)
+                    } else {
+                        Log.w("Trakt", "Série introuvable sur Trakt : épisode non signalé")
                     }
                 }
             } else if (isMovieItem(finalItem)) {
@@ -4498,22 +4510,16 @@ class PlayerViewModel @Inject constructor(
                     traktRepository.startScrobble(movie = movie, progress = 0f)
                 } else {
                     Log.d("Trakt", "Attempting Movie detection by title: '$name' ($year)")
-                    var traktItem = traktRepository.findItem(name, year = year, type = "movie")
+                    val traktItem = traktRepository.findItem(name, year = year, type = "movie")
 
-                    if (traktItem == null) {
-                        traktItem = traktRepository.findItem(name, year = year, type = "show")
-                    }
-
+                    // Avant le 02/12/2026 : un film introuvable était signalé comme l'épisode 1 de la saison 1 d'une
+                    // série du même nom. Maintenant : le film, ou rien.
                     if (traktItem?.movie != null) {
                         currentTraktMovie = traktItem.movie
                         Log.d("Trakt", "Scrobbling Movie found by search: ${currentTraktMovie?.title}")
                         traktRepository.startScrobble(movie = currentTraktMovie, progress = 0f)
-                    } else if (traktItem?.show != null) {
-                        currentTraktShow = traktItem.show
-                        val ep = TraktEpisode(season = 1, number = 1, ids = traktItem.show.ids)
-                        currentTraktEpisode = ep
-                        Log.d("Trakt", "Scrobbling Show Fallback found by search: ${currentTraktShow?.title}")
-                        traktRepository.startScrobble(show = currentTraktShow, episode = ep, progress = 0f)
+                    } else {
+                        Log.w("Trakt", "Film introuvable sur Trakt : non signalé")
                     }
                 }
             }
@@ -5742,6 +5748,9 @@ class PlayerViewModel @Inject constructor(
             val vues = be.sebo.besoplayer.util.MarquageVu.progressionsVues(liste, profil, { getUniversalId(it) }, { avant[it] }, titreSerie)
             progressDao.saveAllProgress(vues)
             _statusMessage.emit(be.sebo.besoplayer.util.MarquageVu.message(vues.size, true, nom))
+            // Aussi dans l'historique Trakt si un compte est relié sur l'appareil (02/12/2026). Le « non vu »,
+            // lui, reste dans BesoPlayer : Trakt effacerait toutes les lectures du titre, même faites ailleurs.
+            traktVuEnvoi.envoyer(be.sebo.besoplayer.util.TraktVu.envois(liste, titreSerie, System.currentTimeMillis()))
         } else {
             val ids = (be.sebo.besoplayer.util.MarquageVu.identifiantsAEffacer(liste) { getUniversalId(it) } + idsEnPlus).distinct()
             if (ids.isEmpty()) return

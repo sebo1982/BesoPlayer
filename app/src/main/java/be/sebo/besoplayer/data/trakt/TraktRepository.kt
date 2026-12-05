@@ -16,7 +16,9 @@ import javax.inject.Singleton
 @Singleton
 class TraktRepository @Inject constructor(
     private val api: TraktApiService,
-    private val auth: TraktAuthManager
+    private val auth: TraktAuthManager,
+    // Numéro TheMovieDB d'un titre qui n'en a pas (05/12/2026), pour le reconnaître chez Trakt
+    private val tmdb: be.sebo.besoplayer.data.repository.TmdbRepository
 ) {
     // Le code de renouvellement ne sert qu'une fois : deux renouvellements en même temps déconnecteraient le compte.
     private val verrouRenouvellement = Mutex()
@@ -89,7 +91,27 @@ class TraktRepository @Inject constructor(
         }
     }
 
-    suspend fun findItem(title: String, year: Int? = null, type: String = "movie", tmdbId: String? = null, imdbId: String? = null): TraktSearchResponse? {
+    /** La recherche n'a pas pu se faire (réseau, Trakt en panne ou débordé) : à réessayer plus tard, pas « introuvable ». */
+    class RechercheImpossible : Exception("Trakt injoignable pour la recherche")
+
+    /**
+     * Les numéros Trakt d'un film ([type] « movie ») ou d'une série (« show ») pour l'historique (02/12/2026),
+     * ou null s'il est introuvable. Lève RechercheImpossible quand Trakt n'a pas pu répondre : le « vu » attend.
+     */
+    suspend fun trouverPourHistorique(type: String, titre: String, annee: Int?, tmdb: Int?, imdb: String?): TraktIds? {
+        val r = rechercher(titre, annee, type, tmdb?.toString(), imdb, strict = true)
+        return if (type == "movie") r?.movie?.ids else r?.show?.ids
+    }
+
+    suspend fun findItem(title: String, year: Int? = null, type: String = "movie", tmdbId: String? = null, imdbId: String? = null): TraktSearchResponse? =
+        rechercher(title, year, type, tmdbId, imdbId, strict = false)
+
+    /** Panne passagère (réseau, trop de demandes, serveur de Trakt) plutôt que réponse « rien trouvé ». */
+    private fun estPanne(e: Exception): Boolean =
+        e is java.io.IOException || (e is retrofit2.HttpException && (e.code() == 429 || e.code() >= 500))
+
+    private suspend fun rechercher(title: String, year: Int?, type: String, tmdbId: String?, imdbId: String?, strict: Boolean): TraktSearchResponse? {
+        var panne = false
         if (title.isBlank() && tmdbId.isNullOrBlank() && imdbId.isNullOrBlank()) return null
         // Sans compte connecté, rien à signaler : inutile de chercher. Mais la recherche elle-même part avec la
         // seule clé de l'appli (24/11/2026) : avec l'accès du compte, un accès périmé la faisait refuser (401).
@@ -111,8 +133,45 @@ class TraktRepository @Inject constructor(
                     }
                     if (match != null) return match
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("TraktRepository", "ID search error", e)
+                if (estPanne(e)) {
+                    panne = true
+                    // Même réseau pour la recherche par le titre : inutile d'insister, on réessaiera
+                    if (strict) throw RechercheImpossible()
+                }
+            }
+        }
+
+        // 1 bis. Sans aucun numéro : celui de TheMovieDB, par le nom exact (05/12/2026). Trakt range beaucoup d'œuvres
+        // sous leur titre anglais (« La casa de papel » = « Money Heist ») : la recherche par le texte ci-dessous les
+        // refuse, ou propose une autre œuvre en premier (« Money Heist: From Tokyo to Berlin », mesuré ce jour-là).
+        if (tmdbId.isNullOrBlank() && imdbId.isNullOrBlank() && title.isNotBlank()) {
+            val requete = be.sebo.besoplayer.util.RechercheTmdb.requete(title)
+                .let { if (it.annee == null && year != null) it.copy(annee = year) else it }
+            val numero = tmdb.numeroExact(requete, serie = type == "show")
+            if (numero.isFailure) panne = true
+            val n = numero.getOrNull()
+            if (n != null) {
+                try {
+                    val match = api.searchById("tmdb", n.toString(), type, clientId = clientId).find {
+                        (type == "movie" && it.movie != null) || (type == "show" && it.show != null)
+                    }
+                    if (match != null) {
+                        Log.w("TraktRepository", "Trakt : « ${requete.texte} » reconnu par son numéro TheMovieDB ($n)")
+                        return match
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e("TraktRepository", "TMDB number search error", e)
+                    if (estPanne(e)) {
+                        panne = true
+                        if (strict) throw RechercheImpossible()
+                    }
+                }
             }
         }
 
@@ -148,9 +207,13 @@ class TraktRepository @Inject constructor(
                 Log.d("TraktRepository", "Text match found: ${bestMatch.first.movie?.title ?: bestMatch.first.show?.title}")
                 return bestMatch.first
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("TraktRepository", "Text search error", e)
+            if (estPanne(e)) panne = true
         }
+        if (strict && panne) throw RechercheImpossible()
         return null
     }
 
@@ -164,26 +227,53 @@ class TraktRepository @Inject constructor(
         return avecAcces { acces, clientId -> api.stopScrobble(request, "Bearer $acces", clientId) }
     }
 
+    // --- Historique (02/12/2026) : appels du compte, réponse brute ou null si l'appel n'a pas pu partir ---
+
+    /** Vrai si un compte Trakt est relié sur cet appareil. */
+    suspend fun estConnecte(): Boolean = auth.accessToken.first() != null
+
+    suspend fun ajouterHistorique(demande: TraktHistoriqueDemande): Response<TraktHistoriqueReponse>? =
+        avecAccesReponse { acces, clientId -> api.addToHistory(demande, "Bearer $acces", clientId) }
+
+    suspend fun historiqueFilm(traktId: Int): Response<List<TraktHistoriqueLigne>>? =
+        avecAccesReponse { acces, clientId -> api.movieHistory(traktId, token = "Bearer $acces", clientId = clientId) }
+
+    suspend fun avancementSerie(traktId: Int): Response<TraktAvancementSerie>? =
+        avecAccesReponse { acces, clientId -> api.showWatchedProgress(traktId, token = "Bearer $acces", clientId = clientId) }
+
+    /** Message pour l'écran (même chemin que « connexion expirée »). */
+    fun annoncer(message: String) {
+        _messages.tryEmit(message)
+    }
+
     /**
      * Appel qui touche au compte (24/11/2026) : accès renouvelé avant son échéance ; si Trakt le refuse quand même
      * (401 : connexion d'avant ce jour, sans échéance connue), un renouvellement puis un seul nouvel essai.
      */
-    private suspend fun avecAcces(appel: suspend (acces: String, clientId: String) -> Response<Void>): Boolean {
-        val clientId = auth.clientId.first() ?: return false
-        val acces = accesValable() ?: return false
+    private suspend fun avecAcces(appel: suspend (acces: String, clientId: String) -> Response<Void>): Boolean =
+        avecAccesReponse(appel)?.isSuccessful == true
+
+    /**
+     * Même règle qu'avecAcces, mais rend la réponse de Trakt (02/12/2026), ou null si l'appel n'a pas pu partir :
+     * pas de compte relié, pas de clé, réseau. Un 401 qui reste après le renouvellement est rendu tel quel.
+     */
+    private suspend fun <T> avecAccesReponse(appel: suspend (acces: String, clientId: String) -> Response<T>): Response<T>? {
+        val clientId = auth.clientId.first() ?: return null
+        val acces = accesValable() ?: return null
         return try {
             val resp = appel(acces, clientId)
             if (resp.code() == 401) {
                 Log.w("TraktRepository", "Trakt : accès refusé (401), renouvellement")
-                val nouveau = renouveler(acces) ?: return false
-                appel(nouveau, clientId).isSuccessful
+                val nouveau = renouveler(acces) ?: return resp
+                appel(nouveau, clientId)
             } else {
-                resp.isSuccessful
+                resp
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            false
+            Log.w("TraktRepository", "Trakt : appel impossible pour l'instant (${e.javaClass.simpleName})")
+            null
         }
     }
 

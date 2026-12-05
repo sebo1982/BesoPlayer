@@ -33,6 +33,11 @@
 -keep class be.sebo.besoplayer.data.trakt.TraktIds { <fields>; <init>(...); }
 -keep class be.sebo.besoplayer.data.trakt.TraktScrobbleRequest { <fields>; <init>(...); }
 -keep class be.sebo.besoplayer.data.trakt.TraktSearchResponse { <fields>; <init>(...); }
+# Trakt, historique (02/12/2026) : ajout d'un « vu », réponse, avancement d'une série, file d'attente du « vu ».
+-keep class be.sebo.besoplayer.data.trakt.TraktHistorique* { <fields>; <init>(...); }
+-keep class be.sebo.besoplayer.data.trakt.TraktAvancement* { <fields>; <init>(...); }
+-keep class be.sebo.besoplayer.data.trakt.TraktVuEnAttente { <fields>; <init>(...); }
+-keep class be.sebo.besoplayer.data.trakt.TraktVuEpisode { <fields>; <init>(...); }
 # Ordres entre la télé et le téléphone (BesoLinkManager.BesoLinkCommand : Play, State, KeyboardState…).
 -keep class be.sebo.besoplayer.service.BesoLinkManager$BesoLinkCommand* { <fields>; <init>(...); }
 # Dossiers épinglés à l'accueil (réglages).

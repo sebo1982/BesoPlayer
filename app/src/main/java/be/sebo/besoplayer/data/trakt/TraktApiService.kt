@@ -65,4 +65,37 @@ interface TraktApiService {
         @Header("trakt-api-key") clientId: String,
         @Header("trakt-api-version") apiVersion: String = "2"
     ): Response<Void>
+
+    // --- Historique (02/12/2026), doc officielle Sync et Shows ---
+
+    /** Ajoute des films ou des épisodes à l'historique. Trakt ne refuse pas les doublons : vérifier avant. */
+    @POST("sync/history")
+    suspend fun addToHistory(
+        @Body body: TraktHistoriqueDemande,
+        @Header("Authorization") token: String,
+        @Header("trakt-api-key") clientId: String,
+        @Header("trakt-api-version") apiVersion: String = "2"
+    ): Response<TraktHistoriqueReponse>
+
+    /** Lectures d'un film dans l'historique ([id] = numéro Trakt) ; une liste vide si jamais vu. */
+    @GET("sync/history/movies/{id}")
+    suspend fun movieHistory(
+        @Path("id") id: Int,
+        @Query("limit") limit: Int = 1,
+        @Header("Authorization") token: String,
+        @Header("trakt-api-key") clientId: String,
+        @Header("trakt-api-version") apiVersion: String = "2"
+    ): Response<List<TraktHistoriqueLigne>>
+
+    /** Épisodes vus d'une série ([id] = numéro Trakt), saisons masquées et épisodes spéciaux (saison 0) compris. */
+    @GET("shows/{id}/progress/watched")
+    suspend fun showWatchedProgress(
+        @Path("id") id: Int,
+        @Query("hidden") hidden: String = "true",
+        @Query("specials") specials: String = "true",
+        @Query("count_specials") countSpecials: String = "false",
+        @Header("Authorization") token: String,
+        @Header("trakt-api-key") clientId: String,
+        @Header("trakt-api-version") apiVersion: String = "2"
+    ): Response<TraktAvancementSerie>
 }

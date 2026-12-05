@@ -139,7 +139,14 @@ object TitresMedia {
         return 0
     }
 
-    fun parseEpisodeNumber(title: String): String {
+    fun parseEpisodeNumber(title: String): String = parseEpisodeNumberOuNull(title) ?: "1"
+
+    /**
+     * Numéro d'épisode lu dans le titre, ou null s'il n'y en a aucun (02/12/2026). parseEpisodeNumber répond alors
+     * « 1 », ce qui convient au tri et à l'identifiant de progression, mais pas à Trakt : il rangerait la lecture
+     * sur l'épisode 1. Mêmes règles que parseEpisodeNumber, sans le « 1 » par défaut.
+     */
+    fun parseEpisodeNumberOuNull(title: String): String? {
         for (p in EPISODE_PATTERNS) {
             val m = p.find(title)
             val v = m?.groupValues?.drop(1)?.firstOrNull { it.isNotBlank() }
@@ -157,7 +164,7 @@ object TitresMedia {
             return allNumbers.last()
         }
 
-        return "1"
+        return null
     }
 
     /**

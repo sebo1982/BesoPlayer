@@ -59,6 +59,10 @@ import be.sebo.besoplayer.viewmodel.MediaDetail
 import be.sebo.besoplayer.util.DeviceUtils
 import be.sebo.besoplayer.util.Identifiants
 import be.sebo.besoplayer.util.MarquageVu
+import be.sebo.besoplayer.util.SautListe
+import be.sebo.besoplayer.ui.components.BarreDefilementTele
+import be.sebo.besoplayer.ui.components.EtatBarreTele
+import be.sebo.besoplayer.ui.components.RepereBarreTele
 import kotlinx.coroutines.launch
 
 /** Groupes ouverts d'une liste, en texte (« 1 » ouvert, « 0 » fermé, puis le nom) pour la mémoire d'Android. */
@@ -184,6 +188,97 @@ fun ChannelListScreen(
     var localFocusTargetId by remember { mutableStateOf<String?>(null) }
     var selectedFolderForMenu by remember { mutableStateOf<PlaylistItem?>(null) }
     var selectedGroupForMenu by remember { mutableStateOf<String?>(null) }
+
+    // Barre de défilement de la télé et touches CH+ / CH- (03/12/2026, Sébastien : « une barre pour scroller via la
+    // télécommande… sans devoir faire un élément à la fois », sur la télé). Logique : util/SautListe ; dessin :
+    // ui/components/BarreDefilementTele. Flèche droite depuis une ligne = la barre ; sur la barre, haut et bas sautent
+    // d'un écran (plus loin si la touche reste enfoncée), OK ou gauche posent le curseur sur la ligne encadrée,
+    // Retour le ramène sur la ligne de départ. CH+ et CH- sautent d'un écran depuis une ligne, sans la barre.
+    // Les lignes sautées ne prennent jamais le curseur : l'aperçu de droite ne se charge que sur la ligne d'arrivée.
+    val barre = remember { EtatBarreTele() }
+    val barreFocusRequester = remember { FocusRequester() }
+    val barreUtile by remember { derivedStateOf { listState.canScrollForward || listState.canScrollBackward } }
+    val nomsGroupes = remember(groupedChannels) { groupedChannels.keys.toList() }
+
+    /** La ligne n° [index], comme la liste la dessine plus bas (dossiers, puis éléments à plat ou groupes). */
+    fun ligneA(index: Int): SautListe.Ligne? {
+        val isSearching = searchQuery.isNotBlank() && isSearchExpanded
+        val aPlat = if (onBackToFolders != null || isSearching) {
+            if (groupedChannels.isNotEmpty()) elementsHorsDossiers.size else 0
+        } else null
+        val affiches = if (aPlat != null) emptyList() else nomsGroupes.map { groupe ->
+            if (expandedGroups[groupe] == true) groupedChannels[groupe]?.size ?: 0 else 0
+        }
+        return SautListe.ligne(index, folders.size, aPlat, affiches)
+    }
+
+    fun elementDe(ligne: SautListe.Ligne.Element): PlaylistItem? =
+        if (ligne.groupe < 0) elementsHorsDossiers.getOrNull(ligne.rang)
+        else nomsGroupes.getOrNull(ligne.groupe)?.let { groupedChannels[it] }?.getOrNull(ligne.rang)
+
+    /** Clé de la ligne dans la mémoire du curseur (memoireCurseur plus bas) : son identifiant, « group_… » pour un en-tête. */
+    fun idDeLigne(index: Int): String? = when (val l = ligneA(index)) {
+        is SautListe.Ligne.Dossier -> folders.getOrNull(l.rang)?.id
+        is SautListe.Ligne.EnTete -> nomsGroupes.getOrNull(l.groupe)?.let { "group_$it" }
+        is SautListe.Ligne.Element -> elementDe(l)?.id
+        null -> null
+    }
+
+    fun titreDeLigne(index: Int): String? = when (val l = ligneA(index)) {
+        is SautListe.Ligne.Dossier -> folders.getOrNull(l.rang)?.title
+        is SautListe.Ligne.EnTete -> nomsGroupes.getOrNull(l.groupe)
+        is SautListe.Ligne.Element -> elementDe(l)?.let { viewModel.getFormattedTitleForItem(it) }
+        null -> null
+    }
+
+    /** Ligne qui a (ou avait) le curseur, si elle est à l'écran ; sinon la première affichée. */
+    fun indexAuCurseur(): Int {
+        val id = memoireListe.derniere
+        if (id != null) {
+            listState.layoutInfo.visibleItemsInfo.firstOrNull { idDeLigne(it.index) == id }?.let { return it.index }
+        }
+        return listState.firstVisibleItemIndex
+    }
+
+    /** Pose le curseur sur la ligne [id] une fois la liste redessinée après un saut. */
+    fun poserCurseurSur(id: String?) {
+        if (id == null) return
+        scope.launch {
+            repeat(2) { androidx.compose.runtime.withFrameNanos { } }
+            if (memoireListe.restaurer(id) { it.demander() }) return@launch
+            kotlinx.coroutines.delay(80)
+            if (memoireListe.restaurer(id) { it.demander() }) return@launch
+            // Filet : la ligne (dossier ou élément) demandera le curseur elle-même dès qu'elle sera affichée
+            if (!id.startsWith("group_")) {
+                localFocusTargetId = null
+                androidx.compose.runtime.withFrameNanos { }
+                localFocusTargetId = id
+            }
+        }
+    }
+
+    /** Saut d'un écran (plus si la touche reste enfoncée) depuis la ligne [depart] ; renvoie la ligne visée. */
+    fun sauterDepuis(depart: Int, sens: Int, dureeAppuiMs: Long): Int {
+        val info = listState.layoutInfo
+        val saut = SautListe.sauter(
+            depart = depart,
+            premier = listState.firstVisibleItemIndex,
+            // Lignes entières seulement : une ligne qui dépasse d'un trait en bas fausserait le dernier saut (04/12)
+            visibles = SautListe.entieres(
+                info.visibleItemsInfo.map { it.offset to it.size },
+                info.viewportStartOffset,
+                info.viewportEndOffset
+            ),
+            total = info.totalItemsCount,
+            sens = sens,
+            ecrans = SautListe.ecransParSaut(dureeAppuiMs)
+        )
+        listState.requestScrollToItem(saut.premier)
+        return saut.cible
+    }
+
+    // Flèche droite depuis une ligne : la barre, quand la liste dépasse l'écran (sinon, comme avant)
+    val versLaBarre = if (isTv) Modifier.focusProperties { if (barreUtile) right = barreFocusRequester } else Modifier
 
     if (selectedFolderForMenu != null) {
         val f = selectedFolderForMenu!!
@@ -714,6 +809,24 @@ fun ChannelListScreen(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
+                        // Place de la barre de défilement, à droite (télé)
+                        .then(if (isTv) Modifier.padding(end = be.sebo.besoplayer.ui.components.LARGEUR_BARRE_TELE) else Modifier)
+                        // CH+ / CH- (et Page haut / bas) depuis une ligne : un écran plus haut ou plus bas, le curseur garde
+                        // sa place à l'écran ; touche tenue : de plus en plus loin, à partir de la ligne visée au saut d'avant
+                        .then(if (isTv) Modifier.onPreviewKeyEvent { event ->
+                            val sens = SautListe.sensDeTouche(event.key.nativeKeyCode) ?: return@onPreviewKeyEvent false
+                            val natif = event.nativeKeyEvent
+                            if (event.type == KeyEventType.KeyDown &&
+                                SautListe.sautPermis(natif.repeatCount > 0, natif.eventTime, barre.dernierSaut)
+                            ) {
+                                barre.dernierSaut = natif.eventTime
+                                val depart = if (natif.repeatCount > 0) barre.repere else indexAuCurseur()
+                                val cible = sauterDepuis(depart, sens, natif.eventTime - natif.downTime)
+                                barre.repere = cible
+                                poserCurseurSur(idDeLigne(cible))
+                            }
+                            true
+                        } else Modifier)
                         .then(if (isTv) Modifier.focusRequester(listFocusRequester) else Modifier)
                         .focusProperties {
                             up = if (onOpenEpgGuide != null) epgFocusRequester else if (onAddRadio != null) addFocusRequester else refreshUiFocusRequester
@@ -740,7 +853,7 @@ fun ChannelListScreen(
                             onFocus = { onFocusItem(item); viewModel.saveFocusForContext(screenTitle, item.id) },
                             shouldRequestFocus = item.id == localFocusTargetId,
                             onFocusApplied = { localFocusTargetId = null; entreeDifferee.terminer() },
-                            modifier = Modifier.memoireCurseur(memoireListe, item.id)
+                            modifier = Modifier.memoireCurseur(memoireListe, item.id).then(versLaBarre)
                         )
                     }
                 }
@@ -764,7 +877,7 @@ fun ChannelListScreen(
                                 onFocus = { onFocusItem(channel); viewModel.saveFocusForContext(screenTitle, channel.id) },
                                 shouldRequestFocus = channel.id == localFocusTargetId,
                                 onFocusApplied = { localFocusTargetId = null; entreeDifferee.terminer() },
-                                modifier = Modifier.memoireCurseur(memoireListe, channel.id)
+                                modifier = Modifier.memoireCurseur(memoireListe, channel.id).then(versLaBarre)
                             )
                         }
                     } else {
@@ -777,7 +890,7 @@ fun ChannelListScreen(
                                     isExpanded = isExpanded, 
                                     onClick = { expandedGroups[group] = !isExpanded; viewModel.saveFocusForContext(screenTitle, "group_$group") },
                                     onLongClick = { selectedGroupForMenu = group },
-                                    modifier = Modifier.memoireCurseur(memoireListe, "group_$group")
+                                    modifier = Modifier.memoireCurseur(memoireListe, "group_$group").then(versLaBarre)
                                 )
                             }
                             if (isExpanded) {
@@ -798,7 +911,7 @@ fun ChannelListScreen(
                                         onFocus = { onFocusItem(channel); viewModel.saveFocusForContext(screenTitle, channel.id) },
                                         shouldRequestFocus = channel.id == localFocusTargetId,
                                         onFocusApplied = { localFocusTargetId = null; entreeDifferee.terminer() },
-                                        modifier = Modifier.memoireCurseur(memoireListe, channel.id)
+                                        modifier = Modifier.memoireCurseur(memoireListe, channel.id).then(versLaBarre)
                                     )
                                 }
                             }
@@ -806,6 +919,40 @@ fun ChannelListScreen(
                     }
                 }
             }
+
+                // Barre de défilement (télé) au bord droit de la liste, puis le cadre de la ligne visée et sa bulle
+                if (isTv) {
+                    BarreDefilementTele(
+                        listState = listState,
+                        etat = barre,
+                        focusRequester = barreFocusRequester,
+                        onEntree = {
+                            barre.departId = memoireListe.derniere
+                            barre.departPremier = listState.firstVisibleItemIndex
+                            barre.departDecalage = listState.firstVisibleItemScrollOffset
+                            barre.repere = indexAuCurseur()
+                        },
+                        onGeste = { geste, dureeAppuiMs ->
+                            when (geste) {
+                                SautListe.Geste.MONTER -> barre.repere = sauterDepuis(barre.repere, -1, dureeAppuiMs)
+                                SautListe.Geste.DESCENDRE -> barre.repere = sauterDepuis(barre.repere, 1, dureeAppuiMs)
+                                SautListe.Geste.POSER -> poserCurseurSur(idDeLigne(barre.repere))
+                                SautListe.Geste.ANNULER -> {
+                                    // Retour : la liste revient où elle était, le curseur sur sa ligne de départ
+                                    listState.requestScrollToItem(barre.departPremier, barre.departDecalage)
+                                    poserCurseurSur(barre.departId ?: idDeLigne(barre.departPremier))
+                                }
+                                SautListe.Geste.AUTRE -> {}
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                    )
+                    RepereBarreTele(
+                        listState = listState,
+                        etat = barre,
+                        titreDeLigne = { titreDeLigne(it) }
+                    )
+                }
         }
     }
 

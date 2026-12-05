@@ -792,8 +792,10 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
 
         val currentStatus = screenStatuses[currentScreen]
         if (isMenuVisible && (isWorkInProgress || (isLoading && (playerState as? PlayerUIState.Loading)?.message != null) || errorMessage != null || currentStatus != null)) {
+            // Au-dessus de la fiche et de la recherche (couche 3000 plus bas, 05/12/2026) : avant, un message parti
+            // pendant qu'une fiche était ouverte (« marqué comme vu », « Trakt : … ») restait caché dessous.
             Box(
-                modifier = Modifier.fillMaxSize().padding(16.dp).zIndex(1000f),
+                modifier = Modifier.fillMaxSize().padding(16.dp).zIndex(3500f),
                 contentAlignment = Alignment.BottomEnd
             ) {
                 Card(

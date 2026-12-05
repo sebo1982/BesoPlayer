@@ -70,6 +70,38 @@ class TmdbRepository @Inject constructor(
         }
     }
 
+    // Mémoire des numéros exacts (05/12/2026) : un même titre ne repart pas chez TheMovieDB, 100 au plus
+    private val memoExacts = object : LinkedHashMap<String, Int?>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int?>?): Boolean = size > 100
+    }
+
+    /**
+     * Numéro TheMovieDB d'une œuvre dont le nom correspond EXACTEMENT (util/RechercheTmdb.choisir), pour la reconnaître
+     * chez Trakt quand le fournisseur ne donne aucun numéro (05/12/2026 : « La casa de papel (FR) » introuvable chez
+     * Trakt, qui la range sous « Money Heist »). Une seule recherche, sans l'année (elle sert au choix, à un an près).
+     * Succès null = rien d'exact ; échec = réseau ou TheMovieDB indisponible, à réessayer plus tard.
+     */
+    suspend fun numeroExact(requete: be.sebo.besoplayer.util.RechercheTmdb.Requete, serie: Boolean): Result<Int?> {
+        val texte = requete.texte.trim()
+        if (texte.isEmpty()) return Result.success(null)
+        val cle = (if (serie) "s:" else "f:") + texte.lowercase() + ":" + (requete.annee ?: "")
+        synchronized(memoExacts) {
+            if (memoExacts.containsKey(cle)) return Result.success(memoExacts[cle])
+        }
+        return try {
+            val key = tmdbSettings.apiKey.first() ?: return Result.success(null)
+            val resultats = if (serie) tmdbApiService.searchTv(key, texte).results else tmdbApiService.searchMovie(key, texte).results
+            val numero = be.sebo.besoplayer.util.RechercheTmdb.choisir(resultats, texte, requete.annee, serie)
+            synchronized(memoExacts) { memoExacts[cle] = numero }
+            Result.success(numero)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("TmdbRepository", "Numéro TheMovieDB impossible pour l'instant : ${e.javaClass.simpleName}")
+            Result.failure(e)
+        }
+    }
+
     suspend fun searchMedia(query: String): Result<TmdbItem?> {
         return try {
             val key = tmdbSettings.apiKey.first() ?: return Result.failure(Exception("Clé API TMDB manquante"))
