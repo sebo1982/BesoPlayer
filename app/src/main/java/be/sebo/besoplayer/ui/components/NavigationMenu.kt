@@ -31,6 +31,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.input.key.*
 import be.sebo.besoplayer.viewmodel.MenuPosition
 import be.sebo.besoplayer.viewmodel.Screen
+import be.sebo.besoplayer.util.MenuHaut
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Shadow
 
 data class MenuItem(
     val screen: Screen,
@@ -47,8 +50,12 @@ fun NavigationMenu(
     activeProfile: be.sebo.besoplayer.data.model.UserProfile? = null,
     onNavigate: (Screen) -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // Téléphone couché : compact, et discret par-dessus la vidéo (05/12/2026) ; tenu droit : comme avant
+    style: MenuHaut.Style = MenuHaut.Style.NORMAL
 ) {
+    val compact = style != MenuHaut.Style.NORMAL
+    val discret = style == MenuHaut.Style.DISCRET
     val profileColor = remember(activeProfile?.avatarColorHex) {
         activeProfile?.avatarColorHex?.let { hex ->
             try {
@@ -74,14 +81,30 @@ fun NavigationMenu(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .focusGroup(),
-        color = Color.Black.copy(alpha = 0.4f), // Léger fond pour la lisibilité
+            .focusGroup()
+            .then(
+                // Par-dessus la vidéo : un dégradé qui s'efface vers le bas, comme celui de la barre de lecture
+                if (discret) Modifier.background(
+                    Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.7f),
+                        0.6f to Color.Black.copy(alpha = 0.35f),
+                        1f to Color.Transparent
+                    )
+                ) else Modifier
+            ),
+        color = if (discret) Color.Transparent else Color.Black.copy(alpha = 0.4f), // Léger fond pour la lisibilité
         tonalElevation = 0.dp
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 4.dp, horizontal = 4.dp)
+                .padding(
+                    top = if (compact) 2.dp else 4.dp,
+                    // Discret : le bas du dégradé déborde un peu sous les noms, pour s'effacer en douceur
+                    bottom = if (discret) 12.dp else if (compact) 2.dp else 4.dp,
+                    start = 4.dp,
+                    end = 4.dp
+                )
                 .selectableGroup(),
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically
@@ -93,6 +116,8 @@ fun NavigationMenu(
                         selected = currentScreen == item.screen,
                         profileColor = profileColor,
                         statusText = indexingStatuses[item.screen],
+                        compact = compact,
+                        ombre = discret,
                         modifier = if (item.screen == Screen.HOME && homeFocusRequester != null) Modifier.focusRequester(homeFocusRequester) else Modifier,
                         onClick = { onNavigate(item.screen) }
                     )
@@ -108,6 +133,8 @@ private fun MenuButton(
     selected: Boolean,
     profileColor: Color? = null,
     statusText: String? = null,
+    compact: Boolean = false,
+    ombre: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -152,8 +179,42 @@ private fun MenuButton(
                     true
                 } else false
             }
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = if (compact) 6.dp else 8.dp)
     ) {
+        if (compact) {
+            // Téléphone couché (05/12/2026) : icône et nom côte à côte, un trait sous l'onglet actif ;
+            // environ deux fois moins haut que l'icône au-dessus du nom
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = item.icon,
+                    contentDescription = item.label,
+                    tint = contentColor,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = item.label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (selected || isFocused) FontWeight.ExtraBold else FontWeight.Medium,
+                        fontSize = 12.sp,
+                        shadow = if (ombre) Shadow(color = Color.Black.copy(alpha = 0.7f), blurRadius = 6f) else null
+                    ),
+                    color = contentColor,
+                    maxLines = 1
+                )
+            }
+            if (selected && !isFocused) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 3.dp)
+                        .size(width = 18.dp, height = 2.dp)
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(themeColor)
+                )
+            } else {
+                Spacer(modifier = Modifier.height(5.dp))
+            }
+        } else {
         Icon(
             imageVector = item.icon,
             contentDescription = item.label,
@@ -181,6 +242,7 @@ private fun MenuButton(
             )
         } else {
             Spacer(modifier = Modifier.height(6.dp))
+        }
         }
 
         // Indicateur d'indexation sous le texte du menu

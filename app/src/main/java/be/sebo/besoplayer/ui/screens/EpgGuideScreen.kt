@@ -49,6 +49,10 @@ fun EpgGuideScreen(
     onChannelClick: (PlaylistItem, EpgProgram?) -> Unit,
     onClose: () -> Unit,
     onRefreshEpg: (() -> Unit)? = null,
+    // Par-dessus une vidéo (téléphone, puis télé le 05/12/2026 18:21) : fond qui laisse voir la vidéo (util/ListeSurVideo)
+    surVideo: Boolean = false,
+    // La fiche d'une émission est ouverte : le Guide ne s'efface pas dessous
+    onFenetre: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val dayFormat = remember { SimpleDateFormat("EEE dd MMM", Locale.FRANCE) }
@@ -58,7 +62,12 @@ fun EpgGuideScreen(
     
     var focusedProgram by remember { mutableStateOf<EpgProgram?>(null) }
     var selectedProgramForDetails by remember { mutableStateOf<Pair<PlaylistItem, EpgProgram>?>(null) }
-    
+    // Prévenir l'écran principal : sa minuterie d'effacement attend que la fiche de l'émission soit refermée
+    val ficheOuverte = selectedProgramForDetails != null
+    val onFenetreActuel by androidx.compose.runtime.rememberUpdatedState(onFenetre)
+    LaunchedEffect(ficheOuverte) { onFenetreActuel(ficheOuverte) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { onFenetreActuel(false) } }
+
     val calendar = Calendar.getInstance().apply {
         add(Calendar.DAY_OF_YEAR, -3) // Alignement sur les 3 jours du repo
         set(Calendar.HOUR_OF_DAY, 0)
@@ -124,7 +133,15 @@ fun EpgGuideScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0A0A))
+            // Par-dessus une vidéo (téléphone) : noir 80 % -> 65 %, la vidéo se voit à travers ; sinon comme avant
+            .then(
+                if (surVideo) Modifier.background(
+                    androidx.compose.ui.graphics.Brush.horizontalGradient(
+                        0f to Color.Black.copy(alpha = be.sebo.besoplayer.util.ListeSurVideo.GUIDE_GAUCHE),
+                        1f to Color.Black.copy(alpha = be.sebo.besoplayer.util.ListeSurVideo.GUIDE_DROITE)
+                    )
+                ) else Modifier.background(Color(0xFF0A0A0A))
+            )
     ) {
         // 1. Zone de Détails (Focus TV)
         Surface(
@@ -243,7 +260,7 @@ fun EpgGuideScreen(
             Box(modifier = Modifier.fillMaxSize()) {
                 Column {
                     // 3. Barre de temps
-                    Row(modifier = Modifier.fillMaxWidth().background(Color.Black)) {
+                    Row(modifier = Modifier.fillMaxWidth().background(if (surVideo) Color.Black.copy(alpha = 0.4f) else Color.Black)) {
                         Spacer(modifier = Modifier.width(channelColumnWidth))
                         Row(
                             modifier = Modifier
@@ -285,7 +302,8 @@ fun EpgGuideScreen(
                                 minuteWidth = minuteWidth,
                                 onProgramFocused = { focusedProgram = it },
                                 onChannelClick = { program -> onChannelClick(entry.key, program) },
-                                onProgramLongClick = { program -> selectedProgramForDetails = entry.key to program }
+                                onProgramLongClick = { program -> selectedProgramForDetails = entry.key to program },
+                                surVideo = surVideo
                             )
                         }
                     }
@@ -397,7 +415,8 @@ private fun EpgGridRow(
     minuteWidth: androidx.compose.ui.unit.Dp,
     onProgramFocused: (EpgProgram) -> Unit,
     onChannelClick: (EpgProgram?) -> Unit,
-    onProgramLongClick: (EpgProgram) -> Unit
+    onProgramLongClick: (EpgProgram) -> Unit,
+    surVideo: Boolean = false
 ) {
     var isChannelFocused by remember { mutableStateOf(false) }
     val hasCatchup = !channel.catchup.isNullOrBlank() || (channel.catchupDays != null && channel.catchupDays > 0)
@@ -410,7 +429,9 @@ private fun EpgGridRow(
                 .onFocusChanged { isChannelFocused = it.isFocused }
                 .focusable()
                 .clickable { onChannelClick(null) },
-            color = if (isChannelFocused) MaterialTheme.colorScheme.primary else Color(0xFF151515),
+            // Par-dessus une vidéo : la colonne des chaînes reste plus sombre que la grille, sans être pleine
+            color = if (isChannelFocused) MaterialTheme.colorScheme.primary
+                else if (surVideo) Color.Black.copy(alpha = 0.35f) else Color(0xFF151515),
             border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.1f))
         ) {
             Row(

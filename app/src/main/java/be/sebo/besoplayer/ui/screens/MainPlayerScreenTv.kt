@@ -201,6 +201,67 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
 
     val scope = rememberCoroutineScope()
 
+    // ── Menus discrets par-dessus une vidéo (Sébastien, 05/12/2026 18:21 : « 2 », util/ListeSurVideo) ──────────────
+    // Une vidéo est derrière les menus : chaîne en direct (écran scindé) ou film et épisode en pause. Pas la radio.
+    val videoDerriere = be.sebo.besoplayer.util.ListeSurVideo.videoDerriereTele(
+        chaineLancee = currentChannel != null,
+        radio = currentChannel?.let { it.isRadio || it.id.startsWith("radio_") } == true
+    )
+    // Une fenêtre de la liste, de l'Accueil ou du Guide est ouverte (options d'un dossier, confirmation, télécommande,
+    // fiche d'une émission) : signalée par l'écran lui-même (onFenetre), comme sur le téléphone
+    var fenetreEcran by remember { mutableStateOf(false) }
+    val fenetreOuverte = fenetreEcran || itemWithOptions != null || showAddRadioDialog || radioToEdit != null ||
+        groupToDelete != null || pendingLockedItem != null || resumeRequest != null || showExitConfirmation ||
+        showTrackSettingsGlobal || selectedMediaDetail != null || isGlobalSearchOpen
+    val menusEffacables = be.sebo.besoplayer.util.ListeSurVideo.effacableTele(isSplitMode, currentScreen, videoDerriere)
+    // Chaîne en direct, menus discrets : 10 s sans touche (toute touche passe par la racine : activiteBarre), ils
+    // s'effacent et la chaîne passe en plein écran, comme au 2e appui sur OK ; Retour les rouvre au même endroit.
+    // Jamais pendant une fenêtre, une saisie, une fiche ou la recherche générale, ni quand la vidéo n'avance pas
+    // (pause, chargement, erreur). Réglages et Comptes ne s'effacent pas.
+    LaunchedEffect(menusEffacables, isMenuVisible, isMenuContentVisible, currentChannel, currentScreen, isImeActive, fenetreOuverte) {
+        if (!menusEffacables || !isMenuVisible || isImeActive || fenetreOuverte) return@LaunchedEffect
+        activiteBarre.derniere = android.os.SystemClock.elapsedRealtime()
+        while (true) {
+            delay(500L)
+            val cacher = be.sebo.besoplayer.util.ListeSurVideo.aCacher(
+                discrete = true,
+                videoQuiAvance = exoPlayer.isPlaying,
+                saisie = viewModel.isImeActive.value,
+                fenetreOuverte = false,
+                depuisDernierGesteMs = android.os.SystemClock.elapsedRealtime() - activiteBarre.derniere
+            )
+            if (cacher) {
+                Log.w("TV", "Menus discrets : 10 s sans touche, la chaîne passe en plein écran")
+                viewModel.pleinEcranDirect()
+                break
+            }
+        }
+    }
+
+    // Fonds des menus quand une vidéo est derrière : un dégradé sous le menu de gauche, puis celui de l'écran ouvert
+    // (ListeSurVideo.fondTele). Sans vidéo, rien ne change.
+    val fondMenuGauche = if (videoDerriere) Modifier.background(
+        androidx.compose.ui.graphics.Brush.horizontalGradient(
+            0f to Color.Black.copy(alpha = be.sebo.besoplayer.util.ListeSurVideo.TELE_MENU_BORD),
+            1f to Color.Black.copy(alpha = be.sebo.besoplayer.util.ListeSurVideo.TELE_MENU_LISTE)
+        )
+    ) else Modifier
+    fun fondContenu(ecranScinde: Boolean): Modifier {
+        if (!videoDerriere) return Modifier
+        return when (be.sebo.besoplayer.util.ListeSurVideo.fondTele(currentScreen)) {
+            be.sebo.besoplayer.util.ListeSurVideo.FondTele.DEGRADE -> Modifier.background(
+                androidx.compose.ui.graphics.Brush.horizontalGradient(
+                    *be.sebo.besoplayer.util.ListeSurVideo.degradeTele(ecranScinde)
+                        .map { (position, opacite) -> position to Color.Black.copy(alpha = opacite) }
+                        .toTypedArray()
+                )
+            )
+            be.sebo.besoplayer.util.ListeSurVideo.FondTele.GUIDE -> Modifier
+            be.sebo.besoplayer.util.ListeSurVideo.FondTele.FORMULAIRE ->
+                Modifier.background(Color.Black.copy(alpha = be.sebo.besoplayer.util.ListeSurVideo.TELE_FORMULAIRE))
+        }
+    }
+
     // Ferme la fenêtre des langues et rend le curseur au bouton qui l'ouvre (barre affichée), sinon à la racine
     // (plein écran, où les touches de lecture passent par elle) : il ne reste pas sur une ligne disparue.
     fun fermerOptionsLecture() {
@@ -487,8 +548,10 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
             }
     ) {
         // 1. UNIQUE AndroidView / PlayerView réutilisé en permanence pour préserver la SurfaceView et le décodeur matériel TV
+        // Écran scindé d'une chaîne en direct : la vidéo reste en plein écran, les menus discrets passent par-dessus
+        // (05/12/2026, util/ListeSurVideo). Avant, elle rétrécissait en haut à droite, à côté d'un menu noir plein.
         Box(
-            modifier = if (isSplitMode) {
+            modifier = if (isSplitMode && !videoDerriere) {
                 Modifier
                     .padding(start = 500.dp)
                     .fillMaxWidth()
@@ -520,8 +583,20 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
             )
         }
 
-        // Guide EPG en mode Split sous la vidéo
-        if (isSplitMode) {
+        // Guide EPG en mode Split sous la vidéo. Vidéo en plein écran derrière les menus discrets (05/12/2026) : le
+        // panneau « Programme TV » devient un bandeau en bas de l'image, à droite du menu (émission en cours, puis les
+        // deux suivantes), sur un dégradé, au lieu d'un cadre noir qui cachait la moitié droite de la vidéo.
+        if (isSplitMode && videoDerriere) {
+            val channelEpgPrograms by viewModel.currentChannelEpgPrograms.collectAsStateWithLifecycle()
+            ProgrammeDirectDiscret(
+                programs = channelEpgPrograms,
+                enCours = programmeEnCours?.takeIf { it.first == currentChannel?.id }?.second,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(start = LARGEUR_MENU_SCINDE)
+                    .fillMaxWidth()
+            )
+        } else if (isSplitMode) {
             val channelEpgPrograms by viewModel.currentChannelEpgPrograms.collectAsStateWithLifecycle()
             Box(
                 modifier = Modifier
@@ -600,16 +675,17 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
 
         // 2. Interface TV : Menu Complet
         if (isSplitMode) {
-            // Mode Split : Menu complet à gauche (500.dp sur fond noir opaque)
+            // Mode Split : Menu complet à gauche (500.dp). Vidéo derrière (05/12/2026) : plus de fond noir opaque, le menu
+            // de gauche et l'écran ouvert posent leurs fonds discrets (fondMenuGauche, fondContenu) ; sinon comme avant.
             Box(
                 modifier = Modifier
-                    .width(500.dp)
+                    .width(LARGEUR_MENU_SCINDE)
                     .fillMaxHeight()
-                    .background(Color.Black)
+                    .background(if (videoDerriere) Color.Transparent else Color.Black)
             ) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     // Sidebar de navigation (règle d'entrée : retour direct sur la bonne entrée)
-                    Box(modifier = Modifier.fillMaxHeight().then(retourMenu)) {
+                    Box(modifier = Modifier.fillMaxHeight().then(fondMenuGauche).then(retourMenu)) {
                         TvNavigationRail(
                             viewModel = viewModel,
                             sidebarFocusRequester = sidebarFocusRequester,
@@ -623,6 +699,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                     // Contenu principal (fiche ou recherche par-dessus : il refuse le curseur, 22/11/2026)
                     Box(modifier = Modifier
                         .fillMaxSize()
+                        .then(fondContenu(ecranScinde = true))
                         .padding(PaddingValues(start = 0.dp, top = 8.dp, bottom = 8.dp, end = 8.dp))
                         .focusProperties { if (isGlobalSearchOpen || selectedMediaDetail != null) onEnter = { refuserSousLaFiche("contenu") } }
                         .then(suiviFocusContenu)
@@ -636,21 +713,26 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                             radioToEdit = { radioToEdit = it },
                             groupToDelete = { groupToDelete = it },
                             itemWithOptions = { itemWithOptions = it },
-                            isSplitMode = true
+                            isSplitMode = true,
+                            surVideo = videoDerriere,
+                            onFenetre = { fenetreEcran = it }
                         )
                     }
                 }
             }
         } else if (isMenuVisible && isMenuContentVisible) {
-            // Mode Normal : Menu complet semi-transparent sur tout l'écran
+            // Mode Normal : Menu complet semi-transparent sur tout l'écran. Film ou épisode en pause derrière
+            // (05/12/2026) : plus de voile uniforme à 80 % sous une liste à 95 %, les mêmes fonds discrets qu'en direct,
+            // plus sombres à droite sous l'aperçu (ListeSurVideo.degradeTele) ; sinon comme avant.
             Surface(
                 modifier = Modifier.fillMaxSize(),
-                color = Color.Black.copy(alpha = 0.8f)
+                color = if (videoDerriere) Color.Transparent else Color.Black.copy(alpha = 0.8f)
             ) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     // Sidebar de navigation
                     Box(modifier = Modifier
                         .fillMaxHeight()
+                        .then(fondMenuGauche)
                         // Règle d'entrée du menu (retour direct sur la bonne entrée), AVANT le blocage : le blocage
                         // placé après le groupe s'applique ainsi toujours aux entrées elles-mêmes, comme avant
                         .then(retourMenu)
@@ -673,6 +755,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                     // Contenu principal
                     Box(modifier = Modifier
                         .fillMaxSize()
+                        .then(fondContenu(ecranScinde = false))
                         .padding(16.dp)
                         // Bloque seulement (recherche ou fiche ouverte) : « canFocus = vrai » ici rendait le cadre
                         // de l'écran enfant lui-même sélectionnable, à la place de ses éléments (curseur invisible,
@@ -697,7 +780,9 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                             radioToEdit = { radioToEdit = it },
                             groupToDelete = { groupToDelete = it },
                             itemWithOptions = { itemWithOptions = it },
-                            isSplitMode = false
+                            isSplitMode = false,
+                            surVideo = videoDerriere,
+                            onFenetre = { fenetreEcran = it }
                         )
                     }
                 }
@@ -1272,18 +1357,24 @@ fun TvMenuContent(
     groupToDelete: (String) -> Unit,
     itemWithOptions: (Pair<PlaylistItem, Boolean>) -> Unit,
     isSplitMode: Boolean,
-    sidebarFocusRequester: FocusRequester? = null
+    sidebarFocusRequester: FocusRequester? = null,
+    // Une vidéo est derrière les menus : la liste, l'Accueil et le Guide prennent leur allure discrète (05/12/2026)
+    surVideo: Boolean = false,
+    // Une fenêtre de la liste, de l'Accueil ou du Guide est ouverte : les menus ne s'effacent pas dessous
+    onFenetre: (Boolean) -> Unit = {}
 ) {
     val upcomingEpg by viewModel.upcomingEpg.collectAsStateWithLifecycle()
     val isInsideFolder by viewModel.isInsideFolder.collectAsStateWithLifecycle()
-    
+
     when (currentScreen) {
         Screen.HOME -> HomeDashboard(
-            viewModel = viewModel, 
+            viewModel = viewModel,
             onClose = { viewModel.hideMenu() },
             // Appui long sur une vignette de l'accueil : le menu d'options, comme sur le téléphone (01/12/2026)
             onItemLongClick = { item, inHistory -> itemWithOptions(item to inHistory) },
             sidebarFocusRequester = sidebarFocusRequester,
+            onFenetre = onFenetre,
+            surVideo = surVideo,
             modifier = Modifier.focusRequester(contentFocusRequester)
         )
         Screen.CHANNELS, Screen.MOVIES, Screen.SERIES, Screen.RADIO, Screen.FAVORITES -> {
@@ -1360,6 +1451,8 @@ fun TvMenuContent(
                 onPinFolder = { title, id, group -> viewModel.pinFolderToHome(title, id, currentScreen.name, group, currentAccount?.id) },
                 isSplitMode = isSplitMode,
                 sidebarFocusRequester = sidebarFocusRequester,
+                surVideo = surVideo,
+                onFenetre = onFenetre,
                 onClose = { viewModel.hideMenu() },
                 modifier = Modifier.focusRequester(contentFocusRequester)
             )
@@ -1390,8 +1483,119 @@ fun TvMenuContent(
                 onChannelClick = { channel, program -> viewModel.playChannel(channel, program) },
                 onClose = { viewModel.navigateTo(Screen.CHANNELS, addToStack = false) },
                 onRefreshEpg = { viewModel.forceRefreshEpgGuide() },
+                surVideo = surVideo,
+                onFenetre = onFenetre,
                 modifier = Modifier.focusRequester(contentFocusRequester)
             )
+        }
+    }
+}
+
+/** Largeur du menu de gauche et de son écran, chaîne en direct (écran scindé). */
+private val LARGEUR_MENU_SCINDE = 500.dp
+
+/**
+ * Programme de la chaîne en direct, en bas de l'image, à droite des menus discrets (Sébastien, 05/12/2026 18:21) :
+ * l'émission en cours (la même que la barre de lecture : [enCours], guide ou serveur Enigma), ses heures et son
+ * avancement, puis l'émission suivante. Sur un dégradé qui monte du bas, sans cadre : il remplace le panneau
+ * « Programme TV » de l'écran scindé, noir, qui cachait la moitié droite de la vidéo. Il ne prend jamais le curseur.
+ * Rien si aucune émission n'est connue.
+ */
+@Composable
+fun ProgrammeDirectDiscret(
+    programs: List<be.sebo.besoplayer.data.model.EpgProgram>,
+    enCours: be.sebo.besoplayer.data.model.EpgProgram?,
+    modifier: Modifier = Modifier
+) {
+    var maintenant by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            maintenant = System.currentTimeMillis()
+        }
+    }
+    val emission = remember(programs, enCours, maintenant) {
+        enCours?.takeIf { it.endTime > maintenant }
+            ?: programs.firstOrNull { it.startTime <= maintenant && it.endTime > maintenant }
+    }
+    val suivante = remember(programs, emission, maintenant) {
+        val apres = emission?.endTime ?: maintenant
+        programs.filter { it.startTime >= apres && it.title.isNotBlank() }.minByOrNull { it.startTime }
+    }
+    if (emission == null && suivante == null) return
+
+    // Ombre sous les textes : lisibles même sur une image claire, comme la barre du téléphone
+    val ombre = androidx.compose.ui.graphics.Shadow(
+        color = Color.Black.copy(alpha = 0.9f),
+        offset = androidx.compose.ui.geometry.Offset(0f, 2f),
+        blurRadius = 6f
+    )
+    Box(
+        modifier = modifier
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    0.4f to Color.Black.copy(alpha = 0.5f),
+                    1f to Color.Black.copy(alpha = 0.8f)
+                )
+            )
+            .padding(start = 32.dp, end = 48.dp, top = 40.dp, bottom = 24.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            emission?.let { e ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(4.dp)) {
+                        Text(
+                            text = "EN DIRECT",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            color = Color.Black,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = e.title.trim(),
+                        style = MaterialTheme.typography.titleMedium.copy(shadow = ombre),
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = be.sebo.besoplayer.util.ProgrammeEnCours.heure(e.startTime),
+                        style = MaterialTheme.typography.labelMedium.copy(shadow = ombre),
+                        color = Color.White
+                    )
+                    LinearProgressIndicator(
+                        progress = { be.sebo.besoplayer.util.ProgrammeEnCours.avancement(e, maintenant) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 12.dp)
+                            .height(3.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = Color.White.copy(alpha = 0.25f),
+                        gapSize = 0.dp,
+                        drawStopIndicator = {}
+                    )
+                    Text(
+                        text = be.sebo.besoplayer.util.ProgrammeEnCours.heure(e.endTime),
+                        style = MaterialTheme.typography.labelMedium.copy(shadow = ombre),
+                        color = Color.White
+                    )
+                }
+            }
+            suivante?.let { s ->
+                Text(
+                    text = "Ensuite · ${be.sebo.besoplayer.util.ProgrammeEnCours.heure(s.startTime)} · ${s.title.trim()}",
+                    style = MaterialTheme.typography.bodySmall.copy(shadow = ombre),
+                    color = Color.White.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

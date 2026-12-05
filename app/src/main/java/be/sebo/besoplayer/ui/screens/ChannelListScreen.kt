@@ -112,6 +112,10 @@ fun ChannelListScreen(
     getUniversalId: (PlaylistItem) -> String = { it.id },
     isSplitMode: Boolean = false,
     sidebarFocusRequester: FocusRequester? = null,
+    // Par-dessus une vidéo : fond qui laisse voir la vidéo (util/ListeSurVideo, 05/12/2026 ; télé : posé par l'écran)
+    surVideo: Boolean = false,
+    // Une fenêtre de la liste (options d'un dossier ou d'un groupe) est ouverte : la liste ne s'efface pas dessous
+    onFenetre: (Boolean) -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -188,6 +192,11 @@ fun ChannelListScreen(
     var localFocusTargetId by remember { mutableStateOf<String?>(null) }
     var selectedFolderForMenu by remember { mutableStateOf<PlaylistItem?>(null) }
     var selectedGroupForMenu by remember { mutableStateOf<String?>(null) }
+    // Prévenir l'écran principal : sa minuterie d'effacement attend que ces fenêtres soient refermées
+    val fenetreListeOuverte = selectedFolderForMenu != null || selectedGroupForMenu != null
+    val onFenetreActuel by androidx.compose.runtime.rememberUpdatedState(onFenetre)
+    LaunchedEffect(fenetreListeOuverte) { onFenetreActuel(fenetreListeOuverte) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { onFenetreActuel(false) } }
 
     // Barre de défilement de la télé et touches CH+ / CH- (03/12/2026, Sébastien : « une barre pour scroller via la
     // télécommande… sans devoir faire un élément à la fois », sur la télé). Logique : util/SautListe ; dessin :
@@ -580,7 +589,21 @@ fun ChannelListScreen(
             modifier = Modifier
                 .fillMaxHeight()
                 .width(if (isTv) 380.dp else 380.dp)
-                .background(Color.Black.copy(alpha = 0.95f))
+                // Par-dessus une vidéo (téléphone) : noir 75 % -> 55 %, la vidéo se voit à travers ; sinon comme avant.
+                // Télé, vidéo derrière (05/12/2026 18:21) : pas de fond à elle, MainPlayerScreenTv pose un seul dégradé
+                // sous le menu de gauche et la liste (deux fonds superposés redevenaient presque opaques).
+                .then(
+                    when {
+                        surVideo && isTv -> Modifier
+                        surVideo -> Modifier.background(
+                            androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                0f to Color.Black.copy(alpha = be.sebo.besoplayer.util.ListeSurVideo.ALPHA_GAUCHE),
+                                1f to Color.Black.copy(alpha = be.sebo.besoplayer.util.ListeSurVideo.ALPHA_DROITE)
+                            )
+                        )
+                        else -> Modifier.background(Color.Black.copy(alpha = be.sebo.besoplayer.util.ListeSurVideo.ALPHA_NORMAL))
+                    }
+                )
                 .padding(8.dp)
         ) {
             // En-tête
@@ -955,6 +978,21 @@ fun ChannelListScreen(
                 }
         }
     }
+
+        // Bord droit de la colonne discrète : un fondu vers la vidéo, au lieu d'une coupure nette (téléphone)
+        if (surVideo && !isTv) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(be.sebo.besoplayer.util.ListeSurVideo.FONDU_DP.dp)
+                    .background(
+                        androidx.compose.ui.graphics.Brush.horizontalGradient(
+                            0f to Color.Black.copy(alpha = be.sebo.besoplayer.util.ListeSurVideo.ALPHA_DROITE),
+                            1f to Color.Transparent
+                        )
+                    )
+            )
+        }
 
         if (isTv && !isSplitMode) {
             Box(

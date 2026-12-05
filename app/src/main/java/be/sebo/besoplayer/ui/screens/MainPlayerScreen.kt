@@ -73,6 +73,15 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.DpSize
+import be.sebo.besoplayer.ui.components.titreDefilant
 
 
 // ========== ANTI-LOOP LOGGING UTILITY ==========
@@ -226,7 +235,8 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                 logThrottled("MainPlayer", "Focus request failed: ${e.message}")
             }
 
-            val delayTime = 15000L // Set to 15 seconds as requested
+            // 10 s sans geste (Sébastien, 05/12/2026 : « réduire la visibilité à 10 sec au lieu de 15 sec »)
+            val delayTime = be.sebo.besoplayer.util.BarreLecture.DELAI_MASQUAGE_MS
 
             kotlinx.coroutines.delay(delayTime)
 
@@ -259,6 +269,41 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
     val exoPlayer = viewModel.player
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+
+    // ── Listes discrètes par-dessus une vidéo (Sébastien, 05/12/2026 : « le menu des chaînes est opaque (noir) et
+    // ne disparaît pas au bout de 10 sec », « peux tu le rendre aussi discret ») : util/ListeSurVideo ──────────────
+    val estTele = remember { be.sebo.besoplayer.util.DeviceUtils.isTv(context) }
+    val videoSurLeTelephone = be.sebo.besoplayer.util.ListeSurVideo.videoSurLeTelephone(
+        chaineLancee = currentChannel != null,
+        radio = currentChannel?.id?.startsWith("radio_") == true || currentChannel?.isRadio == true,
+        chromecast = isCasting
+    )
+    val listeDiscrete = be.sebo.besoplayer.util.ListeSurVideo.discrete(estTele, currentScreen, videoSurLeTelephone)
+    // Une fenêtre ouverte (options de l'appui long, confirmation, contrôle parental, reprise…), une fiche ou la
+    // recherche générale : la liste ne s'efface pas dessous (le toucher d'une fenêtre ne remet pas la minuterie à zéro)
+    var fenetreDeLaListe by remember { mutableStateOf(false) }
+    val fenetreOuverte = fenetreDeLaListe || itemWithOptions != null || showAddRadioDialog || radioToEdit != null ||
+        groupToDelete != null || itemToDownload != null || pendingLockedItem != null || resumeRequest != null ||
+        showBesoLinkDialog || showExitDialog || showProfileSelectionOverlay || selectedMediaDetail != null || isGlobalSearchOpen
+
+    LaunchedEffect(lastInteraction, isMenuVisible, isMenuContentVisible, listeDiscrete, fenetreOuverte, isImeActive, playerState) {
+        if (!isMenuVisible || !isMenuContentVisible || !listeDiscrete || fenetreOuverte || isImeActive ||
+            playerState !is PlayerUIState.Playing) return@LaunchedEffect
+        val delai = be.sebo.besoplayer.util.BarreLecture.DELAI_MASQUAGE_MS
+        kotlinx.coroutines.delay(delai)
+        // Revérifié après l'attente : la vidéo avance-t-elle encore (pas en pause) ? Un geste a-t-il eu lieu ?
+        if (isMenuVisible && isMenuContentVisible && be.sebo.besoplayer.util.ListeSurVideo.aCacher(
+                discrete = listeDiscrete,
+                videoQuiAvance = exoPlayer.isPlaying,
+                saisie = isImeActive,
+                fenetreOuverte = fenetreOuverte,
+                depuisDernierGesteMs = System.currentTimeMillis() - lastInteraction
+            )
+        ) {
+            logThrottled("MainPlayer", "Liste discrète effacée après ${delai}ms sans geste")
+            viewModel.hideMenu()
+        }
+    }
 
     DisposableEffect(context) {
         val receiver = object : android.content.BroadcastReceiver() {
@@ -650,7 +695,8 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
         }
 
         if (isMenuVisible && !isInPip) {
-            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (isMenuContentVisible) 0.3f else 0.05f)).clickable(
+            // Voile derrière les menus : plus aucun sous une liste discrète, la vidéo reste nette à côté (05/12/2026)
+            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = be.sebo.besoplayer.util.ListeSurVideo.voile(isMenuContentVisible, listeDiscrete, currentScreen))).clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) { resetTimer(); viewModel.hideMenu() })
@@ -666,6 +712,8 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                         Screen.HOME -> if (currentAccount != null) HomeDashboard(
                             viewModel = viewModel,
                             onClose = { viewModel.hideMenu() },
+                            onFenetre = { fenetreDeLaListe = it },
+                            surVideo = listeDiscrete,
                             onItemLongClick = { item, inHistory ->
                                 resetTimer()
                                 itemWithOptions = item to inHistory
@@ -716,11 +764,21 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                                 onClearHistory = { viewModel.clearHistoryForCategory(currentScreen) },
                                 onPinFolder = { title, id, group -> viewModel.pinFolderToHome(title, id, currentScreen.name, group, currentAccount?.id) },
                                 getUniversalId = { viewModel.getUniversalId(it) },
+                                surVideo = listeDiscrete,
+                                onFenetre = { fenetreDeLaListe = it },
                                 onClose = { resetTimer(); viewModel.hideMenu() }
                             )
                             }
                         }
-                        Screen.EPG_GUIDE -> EpgGuideScreen(upcomingEpg = upcomingEpg, onChannelClick = { channel, program -> resetTimer(); viewModel.playChannel(channel, program) }, onClose = { viewModel.navigateTo(Screen.CHANNELS, addToStack = false) }, onRefreshEpg = { viewModel.forceRefreshEpgGuide() })
+                        Screen.EPG_GUIDE -> EpgGuideScreen(
+                            upcomingEpg = upcomingEpg,
+                            onChannelClick = { channel, program -> resetTimer(); viewModel.playChannel(channel, program) },
+                            onClose = { viewModel.navigateTo(Screen.CHANNELS, addToStack = false) },
+                            onRefreshEpg = { viewModel.forceRefreshEpgGuide() },
+                            // Discret par-dessus une vidéo, comme les listes (Sébastien, 05/12/2026 16:06)
+                            surVideo = listeDiscrete,
+                            onFenetre = { fenetreDeLaListe = it }
+                        )
                         Screen.SETTINGS -> SettingsScreen(viewModel = viewModel)
                         Screen.REMOTE_CONTROL -> RemoteControlScreen(besoLink = viewModel.besoLink, onClose = { viewModel.handleBack() })
                         Screen.ACCOUNTS -> AccountMenuScreen(onDismiss = { viewModel.handleBack() })
@@ -737,7 +795,8 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
         AnimatedVisibility(
             visible = isMenuVisible && !isMenuContentVisible && currentChannel != null && !isInPip && currentScreen != Screen.REMOTE_CONTROL,
             enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically(),
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp)
+            // Collée au bas de l'écran, sur toute la largeur : son dégradé part du bord (barre discrète, 05/12/2026)
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
         ) {
             PlaybackControls(
                 player = exoPlayer, isCasting = isCasting, title = currentChannel?.let { viewModel.getFormattedTitleForItem(it) },
@@ -759,7 +818,13 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                 homeFocusRequester = homeNavFocusRequester,
                 activeProfile = activeProfile,
                 onNavigate = { resetTimer(); viewModel.navigateTo(it); viewModel.showFullMenu() },
-                onDismiss = { viewModel.hideMenu() }
+                onDismiss = { viewModel.hideMenu() },
+                // Couché : compact, et discret par-dessus la vidéo (Sébastien, 05/12/2026) ; tenu droit : inchangé
+                style = be.sebo.besoplayer.util.MenuHaut.style(
+                    couche = isLandscape,
+                    listesVisibles = isMenuContentVisible,
+                    enLecture = currentChannel != null
+                )
             )
         }
 
@@ -1002,6 +1067,7 @@ private fun ChannelInfoOverlay(title: String, isFavorite: Boolean, onToggleFavor
 }
 
 @androidx.media3.common.util.UnstableApi
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PlaybackControls(
     player: Player, isCasting: Boolean, title: String?, programme: be.sebo.besoplayer.data.model.EpgProgram?,
@@ -1041,95 +1107,148 @@ private fun PlaybackControls(
         }
     }
 
-    Card(
-        modifier = modifier
-            .padding(16.dp)
-            .fillMaxWidth(if (title != null) 0.9f else 0.7f), // Un peu plus large si on a un titre
-        colors = CardDefaults.cardColors(containerColor = Color.Black.copy(alpha = 0.8f)),
-        shape = RoundedCornerShape(24.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .padding(16.dp)
-                .fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            if (title != null) {
-                Text(
-                    text = title,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(8.dp))
+    // Barre discrète (Sébastien, 05/12/2026 : « peux tu rendre la barre de lecture plus discrète », style choisi :
+    // dégradé sans cadre, téléphone seulement). Plus de cadre noir presque opaque : un dégradé qui monte du bas de
+    // l'image et s'efface vers le haut. Nom et émission sur une ligne, heures et position en trait fin, boutons plus
+    // petits (zones de toucher gardées). Téléphone couché : infos à gauche, boutons à droite, sur une seule bande.
+    val couche = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    val ligne = be.sebo.besoplayer.util.BarreLecture.ligne(title, programme?.title)
+    val defilant = be.sebo.besoplayer.ui.components.titreDefilantActif(sousLeCurseur = false)
+    // Ombre légère sous les textes : lisibles même sur une image claire
+    val styleOmbre = LocalTextStyle.current.merge(TextStyle(shadow = Shadow(color = Color.Black.copy(alpha = 0.7f), blurRadius = 6f)))
+    val tailleIcone = 22.dp
+
+    val infos: @Composable (Modifier) -> Unit = { mod ->
+        Column(modifier = mod) {
+            if (!ligne.vide) {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = if (couche) Alignment.CenterStart else Alignment.Center
+                ) {
+                    Text(
+                        text = buildAnnotatedString {
+                            withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.SemiBold)) { append(ligne.titre) }
+                            ligne.emission?.let { emission ->
+                                withStyle(SpanStyle(color = Color.White.copy(alpha = 0.75f))) {
+                                    append(be.sebo.besoplayer.util.BarreLecture.SEPARATEUR + emission)
+                                }
+                            }
+                        },
+                        style = styleOmbre,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = be.sebo.besoplayer.ui.components.finDuTitre(defilant),
+                        modifier = Modifier.titreDefilant(defilant)
+                    )
+                }
             }
 
-            // Émission en cours d'une chaîne en direct (01/12/2026) : son titre, qui défile s'il est coupé comme dans
-            // les listes du téléphone, puis ses heures autour d'une barre d'avancement (un direct n'a pas de position)
+            // Émission en cours d'une chaîne en direct (01/12/2026) : ses heures autour d'une barre fine, son titre
+            // étant déjà sur la ligne du nom (un direct n'a pas de position)
             if (programme != null) {
-                be.sebo.besoplayer.ui.components.EmissionEnCours(
+                Spacer(modifier = Modifier.height(4.dp))
+                be.sebo.besoplayer.ui.components.HeuresEmission(
                     emission = programme,
-                    defilant = be.sebo.besoplayer.ui.components.titreDefilantActif(sousLeCurseur = false),
-                    styleTitre = MaterialTheme.typography.bodyMedium,
-                    taillePoliceHeures = 12.sp,
-                    hauteurBarre = 4.dp,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
+                    taillePolice = 11.sp,
+                    hauteurBarre = 2.dp,
+                    style = styleOmbre,
+                    modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(modifier = Modifier.height(8.dp))
             }
 
+            // Film ou épisode : sa position, avec un curseur en trait fin (la piste épaisse par défaut faisait 16 dp)
             if (duration > 0) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
-                ) {
-                    Text(
-                        text = formatTime(currentPosition),
-                        color = Color.White,
-                        fontSize = 12.sp
-                    )
-
+                val sourceCurseur = remember { MutableInteractionSource() }
+                val couleursCurseur = SliderDefaults.colors(
+                    thumbColor = Color.White,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                    inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(text = formatTime(currentPosition), color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp, style = styleOmbre)
                     Slider(
-                        value = currentPosition.toFloat(),
-                        onValueChange = { player.seekTo(it.toLong()) },
+                        value = currentPosition.toFloat().coerceIn(0f, duration.toFloat()),
+                        onValueChange = { onInteraction(); player.seekTo(it.toLong()) },
                         valueRange = 0f..duration.toFloat(),
-                        modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
+                        colors = couleursCurseur,
+                        interactionSource = sourceCurseur,
+                        thumb = {
+                            SliderDefaults.Thumb(
+                                interactionSource = sourceCurseur,
+                                colors = couleursCurseur,
+                                thumbSize = DpSize(4.dp, 16.dp)
+                            )
+                        },
+                        track = { etat ->
+                            SliderDefaults.Track(
+                                sliderState = etat,
+                                modifier = Modifier.height(3.dp),
+                                colors = couleursCurseur,
+                                drawStopIndicator = null,
+                                thumbTrackGapSize = 0.dp
+                            )
+                        },
+                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
                     )
-
-                    Text(
-                        text = formatTime(duration),
-                        color = Color.White,
-                        fontSize = 12.sp
-                    )
+                    Text(text = formatTime(duration), color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp, style = styleOmbre)
                 }
-                Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
+    }
+
+    val boutons: @Composable (Modifier) -> Unit = { mod ->
+        Row(
+            modifier = mod,
+            horizontalArrangement = if (couche) Arrangement.End else Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = { onInteraction(); if (isCasting) onStopCast() else { viewModel.startDiscovery(); showBesoLinkDialog = true } }) {
+                Icon(if (isCasting) Icons.Default.CastConnected else Icons.Default.Cast, null, tint = Color.White, modifier = Modifier.size(tailleIcone))
+            }
+            IconButton(onClick = onPrevious) { Icon(Icons.Default.SkipPrevious, null, tint = Color.White, modifier = Modifier.size(tailleIcone)) }
+
+            IconButton(
+                onClick = { onInteraction(); if (isPlaying) player.pause() else player.play() },
+                modifier = Modifier.size(52.dp)
+            ) {
+                Icon(
+                    if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    null,
+                    tint = Color.White,
+                    modifier = Modifier.size(32.dp)
+                )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = { if (isCasting) onStopCast() else { viewModel.startDiscovery(); showBesoLinkDialog = true } }) { Icon(if (isCasting) Icons.Default.CastConnected else Icons.Default.Cast, null, tint = Color.White) }
-                IconButton(onClick = onPrevious) { Icon(Icons.Default.SkipPrevious, null, tint = Color.White) }
+            IconButton(onClick = onNext) { Icon(Icons.Default.SkipNext, null, tint = Color.White, modifier = Modifier.size(tailleIcone)) }
+            IconButton(onClick = onStop) { Icon(Icons.Default.Stop, null, tint = Color.White, modifier = Modifier.size(tailleIcone)) }
+            IconButton(onClick = { showTrackSettings = true; onInteraction() }) {
+                Icon(Icons.Default.Settings, null, tint = Color.White, modifier = Modifier.size(tailleIcone))
+            }
+        }
+    }
 
-                IconButton(
-                    onClick = { if (isPlaying) player.pause() else player.play() },
-                    modifier = Modifier.size(56.dp)
-                ) {
-                    Icon(
-                        if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        null,
-                        tint = Color.White,
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
-
-                IconButton(onClick = onNext) { Icon(Icons.Default.SkipNext, null, tint = Color.White) }
-                IconButton(onClick = onStop) { Icon(Icons.Default.Stop, null, tint = Color.White) }
-                IconButton(onClick = { showTrackSettings = true; onInteraction() }) { Icon(Icons.Default.Settings, null, tint = Color.White) }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    0.45f to Color.Black.copy(alpha = 0.5f),
+                    1f to Color.Black.copy(alpha = 0.8f)
+                )
+            )
+            .navigationBarsPadding()
+            .padding(start = 16.dp, end = 8.dp, top = if (couche) 32.dp else 16.dp, bottom = 4.dp)
+    ) {
+        if (couche) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                infos(Modifier.weight(1f).padding(end = 12.dp))
+                boutons(Modifier)
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxWidth().padding(end = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                infos(Modifier.fillMaxWidth())
+                boutons(Modifier.fillMaxWidth())
             }
         }
     }

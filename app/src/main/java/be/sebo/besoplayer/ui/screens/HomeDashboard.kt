@@ -64,6 +64,12 @@ fun HomeDashboard(
     onClose: () -> Unit,
     onItemLongClick: ((PlaylistItem, Boolean) -> Unit)? = null,
     sidebarFocusRequester: FocusRequester? = null,
+    // Une fenêtre de l'Accueil est ouverte (confirmation, télécommande, médias du téléphone) : sur une vidéo, l'Accueil
+    // ne s'efface pas dessous (util/ListeSurVideo, 05/12/2026)
+    onFenetre: (Boolean) -> Unit = {},
+    // Par-dessus une vidéo (téléphone, puis télé le 05/12/2026 18:21) : les cartes des chaînes et des dossiers prennent
+    // un fond sombre, pour que leurs petites lignes grises restent lisibles sur une image claire (photo du S25 à 16:19)
+    surVideo: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val recentChannels by viewModel.recentChannels.collectAsStateWithLifecycle(emptyList())
@@ -85,6 +91,12 @@ fun HomeDashboard(
     var folderToRemove by remember { mutableStateOf<be.sebo.besoplayer.viewmodel.PinnedFolder?>(null) }
     var isRemoteVisible by remember { mutableStateOf(false) }
     var isLocalMediaPickerVisible by remember { mutableStateOf(false) }
+
+    // Avant les sorties anticipées plus bas (télécommande) : l'écoute doit rester en place pendant qu'elle est ouverte
+    val fenetreAccueilOuverte = itemToRemove != null || folderToRemove != null || isRemoteVisible || isLocalMediaPickerVisible
+    val onFenetreActuel by androidx.compose.runtime.rememberUpdatedState(onFenetre)
+    LaunchedEffect(fenetreAccueilOuverte) { onFenetreActuel(fenetreAccueilOuverte) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { onFenetreActuel(false) } }
 
     if (isLocalMediaPickerVisible) {
         be.sebo.besoplayer.ui.components.LocalMediaPickerOverlay(
@@ -325,7 +337,8 @@ fun HomeDashboard(
                                         channel = channel,
                                         isTv = isTv,
                                         onClick = { viewModel.playChannel(channel, forceFullscreen = true) },
-                                        onLongClick = { itemToRemove = channel }
+                                        onLongClick = { itemToRemove = channel },
+                                        fondSombre = surVideo
                                     )
                                 }
                             }
@@ -715,7 +728,8 @@ fun HomeDashboard(
                                         folder = folder,
                                         isTv = isTv,
                                         onClick = { viewModel.openPinnedFolder(folder) },
-                                        onRemove = { folderToRemove = folder }
+                                        onRemove = { folderToRemove = folder },
+                                        fondSombre = surVideo
                                     )
                                 }
                             }
@@ -751,6 +765,7 @@ private fun RecentChannelItem(
     isTv: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    fondSombre: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -768,7 +783,8 @@ private fun RecentChannelItem(
             )
             .border(if (isFocused) 3.dp else 1.dp, borderColor, RoundedCornerShape(8.dp)),
         colors = CardDefaults.cardColors(
-            containerColor = if (isFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.8f) 
+            containerColor = if (isFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
+                            else if (fondSombre) Color.Black.copy(alpha = be.sebo.besoplayer.util.ListeSurVideo.CARTE_ACCUEIL)
                             else Color.White.copy(alpha = 0.1f)
         ),
         shape = RoundedCornerShape(8.dp)
@@ -822,6 +838,7 @@ private fun PinnedFolderCard(
     isTv: Boolean,
     onClick: () -> Unit,
     onRemove: () -> Unit,
+    fondSombre: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -837,7 +854,8 @@ private fun PinnedFolderCard(
             .clickable(onClick = onClick)
             .border(if (isFocused) 3.dp else 1.dp, borderColor, RoundedCornerShape(12.dp)),
         colors = CardDefaults.cardColors(
-            containerColor = if (isFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.8f) 
+            containerColor = if (isFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
+                            else if (fondSombre) Color.Black.copy(alpha = be.sebo.besoplayer.util.ListeSurVideo.CARTE_ACCUEIL)
                             else Color.White.copy(alpha = 0.1f)
         ),
         shape = RoundedCornerShape(12.dp)

@@ -3342,7 +3342,10 @@ class PlayerViewModel @Inject constructor(
         // Specific behavior for Home Screen split mode: just close the video
         // Télé seulement : sur le téléphone, l'Accueil suit la règle des autres listes (point 2), le retour ramène
         // d'abord la barre de lecture, cachée sous les listes depuis le 23/11/2026, au lieu de couper la radio.
-        if (DeviceUtils.isTv(context) && _currentScreen.value == Screen.HOME && _currentChannel.value != null) {
+        // Sauf une chaîne en direct passée en plein écran (menus discrets effacés après 10 s, ou 2e appui sur OK,
+        // 05/12/2026) : le retour rouvre les menus, comme depuis les autres écrans (point 2), au lieu de couper la chaîne.
+        val directEnPleinEcran = !_isMenuVisible.value && _currentChannel.value?.let { isTvChannel(it) } == true
+        if (DeviceUtils.isTv(context) && _currentScreen.value == Screen.HOME && _currentChannel.value != null && !directEnPleinEcran) {
             stopAndShowMenu()
             return true
         }
@@ -5864,6 +5867,18 @@ class PlayerViewModel @Inject constructor(
     fun showFullMenu() {
         _isMenuVisible.value = true
         _isMenuContentVisible.value = true
+    }
+
+    /**
+     * Télé, chaîne en direct sous les menus discrets (écran scindé) : 10 s sans touche, les menus s'effacent et la
+     * chaîne passe en plein écran, comme au 2e appui sur OK (Sébastien, 05/12/2026, util/ListeSurVideo). Le retour
+     * les rouvre (handleBack, point 2). Ailleurs, seulement les menus.
+     */
+    fun pleinEcranDirect() {
+        if (!_isSplitMode.value) { hideMenu(); return }
+        _isSplitMode.value = false
+        _isMenuVisible.value = false
+        _isMenuContentVisible.value = false
     }
     fun showAccountMenu() { _showAccountMenu.value = true }
     fun hideAccountMenu() { _showAccountMenu.value = false }
