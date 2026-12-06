@@ -56,6 +56,38 @@ class StalkerRepository @Inject constructor(
     private var expirationDate: String = ""
     private val authMutex = Mutex()
 
+    // Identité facultative de la box par compte (sn, device_id, device_id2, stb_type), clé = portail propre + MAC.
+    // Vide = seule la MAC est envoyée (comportement d'avant). Voir util/StalkerIdentite.
+    private val identites = java.util.concurrent.ConcurrentHashMap<String, be.sebo.besoplayer.util.StalkerIdentite.Identite>()
+    private var currentSn: String = ""
+    private var currentDeviceId: String = ""
+    private var currentDeviceId2: String = ""
+    private var currentStbType: String = ""
+
+    private fun cleIdentite(baseUrl: String, mac: String): String {
+        val base = baseUrl.trim().removeSuffix("/").removeSuffix("/c")
+        return "$base|${formatMacAddress(mac)}"
+    }
+
+    /** Déclare l'identité d'une box pour un compte Stalker. Appelé avant d'utiliser le compte (test, activation). */
+    fun enregistrerIdentite(baseUrl: String, mac: String, sn: String?, deviceId: String?, deviceId2: String?, stbType: String?) {
+        if (mac.isBlank()) return
+        identites[cleIdentite(baseUrl, mac)] = be.sebo.besoplayer.util.StalkerIdentite.Identite(
+            be.sebo.besoplayer.util.StalkerIdentite.propre(sn),
+            be.sebo.besoplayer.util.StalkerIdentite.propre(deviceId),
+            be.sebo.besoplayer.util.StalkerIdentite.propre(deviceId2),
+            be.sebo.besoplayer.util.StalkerIdentite.propre(stbType)
+        )
+    }
+
+    private fun chargerIdentite(baseUrl: String, mac: String) {
+        val id = identites[cleIdentite(baseUrl, mac)]
+        currentSn = id?.sn ?: ""
+        currentDeviceId = id?.deviceId ?: ""
+        currentDeviceId2 = id?.deviceId2 ?: ""
+        currentStbType = id?.stbType ?: ""
+    }
+
     private fun getCacheKey(baseUrl: String, mac: String, type: String, extra: String = "") = "stalker_${(baseUrl + mac + type + extra).hashCode()}"
 
     private fun isRecent(key: String, hours: Int = 24): Boolean {
@@ -91,7 +123,8 @@ class StalkerRepository @Inject constructor(
 
     private suspend fun ensureAuthenticated(baseUrl: String, mac: String): Result<Unit> = authMutex.withLock {
         resetSession(baseUrl, mac)
-        
+        chargerIdentite(baseUrl, mac)
+
         // 1. Si on a déjà un token valide en mémoire, on continue
         if (sessionToken.isNotBlank()) return Result.success(Unit)
 
@@ -123,9 +156,11 @@ class StalkerRepository @Inject constructor(
                 sessionToken = token
                 
                 val verString = "ImageDescription: 0.2.18-r23-250; ImageDate: Thu Sep 13 11:31:16 EEST 2018; PORTAL version: 5.3.1; API Version: JS API version: 343"
-                val profileUrl = "$cleanBaseUrl$portalPath?type=stb&action=get_profile&hd=1&ver=${URLEncoder.encode(verString, "UTF-8")}&JsHttpRequest=1-xml"
+                val identiteParams = be.sebo.besoplayer.util.StalkerIdentite.parametresProfil(currentSn, currentDeviceId, currentDeviceId2, currentStbType)
+                val profileUrl = "$cleanBaseUrl$portalPath?type=stb&action=get_profile&hd=1&ver=${URLEncoder.encode(verString, "UTF-8")}$identiteParams&JsHttpRequest=1-xml"
                 val profile = fetchGet(profileUrl, mac, sessionToken)
-                deviceModel = profile.optJSONObject("js")?.optString("stb_type", "MAG250") ?: "MAG250"
+                val modeleDefaut = be.sebo.besoplayer.util.StalkerIdentite.modele(currentStbType)
+                deviceModel = profile.optJSONObject("js")?.optString("stb_type", modeleDefaut) ?: modeleDefaut
                 
                 val accountUrl = "$cleanBaseUrl$portalPath?type=account_info&action=get_main_info&JsHttpRequest=1-xml"
                 val account = fetchGet(accountUrl, mac, sessionToken)
@@ -520,7 +555,10 @@ class StalkerRepository @Inject constructor(
     }
 
     private fun buildStalkerRequest(url: String, mac: String, token: String? = null): Request {
-        val builder = Request.Builder().url(url).header("User-Agent", DEFAULT_UA).header("Referer", "${url.toHttpUrl().scheme}://${url.toHttpUrl().host}/c/index.html").header("Accept", "*/*").header("Accept-Language", "en-US,en;q=0.5").header("X-User-Agent", "Model: MAG250; Link: WiFi").header("Pragma", "no-cache").header("Connection", "Close")
+        // User-Agent et X-User-Agent calés sur le stb_type du compte (MAG250 par défaut), au lieu d'une chaîne figée.
+        val userAgent = be.sebo.besoplayer.util.StalkerIdentite.userAgent(currentStbType)
+        val xUserAgent = be.sebo.besoplayer.util.StalkerIdentite.xUserAgent(currentStbType)
+        val builder = Request.Builder().url(url).header("User-Agent", userAgent).header("Referer", "${url.toHttpUrl().scheme}://${url.toHttpUrl().host}/c/index.html").header("Accept", "*/*").header("Accept-Language", "en-US,en;q=0.5").header("X-User-Agent", xUserAgent).header("Pragma", "no-cache").header("Connection", "Close")
         if (mac.isNotBlank()) builder.header("X-MAC", mac.uppercase()).header("Cookie", "mac=${URLEncoder.encode(mac.uppercase(), "UTF-8")}; stb_lang=en; timezone=Europe/Paris")
         if (!token.isNullOrBlank()) builder.header("Authorization", "Bearer $token")
         return builder.build()

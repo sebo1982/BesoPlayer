@@ -25,7 +25,9 @@ import be.sebo.besoplayer.data.model.PlaylistItemFtsEntity
     // 16 (29/11/2026) : repère sur playlist_items.tmdbId, ajouté par MIGRATION_15_16 (di/DatabaseModule). Toute
     // nouvelle version DOIT avoir sa migration : sans elle, fallbackToDestructiveMigration efface la base entière,
     // comptes et progression compris.
-    version = 16,
+    // 17 (06/12/2026) : 4 colonnes d'identité Stalker (stalkerSn, stalkerDeviceId, stalkerDeviceId2, stalkerStbType)
+    // sur m3u_accounts, ajoutées par MIGRATION_16_17.
+    version = 17,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

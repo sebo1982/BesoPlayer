@@ -2440,6 +2440,7 @@ class PlayerViewModel @Inject constructor(
             kotlinx.coroutines.delay(3000)
             accountRepository.activeAccounts.collect { accounts ->
                 _activeAccounts.value = accounts
+                enregistrerIdentitesStalker(accounts)
 
                 // Si aucun compte n'est défini comme "courant" (pour la navigation), on prend le premier actif
                 if (_currentAccount.value == null && accounts.isNotEmpty()) {
@@ -3004,11 +3005,21 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    /** Déclare au dépôt Stalker l'identité (sn, device_id, device_id2, stb_type) de chaque compte Stalker actif. */
+    private fun enregistrerIdentitesStalker(accounts: List<M3UAccount>) {
+        accounts.forEach { c ->
+            if (c.getAccountType() == be.sebo.besoplayer.data.model.AccountType.STALKER) {
+                stalkerRepository.enregistrerIdentite(c.url, c.macAddress.orEmpty(), c.stalkerSn, c.stalkerDeviceId, c.stalkerDeviceId2, c.stalkerStbType)
+            }
+        }
+    }
+
     fun refreshUi() {
         viewModelScope.launch(Dispatchers.IO) {
             val accounts = accountRepository.activeAccounts.first()
             _activeAccounts.value = accounts
-            
+            enregistrerIdentitesStalker(accounts)
+
             // Ajuster automatiquement le mode fusionné
             if (accounts.size <= 1) {
                 _isShowingMergedAccounts.value = false

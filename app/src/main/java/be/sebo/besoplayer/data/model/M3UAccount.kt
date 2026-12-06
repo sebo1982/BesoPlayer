@@ -12,6 +12,10 @@ data class M3UAccount(
     val username: String? = null, // Optionnel: identifiant Xtream
     val password: String? = null, // Optionnel: mot de passe Xtream
     val macAddress: String? = null, // Optionnel: adresse MAC pour Stalker
+    val stalkerSn: String? = null, // Stalker (facultatif): numéro de série de la box (sn)
+    val stalkerDeviceId: String? = null, // Stalker (facultatif): device_id
+    val stalkerDeviceId2: String? = null, // Stalker (facultatif): device_id2
+    val stalkerStbType: String? = null, // Stalker (facultatif): type de box (MAG250, MAG254...)
     val expiryDate: String? = null, // Date d'expiration (Stalker/Xtream)
     val isActive: Boolean = false, // Compte actuellement sélectionné
     val createdAt: Long = System.currentTimeMillis(),

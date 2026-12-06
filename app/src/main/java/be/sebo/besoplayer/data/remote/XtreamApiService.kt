@@ -109,8 +109,28 @@ interface XtreamApiService {
 }
 
 data class XtreamAuthResponse(val user_info: XtreamUserInfo?, val server_info: XtreamServerInfo?)
-data class XtreamUserInfo(val username: String?, val password: String?, val message: String?, val auth: Int?, val status: String?, val exp_date: String?)
-data class XtreamServerInfo(val url: String?, val port: String?, val timezone: String? = null, val time_now: String? = null, val timestamp_now: Any? = null)
+data class XtreamUserInfo(
+    val username: String?,
+    val password: String?,
+    val message: String?,
+    val auth: Int?,
+    val status: String?,
+    val exp_date: String?,
+    @SerializedName("is_trial") val isTrial: String? = null,
+    @SerializedName("active_cons") val activeCons: String? = null,
+    @SerializedName("max_connections") val maxConnections: String? = null,
+    @SerializedName("created_at") val createdAt: String? = null,
+    @SerializedName("allowed_output_formats") val allowedOutputFormats: List<String>? = null
+)
+data class XtreamServerInfo(
+    val url: String?,
+    val port: String?,
+    @SerializedName("https_port") val httpsPort: String? = null,
+    @SerializedName("server_protocol") val serverProtocol: String? = null,
+    val timezone: String? = null,
+    val time_now: String? = null,
+    val timestamp_now: Any? = null
+)
 
 data class XtreamCategory(
     @SerializedName("category_id", alternate = ["id"]) val category_id: Any?,

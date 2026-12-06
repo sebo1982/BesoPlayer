@@ -41,6 +41,17 @@ val MIGRATION_15_16 = object : Migration(15, 16) {
     }
 }
 
+// 06/12/2026 : identité facultative d'une box MAG pour les comptes Stalker (sn, device_id, device_id2, stb_type).
+// 4 colonnes TEXT nullables ajoutées sans défaut : aucune donnée existante touchée, comptes et progression gardés.
+val MIGRATION_16_17 = object : Migration(16, 17) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `m3u_accounts` ADD COLUMN `stalkerSn` TEXT")
+        db.execSQL("ALTER TABLE `m3u_accounts` ADD COLUMN `stalkerDeviceId` TEXT")
+        db.execSQL("ALTER TABLE `m3u_accounts` ADD COLUMN `stalkerDeviceId2` TEXT")
+        db.execSQL("ALTER TABLE `m3u_accounts` ADD COLUMN `stalkerStbType` TEXT")
+    }
+}
+
 @Module
 @InstallIn(SingletonComponent::class)
 object DatabaseModule {
@@ -53,7 +64,7 @@ object DatabaseModule {
             AppDatabase::class.java,
             "besoplayer_database"
         )
-            .addMigrations(MIGRATION_14_15, MIGRATION_15_16)
+            .addMigrations(MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
             .fallbackToDestructiveMigration()
             .build()
     }

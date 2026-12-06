@@ -193,6 +193,18 @@ class XtreamRepository @Inject constructor(
         }
     }
 
+    /**
+     * Infos complètes du compte Xtream (bloc user_info de player_api.php) : statut, expiration,
+     * connexions max et en cours, essai, formats. C'est l'appel "account info" d'Xtream.
+     */
+    suspend fun getAccountInfo(baseUrl: String, username: String, password: String): Result<XtreamAuthResponse> {
+        return fetchSmallData(getCacheKey(baseUrl, username, password) + "_acct", {
+            createService(baseUrl).authenticate(username, password)
+        }) { json ->
+            if (json.isJsonObject) gson.fromJson(json, XtreamAuthResponse::class.java) else null
+        }
+    }
+
     suspend fun getLiveCategories(baseUrl: String, username: String, password: String): Result<List<XtreamCategory>> {
         return fetchSmallData(getCacheKey(baseUrl, username, password) + "_live_cats", {
             createService(baseUrl).getLiveCategories(username, password)

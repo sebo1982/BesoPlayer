@@ -6,6 +6,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -670,7 +672,12 @@ fun EditStalkerDialog(account: M3UAccount, viewModel: AccountViewModel, onDismis
     var name by remember { mutableStateOf(account.name) }
     var url by remember { mutableStateOf(account.url) }
     var mac by remember { mutableStateOf(account.macAddress ?: "") }
-    
+    var sn by remember { mutableStateOf(account.stalkerSn ?: "") }
+    var deviceId by remember { mutableStateOf(account.stalkerDeviceId ?: "") }
+    var deviceId2 by remember { mutableStateOf(account.stalkerDeviceId2 ?: "") }
+    var stbType by remember { mutableStateOf(account.stalkerStbType ?: "") }
+    var showAdv by remember { mutableStateOf(account.stalkerSn != null || account.stalkerDeviceId != null || account.stalkerDeviceId2 != null || account.stalkerStbType != null) }
+
     val playerViewModel = be.sebo.besoplayer.viewmodel.LocalPlayerViewModel.current
     val isImeActive by playerViewModel?.isImeActive?.collectAsState() ?: remember { mutableStateOf(false) }
 
@@ -681,17 +688,35 @@ fun EditStalkerDialog(account: M3UAccount, viewModel: AccountViewModel, onDismis
         titleContentColor = Color.White,
         textContentColor = Color.White,
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 TvTextField(value = name, onValueChange = { name = it }, label = "Nom")
                 Spacer(Modifier.height(8.dp))
                 TvTextField(value = url, onValueChange = { url = it }, label = "URL Portail")
                 Spacer(Modifier.height(8.dp))
                 TvTextField(value = mac, onValueChange = { mac = it }, label = "Adresse MAC")
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = if (showAdv) "▼ Options box MAG (facultatif)" else "▶ Options box MAG (facultatif)",
+                    color = Color(0xFF80CBC4),
+                    modifier = Modifier
+                        .clickable { showAdv = !showAdv }
+                        .padding(vertical = 4.dp)
+                )
+                if (showAdv) {
+                    Spacer(Modifier.height(8.dp))
+                    TvTextField(value = sn, onValueChange = { sn = it }, label = "Numéro de série (sn)")
+                    Spacer(Modifier.height(8.dp))
+                    TvTextField(value = deviceId, onValueChange = { deviceId = it }, label = "Device ID 1")
+                    Spacer(Modifier.height(8.dp))
+                    TvTextField(value = deviceId2, onValueChange = { deviceId2 = it }, label = "Device ID 2")
+                    Spacer(Modifier.height(8.dp))
+                    TvTextField(value = stbType, onValueChange = { stbType = it }, label = "Type de box (ex: MAG250)")
+                }
             }
         },
         confirmButton = {
-            ScaledButton(onClick = { 
-                viewModel.updateStalkerAccount(account.id, name, url, mac)
+            ScaledButton(onClick = {
+                viewModel.updateStalkerAccount(account.id, name, url, mac, sn, deviceId, deviceId2, stbType)
                 onDismiss()
             }) { Text("Enregistrer") }
         },
@@ -722,7 +747,7 @@ fun AddM3uDialog(viewModel: AccountViewModel, onDismiss: () -> Unit) {
         titleContentColor = Color.White,
         textContentColor = Color.White,
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 if (isProcessing) {
                     ValidationStepsOverlay(steps = steps)
                     if (uiState is AccountUiState.Success) {
@@ -786,7 +811,7 @@ fun AddXtreamDialog(viewModel: AccountViewModel, onDismiss: () -> Unit) {
         titleContentColor = Color.White,
         textContentColor = Color.White,
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 if (isProcessing) {
                     ValidationStepsOverlay(steps = steps)
                     if (uiState is AccountUiState.Success) {
@@ -836,7 +861,12 @@ fun AddStalkerDialog(viewModel: AccountViewModel, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var mac by remember { mutableStateOf("00:1A:79:") }
-    
+    var sn by remember { mutableStateOf("") }
+    var deviceId by remember { mutableStateOf("") }
+    var deviceId2 by remember { mutableStateOf("") }
+    var stbType by remember { mutableStateOf("") }
+    var showAdv by remember { mutableStateOf(false) }
+
     val playerViewModel = be.sebo.besoplayer.viewmodel.LocalPlayerViewModel.current
     val isImeActive by playerViewModel?.isImeActive?.collectAsState() ?: remember { mutableStateOf(false) }
 
@@ -854,7 +884,7 @@ fun AddStalkerDialog(viewModel: AccountViewModel, onDismiss: () -> Unit) {
         titleContentColor = Color.White,
         textContentColor = Color.White,
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 if (isProcessing) {
                     ValidationStepsOverlay(steps = steps)
                     if (uiState is AccountUiState.Success) {
@@ -866,6 +896,24 @@ fun AddStalkerDialog(viewModel: AccountViewModel, onDismiss: () -> Unit) {
                     TvTextField(value = url, onValueChange = { url = it }, label = "URL Portail")
                     Spacer(Modifier.height(8.dp))
                     TvTextField(value = mac, onValueChange = { mac = it }, label = "Adresse MAC")
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = if (showAdv) "▼ Options box MAG (facultatif)" else "▶ Options box MAG (facultatif)",
+                        color = Color(0xFF80CBC4),
+                        modifier = Modifier
+                            .clickable { showAdv = !showAdv }
+                            .padding(vertical = 4.dp)
+                    )
+                    if (showAdv) {
+                        Spacer(Modifier.height(8.dp))
+                        TvTextField(value = sn, onValueChange = { sn = it }, label = "Numéro de série (sn)")
+                        Spacer(Modifier.height(8.dp))
+                        TvTextField(value = deviceId, onValueChange = { deviceId = it }, label = "Device ID 1")
+                        Spacer(Modifier.height(8.dp))
+                        TvTextField(value = deviceId2, onValueChange = { deviceId2 = it }, label = "Device ID 2")
+                        Spacer(Modifier.height(8.dp))
+                        TvTextField(value = stbType, onValueChange = { stbType = it }, label = "Type de box (ex: MAG250)")
+                    }
 
                     if (uiState is AccountUiState.Error) {
                         Text((uiState as AccountUiState.Error).message, color = Color.Red, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
@@ -882,7 +930,7 @@ fun AddStalkerDialog(viewModel: AccountViewModel, onDismiss: () -> Unit) {
             } else if (uiState !is AccountUiState.LoadingAccounts) {
                 ScaledButton(onClick = { 
                     if (name.isNotBlank() && url.isNotBlank() && mac.isNotBlank()) {
-                        viewModel.addStalkerAccount(name, url, mac)
+                        viewModel.addStalkerAccount(name, url, mac, sn, deviceId, deviceId2, stbType)
                     }
                 }) { Text("Ajouter") }
             }
@@ -1186,7 +1234,7 @@ fun AddEnigmaApiDialog(viewModel: AccountViewModel, onDismiss: () -> Unit) {
         titleContentColor = Color.White,
         textContentColor = Color.White,
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 if (isProcessing) {
                     ValidationStepsOverlay(steps = steps)
                 } else {

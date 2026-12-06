@@ -270,7 +270,11 @@ class AccountViewModel @Inject constructor(
                         return@launch
                     }
                     
-                    updateStep("Vérification statut", StepStatus.SUCCESS, "Expire: ${userInfo?.exp_date}")
+                    val maxCons = userInfo?.maxConnections
+                    val activeCons = userInfo?.activeCons ?: "0"
+                    val infoConnexions = if (maxCons != null) " · $activeCons/$maxCons connexions" else ""
+                    val infoEssai = if (userInfo?.isTrial == "1") " · Essai" else ""
+                    updateStep("Vérification statut", StepStatus.SUCCESS, "Expire: ${userInfo?.exp_date}$infoConnexions$infoEssai")
 
                     val m3uUrl = xtreamRepository.buildM3uUrl(baseUrl, username, password)
 
@@ -315,7 +319,11 @@ class AccountViewModel @Inject constructor(
 
                 if (authResult.isSuccess) {
                     val userInfo = authResult.getOrThrow().user_info
-                    val message = "Connecté! Status: ${userInfo?.status}, Expire: ${userInfo?.exp_date ?: "N/A"}"
+                    val maxCons = userInfo?.maxConnections
+                    val activeCons = userInfo?.activeCons ?: "0"
+                    val infoConnexions = if (maxCons != null) ", $activeCons/$maxCons connexions" else ""
+                    val infoEssai = if (userInfo?.isTrial == "1") ", Essai" else ""
+                    val message = "Connecté! Status: ${userInfo?.status}, Expire: ${userInfo?.exp_date ?: "N/A"}$infoConnexions$infoEssai"
                     onResult(true, message)
                 } else {
                     val error = authResult.exceptionOrNull()
@@ -356,7 +364,7 @@ class AccountViewModel @Inject constructor(
      * Ajoute un compte Stalker (MAC Portal)
      * Effectue un handshake pour valider la MAC avant de sauvegarder
      */
-    fun addStalkerAccount(name: String, portalUrl: String, macAddress: String) {
+    fun addStalkerAccount(name: String, portalUrl: String, macAddress: String, sn: String = "", deviceId: String = "", deviceId2: String = "", stbType: String = "") {
         if (portalUrl.isBlank() || macAddress.isBlank()) {
             _uiState.value = AccountUiState.Error("URL et MAC obligatoires")
             return
@@ -369,6 +377,9 @@ class AccountViewModel @Inject constructor(
             _uiState.value = AccountUiState.Error("Format MAC invalide (XX:XX:XX:XX:XX:XX)")
             return
         }
+
+        // Identité facultative de la box : prise en compte dès le handshake de validation.
+        stalkerRepository.enregistrerIdentite(portalUrl, cleanMac, sn, deviceId, deviceId2, stbType)
 
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.value = AccountUiState.LoadingAccounts
@@ -390,7 +401,11 @@ class AccountViewModel @Inject constructor(
                         username = null,
                         password = null,
                         macAddress = cleanMac,
-                        expiryDate = expiry
+                        expiryDate = expiry,
+                        stalkerSn = sn.trim().ifBlank { null },
+                        stalkerDeviceId = deviceId.trim().ifBlank { null },
+                        stalkerDeviceId2 = deviceId2.trim().ifBlank { null },
+                        stalkerStbType = stbType.trim().ifBlank { null }
                     )
                     _uiState.value = AccountUiState.Success("Compte Stalker ajouté")
                 } else {
@@ -412,6 +427,10 @@ class AccountViewModel @Inject constructor(
     fun testStalkerConnection(
         portalUrl: String,
         macAddress: String,
+        sn: String = "",
+        deviceId: String = "",
+        deviceId2: String = "",
+        stbType: String = "",
         onResult: (Boolean, String) -> Unit
     ) {
         val cleanMac = macAddress.uppercase().trim()
@@ -421,6 +440,7 @@ class AccountViewModel @Inject constructor(
             return
         }
 
+        stalkerRepository.enregistrerIdentite(portalUrl, cleanMac, sn, deviceId, deviceId2, stbType)
         viewModelScope.launch(Dispatchers.IO) {
             val result = stalkerRepository.testConnection(portalUrl, cleanMac)
             if (result.isSuccess) {
@@ -431,7 +451,7 @@ class AccountViewModel @Inject constructor(
         }
     }
 
-    fun updateStalkerAccount(id: Long, name: String, portalUrl: String, macAddress: String) {
+    fun updateStalkerAccount(id: Long, name: String, portalUrl: String, macAddress: String, sn: String = "", deviceId: String = "", deviceId2: String = "", stbType: String = "") {
         if (portalUrl.isBlank() || macAddress.isBlank()) {
             _uiState.value = AccountUiState.Error("URL et MAC obligatoires")
             return
@@ -443,6 +463,12 @@ class AccountViewModel @Inject constructor(
             return
         }
 
+        val snPropre = sn.trim().ifBlank { null }
+        val deviceIdPropre = deviceId.trim().ifBlank { null }
+        val deviceId2Propre = deviceId2.trim().ifBlank { null }
+        val stbTypePropre = stbType.trim().ifBlank { null }
+        stalkerRepository.enregistrerIdentite(portalUrl, cleanMac, snPropre, deviceIdPropre, deviceId2Propre, stbTypePropre)
+
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.value = AccountUiState.LoadingAccounts
             try {
@@ -452,7 +478,11 @@ class AccountViewModel @Inject constructor(
                         name = name.ifBlank { "Stalker: $cleanMac" },
                         url = portalUrl.trim().removeSuffix("/"),
                         macAddress = cleanMac,
-                        expiryDate = stalkerRepository.getExpirationDate()
+                        expiryDate = stalkerRepository.getExpirationDate(),
+                        stalkerSn = snPropre,
+                        stalkerDeviceId = deviceIdPropre,
+                        stalkerDeviceId2 = deviceId2Propre,
+                        stalkerStbType = stbTypePropre
                     )
                     repository.updateAccount(updated)
                     _uiState.value = AccountUiState.Success("Compte Stalker mis à jour")
@@ -551,6 +581,7 @@ class AccountViewModel @Inject constructor(
                         (live + vod + series).mapNotNull { it.category_name }.distinct().sorted()
                     }
                     be.sebo.besoplayer.data.model.AccountType.STALKER -> {
+                        stalkerRepository.enregistrerIdentite(account.url, account.macAddress.orEmpty(), account.stalkerSn, account.stalkerDeviceId, account.stalkerDeviceId2, account.stalkerStbType)
                         val live = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), "live").getOrNull() ?: emptyList()
                         val vod = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), "vod").getOrNull() ?: emptyList()
                         val series = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), "series").getOrNull() ?: emptyList()
@@ -633,6 +664,7 @@ class AccountViewModel @Inject constructor(
                         Triple(live.distinct().sorted(), vod.distinct().sorted(), series.distinct().sorted())
                     }
                     be.sebo.besoplayer.data.model.AccountType.STALKER -> {
+                        stalkerRepository.enregistrerIdentite(account.url, account.macAddress.orEmpty(), account.stalkerSn, account.stalkerDeviceId, account.stalkerDeviceId2, account.stalkerStbType)
                         val liveRes = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), "live")
                         val vodRes = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), "vod")
                         val seriesRes = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), "series")
