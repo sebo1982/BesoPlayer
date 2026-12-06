@@ -1225,6 +1225,8 @@ class PlayerViewModel @Inject constructor(
     /** L'activité est à l'écran (onStart) ou cachée (onStop) : le guide ne travaille pas pour un écran caché. */
     fun appliVisible(visible: Boolean) {
         _appliVisible.value = visible
+        // Réveil de la télé (06/12/2026) : la Bravia remet BesoPlayer au premier plan quelques secondes après l'accueil
+        if (visible) relancerApresReveil()
     }
 
     private val _showAccountMenu = MutableStateFlow(false)
@@ -1630,11 +1632,32 @@ class PlayerViewModel @Inject constructor(
 
     // Historiques pour le bouton Retour
     private val navigationStack = Stack<Screen>()
-    private val folderItemsStack = Stack<List<PlaylistItem>>()
+    // Un niveau de la pile des dossiers : ses lignes ET son titre (06/12/2026, Sébastien : « remonter d'un
+    // sous-dossier laisse le titre du sous-dossier »). Avant, seules les lignes étaient gardées : backToFolders
+    // rendait la liste du dossier parent sous le titre du sous-dossier qu'on venait de quitter.
+    private data class NiveauDossier(val lignes: List<PlaylistItem>, val titre: String)
+    private val folderItemsStack = Stack<NiveauDossier>()
     private val folderFocusStack = Stack<String>()
-    private val _pendingFocusId = MutableStateFlow<String?>(null)
-    val pendingFocusId = _pendingFocusId.asStateFlow()
-    
+
+    // Écrans qui montrent une liste (ChannelListScreen) : seuls à appliquer la consigne du curseur
+    private val ecransDeListe = setOf(Screen.CHANNELS, Screen.MOVIES, Screen.SERIES, Screen.RADIO, Screen.FAVORITES)
+
+    /** Garde le dossier affiché (lignes et titre) avant d'ouvrir un sous-dossier. */
+    private fun empilerDossierCourant() {
+        folderItemsStack.push(NiveauDossier(_currentFolderItems.value, _currentFolderTitle.value))
+    }
+    // Consigne du curseur de la télé pour la liste (ouverture d'un dossier, retour au parent, fiche refermée) :
+    // appliquée une fois par ChannelListScreen, quand la liste qu'elle vise est à l'écran (util/CurseurListe, 06/12/2026)
+    private val _consigneCurseur = MutableStateFlow<be.sebo.besoplayer.util.CurseurListe.Consigne?>(null)
+    val consigneCurseur = _consigneCurseur.asStateFlow()
+    private var numeroConsigne = 0L
+
+    private fun poserConsigneCurseur(ligne: String?, dossierQuitte: String? = null, attendListe: Boolean = false) {
+        _consigneCurseur.value = ligne?.let {
+            be.sebo.besoplayer.util.CurseurListe.Consigne(it, dossierQuitte, attendListe, ++numeroConsigne)
+        }
+    }
+
     // Map context -> lastFocusedId
     private val contextFocusMap = mutableMapOf<String, String>()
 
@@ -1675,7 +1698,7 @@ class PlayerViewModel @Inject constructor(
     private val screenFolderItems = mutableMapOf<Screen, List<PlaylistItem>>()
     private val screenPlaylist = mutableMapOf<Screen, List<PlaylistItem>>()
     private val screenFolderTitle = mutableMapOf<Screen, String>()
-    private val screenFolderStacks = mutableMapOf<Screen, List<List<PlaylistItem>>>()
+    private val screenFolderStacks = mutableMapOf<Screen, List<NiveauDossier>>()
     // Avec plusieurs comptes : vue « toutes les sources » et compte déplié de chaque section (25/11/2026)
     private val screenMergedMode = mutableMapOf<Screen, Boolean>()
     private val screenExpandedAccount = mutableMapOf<Screen, Long?>()
@@ -1733,9 +1756,79 @@ class PlayerViewModel @Inject constructor(
     // Garde-fou d'un direct resté en attente sans image (27/11/2026, util/GardeFouDirect)
     private var gardeFouDirectJob: kotlinx.coroutines.Job? = null
 
+    // Réveil de la télé (06/12/2026, util/RepriseReveil) : le direct qui jouait à la mise en veille repart quand
+    // l'appli revient à l'écran. Déclarés avant init, qui pose l'écoute de l'écran et celle du lecteur.
+    private val repriseReveil = be.sebo.besoplayer.util.RepriseReveil()
+    // Réglage « Relancer la chaîne au réveil de la télé » (Réglages > Options > Lecture, 07/12/2026), allumé par
+    // défaut ; lu sans attendre dans l'écoute de l'écran, d'où la copie tenue à jour en permanence.
+    val relanceReveilTele: StateFlow<Boolean> =
+        settingsDataStore.relanceReveilTele.stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    private val ecouteEcranTele = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> noterVeilleTele()
+                Intent.ACTION_SCREEN_ON -> noterReveilTele()
+            }
+        }
+    }
+
+    /** Une chaîne en direct (radio comprise), pas un film ni un épisode : comme le garde-fou du direct. */
+    private fun estDirect(item: PlaylistItem): Boolean = !isMovieItem(item) && !isSeriesItem(item)
+
+    private fun noterVeilleTele() {
+        if (!relanceReveilTele.value) {
+            repriseReveil.oublier()
+            Log.w("PlayerViewModel", "Veille de la télé : relance au réveil désactivée dans les réglages")
+            be.sebo.besoplayer.util.BoiteNoire.evenement("Veille de la télé : relance au réveil désactivée dans les réglages")
+            return
+        }
+        val video = _currentChannel.value
+        val direct = video?.takeIf { estDirect(it) }
+        val enCours = direct?.takeIf { _videoEnCours.value }?.id
+        val retenu = repriseReveil.veille(enCours, video?.id, android.os.SystemClock.elapsedRealtime())
+        val texte = if (retenu != null && direct != null) "Veille de la télé pendant « ${direct.title} » : relance au réveil"
+            else "Veille de la télé : aucun direct à reprendre"
+        Log.w("PlayerViewModel", texte)
+        be.sebo.besoplayer.util.BoiteNoire.evenement(texte)
+    }
+
+    private fun noterReveilTele() {
+        repriseReveil.reveil(android.os.SystemClock.elapsedRealtime())
+        val retenu = repriseReveil.retenu
+        if (retenu != null) {
+            Log.w("PlayerViewModel", "Réveil de la télé, direct à reprendre : $retenu (appli à l'écran : ${_appliVisible.value})")
+            be.sebo.besoplayer.util.BoiteNoire.evenement("Réveil de la télé : relance dès que l'appli est à l'écran")
+        }
+        if (_appliVisible.value) relancerApresReveil()
+    }
+
+    /** Télé réveillée et appli à l'écran : le direct retenu à la veille repart, une seule fois (util/RepriseReveil). */
+    private fun relancerApresReveil() {
+        if (!isTvDevice) return
+        // Réglage éteint entre la veille et le retour dans l'appli : rien ne repart
+        if (!relanceReveilTele.value) { repriseReveil.oublier(); return }
+        val video = _currentChannel.value
+        val id = repriseReveil.aRelancer(video?.id, _videoEnCours.value, android.os.SystemClock.elapsedRealtime()) ?: return
+        if (video == null || video.id != id) return
+        Log.w("PlayerViewModel", "Réveil de la télé : je relance ${video.title}")
+        be.sebo.besoplayer.util.BoiteNoire.evenement("Réveil de la télé : je relance « ${video.title} »")
+        currentRetryCount = 0
+        retryJob?.cancel()
+        // Même chemin que le garde-fou du direct : nouveau lien demandé au serveur, écran laissé tel quel
+        startPlayback(video, isRetry = true, forceFullscreen = !_isSplitMode.value)
+    }
+
     private fun majVideoEnCours() {
         val etat = player.playbackState
+        val avant = _videoEnCours.value
         _videoEnCours.value = player.playWhenReady && (etat == Player.STATE_READY || etat == Player.STATE_BUFFERING)
+        // Réveil de la télé : un direct qui cesse de jouer juste avant l'écran éteint compte comme regardé à la veille
+        // (l'arrêt envoyé par la télé peut précéder l'annonce de l'écran éteint)
+        if (isTvDevice && avant && !_videoEnCours.value) {
+            _currentChannel.value?.takeIf { estDirect(it) }?.let {
+                repriseReveil.directInterrompu(it.id, android.os.SystemClock.elapsedRealtime())
+            }
+        }
         // Boîte noire de la télé (util/BoiteNoire, 28/11/2026)
         be.sebo.besoplayer.util.BoiteNoire.etatLecture = when {
             etat == Player.STATE_READY && player.playWhenReady -> "lit"
@@ -2362,6 +2455,20 @@ class PlayerViewModel @Inject constructor(
             IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
             ContextCompat.RECEIVER_EXPORTED
         )
+
+        // Réveil de la télé (06/12/2026, util/RepriseReveil) : écran éteint = mise en veille, écran rallumé = réveil.
+        // Annonces du système, reçues tant que l'appli vit (elle reste en mémoire pendant la veille : 6 et 12 h vues).
+        if (isTvDevice) {
+            ContextCompat.registerReceiver(
+                context,
+                ecouteEcranTele,
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                    addAction(Intent.ACTION_SCREEN_ON)
+                },
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
 
         // Initialize Cast safely (différé pour ne pas bloquer le démarrage)
         viewModelScope.launch {
@@ -3300,7 +3407,7 @@ class PlayerViewModel @Inject constructor(
             val wasInEpisodes = _isDetailsExpanded.value
             dismissMediaDetail()
             if (!wasInEpisodes) {
-                _pendingFocusId.value = getFocusForContext(_currentScreen.value.name)
+                poserConsigneCurseur(getFocusForContext(_currentScreen.value.name))
             }
             return true
         }
@@ -3365,6 +3472,11 @@ class PlayerViewModel @Inject constructor(
         if (_currentChannel.value != null) {
             if (!isMenuVisible.value) {
                 if (DeviceUtils.isTv(context) && _currentChannel.value?.let { isTvChannel(it) } == true) {
+                    // Le curseur revient sur la chaîne qui joue, même changée en plein écran (Sébastien, 06/12/2026
+                    // 22:47 : « il pourrait se rendre sur la chaîne lue directement »). Seulement dans une liste :
+                    // l'Accueil n'applique pas de consigne, elle y resterait posée. Absente de la liste ouverte : la
+                    // liste prend sa ligne habituelle (CurseurListe.cible).
+                    if (_currentScreen.value in ecransDeListe) poserConsigneCurseur(_currentChannel.value?.id)
                     // Si c'est une chaîne TV sur TV, retour au mode split
                     _isSplitMode.value = true
                     _isMenuVisible.value = true
@@ -4564,33 +4676,42 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Montre le dossier ouvert : ses lignes, son titre et la consigne du curseur (1re ligne) ENSEMBLE (06/12/2026,
+     * util/CurseurListe). Avant, le titre et la consigne partaient dès l'appui sur OK et la liste environ 1 s plus
+     * tard (réseau) : la télé posait le curseur sur la 1re ligne de l'ANCIENNE liste, puis le perdait quand elle
+     * disparaissait (détour par le menu de gauche, filmé). Pendant le chargement, le curseur reste maintenant sur le
+     * dossier ouvert ; en cas d'erreur, l'ancien titre reste (avant, le titre du dossier restait sur l'ancienne liste).
+     */
+    private fun montrerDossier(folder: PlaylistItem, lignes: List<PlaylistItem>) {
+        _currentFolderItems.value = lignes
+        _currentFolderTitle.value = folder.title
+        poserConsigneCurseur(be.sebo.besoplayer.util.CurseurListe.PREMIERE_LIGNE, dossierQuitte = folder.id, attendListe = true)
+        _isInsideFolder.value = true
+    }
+
     private fun enterFolder(folder: PlaylistItem) {
         saveFocusForContext(_currentScreen.value.name, folder.id)
         folderFocusStack.push(folder.id)
-        _pendingFocusId.value = "first_item"
-        _currentFolderTitle.value = folder.title
 
         viewModelScope.launch {
             var travail: Long? = null
             try {
                 if (folder.id == "folder_internal_category_favs") {
-                    if (_isInsideFolder.value) { folderItemsStack.push(_currentFolderItems.value) }
-                    _currentFolderItems.value = getFavoritesForCategory(currentScreen.value, filteredFavoritesList.value)
-                    _isInsideFolder.value = true
+                    if (_isInsideFolder.value) { empilerDossierCourant() }
+                    montrerDossier(folder, getFavoritesForCategory(currentScreen.value, filteredFavoritesList.value))
                     return@launch
                 }
 
                 if (folder.id == "folder_internal_category_history") {
-                    if (_isInsideFolder.value) { folderItemsStack.push(_currentFolderItems.value) }
-                    _currentFolderItems.value = getHistoryForCategory(currentScreen.value, _history.value)
-                    _isInsideFolder.value = true
+                    if (_isInsideFolder.value) { empilerDossierCourant() }
+                    montrerDossier(folder, getHistoryForCategory(currentScreen.value, _history.value))
                     return@launch
                 }
 
                 if (folder.id == "folder_internal_category_downloads") {
-                    if (_isInsideFolder.value) { folderItemsStack.push(_currentFolderItems.value) }
-                    _currentFolderItems.value = getDownloadedForCategory(currentScreen.value, _downloads.value)
-                    _isInsideFolder.value = true
+                    if (_isInsideFolder.value) { empilerDossierCourant() }
+                    montrerDossier(folder, getDownloadedForCategory(currentScreen.value, _downloads.value))
                     refreshDownloads()
                     return@launch
                 }
@@ -4613,9 +4734,8 @@ class PlayerViewModel @Inject constructor(
                 
                 val cacheKey = "cache_folder_${account.id}_${folder.id}"
                 cacheFolderContent[cacheKey]?.let { list ->
-                    if (_isInsideFolder.value) { folderItemsStack.push(_currentFolderItems.value) }
-                    _currentFolderItems.value = list
-                    _isInsideFolder.value = true
+                    if (_isInsideFolder.value) { empilerDossierCourant() }
+                    montrerDossier(folder, list)
                     _playerState.value = PlayerUIState.Idle
                     return@launch
                 }
@@ -4643,12 +4763,11 @@ class PlayerViewModel @Inject constructor(
 
                 if (_isInsideFolder.value) {
                     if (folderItemsStack.size >= 8) folderItemsStack.removeAt(0)
-                    folderItemsStack.push(_currentFolderItems.value)
+                    empilerDossierCourant()
                 }
                 
                 cacheFolderContent[cacheKey] = listResult
-                _currentFolderItems.value = listResult
-                _isInsideFolder.value = true
+                montrerDossier(folder, listResult)
                 _playerState.value = PlayerUIState.Idle
 
             } catch (e: Exception) {
@@ -4664,7 +4783,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     private suspend fun handleM3uSeriesFolder(folder: PlaylistItem) {
-        if (_isInsideFolder.value) { folderItemsStack.push(_currentFolderItems.value) }
+        if (_isInsideFolder.value) { empilerDossierCourant() }
         val account = folder.accountId?.let { id -> _activeAccounts.value.find { it.id == id } } ?: _currentAccount.value ?: return
         
         if (cacheLive[account.id] == null && account.getAccountType() == AccountType.M3U) {
@@ -4673,11 +4792,13 @@ class PlayerViewModel @Inject constructor(
         
         val accountPlaylist = cacheLive[account.id] ?: _playlist.value
 
-        when {
+        // Lignes du dossier, montrées d'un coup avec son titre et la consigne du curseur (montrerDossier, 06/12/2026).
+        // Saison au nom illisible : les lignes affichées restent, comme avant.
+        val lignes: List<PlaylistItem>? = when {
             folder.id.startsWith("folder_m3u_series_cat_") -> {
                 val categoryName = folder.title
                 val seriesInCategory = accountPlaylist.filter { isSeriesItem(it) && it.group == categoryName }
-                _currentFolderItems.value = seriesInCategory.groupBy { parseSeriesName(it.title) }
+                seriesInCategory.groupBy { parseSeriesName(it.title) }
                     .map { (seriesName, episodes) ->
                         PlaylistItem(
                             id = "folder_m3u_series_name_${categoryName.hashCode()}_${seriesName.hashCode()}",
@@ -4706,7 +4827,7 @@ class PlayerViewModel @Inject constructor(
                             seasonNumber = season
                         )
                     }.sortedWith(compareByDescending<PlaylistItem> { TitresMedia.parseSeasonSortKey(it) }.thenByDescending { it.title })
-                _currentFolderItems.value = seasons
+                seasons
             }
             folder.id.startsWith("folder_m3u_series_season_") -> {
                 val composite = folder.group ?: ""
@@ -4715,13 +4836,14 @@ class PlayerViewModel @Inject constructor(
                     val categoryName = parts[0]
                     val seriesName = parts[1]
                     val seasonNum = folder.id.substringAfterLast("_")
-                    _currentFolderItems.value = accountPlaylist.filter {
+                    accountPlaylist.filter {
                         isSeriesItem(it) && it.group == categoryName && parseSeriesName(it.title) == seriesName && parseSeasonNumber(it.title) == seasonNum
                     }.sortedBy { it.title }.map { it.copy(accountId = account.id, plot = folder.plot, seriesTitle = seriesName, seasonNumber = seasonNum) }
-                }
+                } else null
             }
+            else -> null
         }
-        _isInsideFolder.value = true
+        montrerDossier(folder, lignes ?: _currentFolderItems.value)
     }
 
     private suspend fun loadXtreamFolderItems(account: M3UAccount, folder: PlaylistItem, type: String, user: String?, pass: String?): List<PlaylistItem> {
@@ -5081,11 +5203,13 @@ class PlayerViewModel @Inject constructor(
 
     fun backToFolders() {
         if (folderFocusStack.isNotEmpty()) {
-            _pendingFocusId.value = folderFocusStack.pop()
+            // Le curseur reviendra sur le dossier d'où l'on vient, quand la liste du parent sera à l'écran
+            poserConsigneCurseur(folderFocusStack.pop(), attendListe = true)
         }
 
         if (folderItemsStack.isNotEmpty()) {
-            val previousItems = folderItemsStack.pop()
+            val precedent = folderItemsStack.pop()
+            val previousItems = precedent.lignes
             if (previousItems.isEmpty()) {
                 _isInsideFolder.value = false
                 _currentFolderItems.value = emptyList()
@@ -5096,6 +5220,9 @@ class PlayerViewModel @Inject constructor(
                 }
             } else {
                 _currentFolderItems.value = previousItems
+                // Le titre du dossier parent revient avec ses lignes (06/12/2026) ; sur la télé, l'en-tête attend
+                // qu'elles soient à l'écran pour changer (CurseurListe.listeEnAttente)
+                _currentFolderTitle.value = precedent.titre
             }
         } else {
             _isInsideFolder.value = false
@@ -7498,6 +7625,12 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    fun setRelanceReveilTele(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setRelanceReveilTele(enabled)
+        }
+    }
+
     fun setAutoPlayNext(enabled: Boolean) {
         viewModelScope.launch {
             settingsDataStore.setAutoPlayNext(enabled)
@@ -7785,10 +7918,16 @@ class PlayerViewModel @Inject constructor(
         try {
             context.unregisterReceiver(downloadReceiver)
         } catch (e: Exception) {}
+        if (isTvDevice) {
+            try {
+                context.unregisterReceiver(ecouteEcranTele)
+            } catch (e: Exception) {}
+        }
     }
 
-    fun clearPendingFocus() {
-        _pendingFocusId.value = null
+    /** La consigne n° [numero] est appliquée (ou abandonnée) : on l'efface, sauf si une plus récente l'a remplacée. */
+    fun consigneCurseurFaite(numero: Long) {
+        if (_consigneCurseur.value?.numero == numero) _consigneCurseur.value = null
     }
 }
 

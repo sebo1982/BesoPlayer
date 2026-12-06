@@ -99,6 +99,22 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
     val rootFocusRequester = remember { FocusRequester() }
     val sidebarFocusRequester = remember { FocusRequester() }
     val contentFocusRequester = remember { FocusRequester() }
+
+    // Position de la liste (et ses groupes ouverts) gardée pendant que la vidéo occupe tout l'écran, comme sur le
+    // téléphone depuis le 25/11/2026. Sébastien, 06/12/2026 22:47 : « lors de la lecture d'une chaîne, j'appuie sur
+    // retour, il repasse d'abord par le premier item avant de se rendre sur le nom de la chaîne ». Filmé sur M6 HD :
+    // le menu et la liste sont effacés en plein écran, puis recréés au Retour, la liste en haut (TF1 HD) pendant
+    // 0,37 s, puis 2 sauts jusqu'à M6 HD. Maintenant la liste revient telle qu'elle était, la chaîne déjà à sa place.
+    // Une mémoire par section ; une seule clé pour tous les dossiers d'une section : sur la télé, la liste doit
+    // survivre à l'ouverture d'un dossier (le curseur reste sur le dossier pendant le chargement, util/CurseurListe).
+    val etatsDesListes = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    // Changer de section oublie la position de celle qu'on quitte : y revenir par le menu se passe comme avant (son
+    // contenu a pu changer entre-temps, recherche générale ou autre compte). Seul le retour d'une vidéo la retrouve.
+    val sectionQuittee = remember { object { var nom: String? = null } }
+    LaunchedEffect(currentScreen) {
+        sectionQuittee.nom?.takeIf { it != currentScreen.name }?.let { etatsDesListes.removeState(it) }
+        sectionQuittee.nom = currentScreen.name
+    }
     // Une cible par entrée du menu de gauche, et l'état du focus dans le contenu (PassageCurseur, 21/11/2026)
     val menuFocusRequesters = remember { be.sebo.besoplayer.util.PassageCurseur.ENTREES.associateWith { FocusRequester() } }
     val focusContenu = remember { be.sebo.besoplayer.util.EtatFocus() }
@@ -276,44 +292,47 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
         }
     }
 
-    // Ramène un curseur perdu (sur la racine invisible) : d'abord l'entrée ouverte du menu, toujours affichée
-    // avec le menu, puis un vrai déplacement vers la droite pour entrer dans le contenu. S'il n'y entre pas,
-    // il reste visible sur le menu.
+    // Ramène un curseur perdu (sur la racine invisible, menus affichés) DIRECTEMENT dans le contenu : la règle
+    // d'entrée de l'écran choisit la bonne ligne. Sébastien, 06/12/2026 : « il passe par le menu de gauche et
+    // revient sur l'item de la chaîne » ; avant, le filet passait exprès par l'entrée du menu (« Chaînes »), visible
+    // 0,2 à 0,5 s sur les films de la télé. Le menu ne sert plus que si le contenu ne prend pas le curseur. Une
+    // liste qui attend sa nouvelle liste (consigne d'un dossier, util/CurseurListe) le retient au plus 2 s : on
+    // patiente avec elle ; sinon 0,8 s, le temps qu'une liste fasse défiler la ligne visée jusqu'à l'écran.
     fun ramenerCurseur() {
         scope.launch {
             kotlinx.coroutines.delay(50)
             // Fiche ou recherche par-dessus : c'est elle qui a le curseur, pas le menu caché dessous
             if (ficheParDessus()) return@launch
-            val entree = menuFocusRequesters[entreeMenu.retour(currentScreen)]
-            try { entree?.requestFocus() } catch (_: Exception) { return@launch }
-            kotlinx.coroutines.delay(80)
-            try { contentFocusRequester.requestFocus() } catch (_: Exception) {}
-            kotlinx.coroutines.delay(150)
-            if (!focusContenu.actif) {
-                try { entree?.requestFocus() } catch (_: Exception) {}
+            val attente = viewModel.consigneCurseur.value?.attendListe == true
+            val pris = be.sebo.besoplayer.util.PassageCurseur.insister(
+                aLeFocus = { focusContenu.actif || entreeMenu.ecran != null || ficheParDessus() },
+                demander = { contentFocusRequester.requestFocus() },
+                essais = if (attente) 22 else 8
+            )
+            if (!pris) {
+                Log.w("TV", "Curseur : le contenu ne l'a pas pris, il va sur le menu")
+                try { menuFocusRequesters[entreeMenu.retour(currentScreen)]?.requestFocus() } catch (_: Exception) {}
             }
         }
     }
 
     // Filet de sécurité : curseur dans le contenu mais sur aucun élément visible (pas de position à l'écran)
-    // pendant une demi-seconde : retour sur l'entrée ouverte du menu, où il se voit toujours.
+    // pendant une demi-seconde : nouvel essai, puis l'entrée ouverte du menu, où il se voit toujours.
     val surveillanceCurseur = remember { object { var job: kotlinx.coroutines.Job? = null } }
     fun surveillerCurseurVisible() {
         if (surveillanceCurseur.job?.isActive == true) return
         surveillanceCurseur.job = scope.launch {
             kotlinx.coroutines.delay(500)
             if (focusContenu.actif && !focusContenu.visible) {
-                // Un nouvel essai par la règle d'entrée de l'écran, puis le menu s'il le faut
-                // (en repassant par le menu : une demande à un écran qui croit déjà avoir le curseur ne fait rien)
+                // Nouvel essai SANS passer par le menu (06/12/2026) : la racine, invisible, dont le filet
+                // ramenerCurseur redemande le contenu (une demande à un écran qui croit déjà avoir le curseur ne
+                // ferait rien). Avant, l'entrée du menu s'allumait au passage.
                 Log.w("TV", "Curseur : dans le contenu sans élément visible, nouvel essai")
-                val entree = menuFocusRequesters[entreeMenu.retour(currentScreen)]
-                try { entree?.requestFocus() } catch (_: Exception) {}
-                kotlinx.coroutines.delay(80)
-                try { contentFocusRequester.requestFocus() } catch (_: Exception) {}
-                kotlinx.coroutines.delay(500)
+                try { rootFocusRequester.requestFocus() } catch (_: Exception) {}
+                kotlinx.coroutines.delay(1_000)
                 if (focusContenu.actif && !focusContenu.visible) {
                     Log.w("TV", "Curseur : toujours invisible, retour au menu")
-                    try { entree?.requestFocus() } catch (_: Exception) {}
+                    try { menuFocusRequesters[entreeMenu.retour(currentScreen)]?.requestFocus() } catch (_: Exception) {}
                 }
             }
         }
@@ -673,63 +692,32 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                 } else false
             }
 
-        // 2. Interface TV : Menu Complet
-        if (isSplitMode) {
-            // Mode Split : Menu complet à gauche (500.dp). Vidéo derrière (05/12/2026) : plus de fond noir opaque, le menu
-            // de gauche et l'écran ouvert posent leurs fonds discrets (fondMenuGauche, fondContenu) ; sinon comme avant.
+        // 2. Interface TV : menu de gauche et écran ouvert, en UN SEUL exemplaire (06/12/2026). Avant, deux branches
+        // (écran scindé d'une chaîne en direct, menu normal) avaient chacune leur menu et leur écran : lancer une chaîne
+        // depuis la liste détruisait la liste avec le curseur dedans ; il retombait sur la racine, passait par
+        // « Chaînes » dans le menu, puis finissait sur la flèche de retour de l'en-tête (filmé sur la Bravia, util/
+        // CurseurListe). Maintenant seule la mise en page change : la liste, sa position et le curseur restent.
+        if (isSplitMode || (isMenuVisible && isMenuContentVisible)) {
+            val scinde = isSplitMode
             Box(
-                modifier = Modifier
-                    .width(LARGEUR_MENU_SCINDE)
-                    .fillMaxHeight()
-                    .background(if (videoDerriere) Color.Transparent else Color.Black)
-            ) {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    // Sidebar de navigation (règle d'entrée : retour direct sur la bonne entrée)
-                    Box(modifier = Modifier.fillMaxHeight().then(fondMenuGauche).then(retourMenu)) {
-                        TvNavigationRail(
-                            viewModel = viewModel,
-                            sidebarFocusRequester = sidebarFocusRequester,
-                            contentFocusRequester = contentFocusRequester,
-                            menuFocusRequesters = menuFocusRequesters,
-                            focusContenu = focusContenu,
-                            entreeFocalisee = entreeMenu
-                        )
-                    }
-
-                    // Contenu principal (fiche ou recherche par-dessus : il refuse le curseur, 22/11/2026)
-                    Box(modifier = Modifier
+                modifier = if (scinde) {
+                    // Écran scindé : menu complet à gauche (500 dp). Vidéo derrière (05/12/2026) : pas de fond noir
+                    // opaque, le menu de gauche et l'écran ouvert posent leurs fonds discrets (fondMenuGauche, fondContenu)
+                    Modifier
+                        .width(LARGEUR_MENU_SCINDE)
+                        .fillMaxHeight()
+                        .background(if (videoDerriere) Color.Transparent else Color.Black)
+                } else {
+                    // Menu normal semi-transparent sur tout l'écran (avant : une Surface de la même couleur). Film ou
+                    // épisode en pause derrière (05/12/2026) : les mêmes fonds discrets qu'en direct, plus sombres à
+                    // droite sous l'aperçu (ListeSurVideo.degradeTele)
+                    Modifier
                         .fillMaxSize()
-                        .then(fondContenu(ecranScinde = true))
-                        .padding(PaddingValues(start = 0.dp, top = 8.dp, bottom = 8.dp, end = 8.dp))
-                        .focusProperties { if (isGlobalSearchOpen || selectedMediaDetail != null) onEnter = { refuserSousLaFiche("contenu") } }
-                        .then(suiviFocusContenu)
-                    ) {
-                        TvMenuContent(
-                            currentScreen = currentScreen,
-                            viewModel = viewModel,
-                            contentFocusRequester = contentFocusRequester,
-                            showAddRadioDialog = { showAddRadioDialog = true },
-                            filePickerLauncher = filePickerLauncher,
-                            radioToEdit = { radioToEdit = it },
-                            groupToDelete = { groupToDelete = it },
-                            itemWithOptions = { itemWithOptions = it },
-                            isSplitMode = true,
-                            surVideo = videoDerriere,
-                            onFenetre = { fenetreEcran = it }
-                        )
-                    }
+                        .background(if (videoDerriere) Color.Transparent else Color.Black.copy(alpha = 0.8f))
                 }
-            }
-        } else if (isMenuVisible && isMenuContentVisible) {
-            // Mode Normal : Menu complet semi-transparent sur tout l'écran. Film ou épisode en pause derrière
-            // (05/12/2026) : plus de voile uniforme à 80 % sous une liste à 95 %, les mêmes fonds discrets qu'en direct,
-            // plus sombres à droite sous l'aperçu (ListeSurVideo.degradeTele) ; sinon comme avant.
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = if (videoDerriere) Color.Transparent else Color.Black.copy(alpha = 0.8f)
             ) {
                 Row(modifier = Modifier.fillMaxSize()) {
-                    // Sidebar de navigation
+                    // Menu de gauche
                     Box(modifier = Modifier
                         .fillMaxHeight()
                         .then(fondMenuGauche)
@@ -752,11 +740,14 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                         )
                     }
 
-                    // Contenu principal
+                    // Écran ouvert
                     Box(modifier = Modifier
                         .fillMaxSize()
-                        .then(fondContenu(ecranScinde = false))
-                        .padding(16.dp)
+                        .then(fondContenu(ecranScinde = scinde))
+                        .padding(
+                            if (scinde) PaddingValues(start = 0.dp, top = 8.dp, bottom = 8.dp, end = 8.dp)
+                            else PaddingValues(16.dp)
+                        )
                         // Bloque seulement (recherche ou fiche ouverte) : « canFocus = vrai » ici rendait le cadre
                         // de l'écran enfant lui-même sélectionnable, à la place de ses éléments (curseur invisible,
                         // 21/11/2026 : les propriétés d'un parent s'appliquent après celles du focusGroup de l'enfant).
@@ -774,15 +765,17 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                             currentScreen = currentScreen,
                             viewModel = viewModel,
                             contentFocusRequester = contentFocusRequester,
-                            sidebarFocusRequester = sidebarFocusRequester,
+                            // Écran scindé : les écrans ne visaient pas « Accueil » à gauche, comme avant
+                            sidebarFocusRequester = if (scinde) null else sidebarFocusRequester,
                             showAddRadioDialog = { showAddRadioDialog = true },
                             filePickerLauncher = filePickerLauncher,
                             radioToEdit = { radioToEdit = it },
                             groupToDelete = { groupToDelete = it },
                             itemWithOptions = { itemWithOptions = it },
-                            isSplitMode = false,
+                            isSplitMode = scinde,
                             surVideo = videoDerriere,
-                            onFenetre = { fenetreEcran = it }
+                            onFenetre = { fenetreEcran = it },
+                            etatsDesListes = etatsDesListes
                         )
                     }
                 }
@@ -1361,7 +1354,9 @@ fun TvMenuContent(
     // Une vidéo est derrière les menus : la liste, l'Accueil et le Guide prennent leur allure discrète (05/12/2026)
     surVideo: Boolean = false,
     // Une fenêtre de la liste, de l'Accueil ou du Guide est ouverte : les menus ne s'effacent pas dessous
-    onFenetre: (Boolean) -> Unit = {}
+    onFenetre: (Boolean) -> Unit = {},
+    // Mémoire des listes pendant le plein écran (MainPlayerScreenTv, 06/12/2026 22:47) ; absente : comme avant
+    etatsDesListes: androidx.compose.runtime.saveable.SaveableStateHolder? = null
 ) {
     val upcomingEpg by viewModel.upcomingEpg.collectAsStateWithLifecycle()
     val isInsideFolder by viewModel.isInsideFolder.collectAsStateWithLifecycle()
@@ -1405,6 +1400,8 @@ fun TvMenuContent(
                 }
             }
 
+            // La liste retrouve sa position au retour d'une vidéo en plein écran (etatsDesListes, 06/12/2026 22:47)
+            val liste: @Composable () -> Unit = {
             ChannelListScreen(
                 viewModel = viewModel,
                 channels = channels,
@@ -1456,6 +1453,8 @@ fun TvMenuContent(
                 onClose = { viewModel.hideMenu() },
                 modifier = Modifier.focusRequester(contentFocusRequester)
             )
+            }
+            if (etatsDesListes != null) etatsDesListes.SaveableStateProvider(currentScreen.name) { liste() } else liste()
         }
         Screen.ACCOUNTS -> {
             AccountMenuScreen(

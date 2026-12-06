@@ -52,6 +52,8 @@ class SettingsDataStore(private val context: Context) {
         // Propre à chaque appareil (27/11/2026) : volontairement absent de reglagesPortables et des sauvegardes,
         // pour pouvoir couper la fenêtre sur la télé et la garder sur le téléphone.
         val SHOW_CRASH_REPORT_ON_STARTUP = booleanPreferencesKey("show_crash_report_on_startup")
+        // Propre à la télé (07/12/2026), comme le rapport ci-dessus : absent de reglagesPortables et des sauvegardes.
+        val RELANCE_REVEIL_TELE = booleanPreferencesKey("relance_reveil_tele")
     }
 
     val pinnedHomeFolders: Flow<Set<String>> = context.dataStore.data.map { prefs ->
@@ -180,6 +182,18 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setShowCrashReportOnStartup(enabled: Boolean) {
         context.dataStore.edit { it[SHOW_CRASH_REPORT_ON_STARTUP] = enabled }
+    }
+
+    /**
+     * « Relancer la chaîne au réveil de la télé » (07/12/2026, util/RepriseReveil) : la chaîne en direct qui jouait à
+     * la mise en veille repart quand BesoPlayer revient à l'écran. Activé par défaut, comme depuis le 06/12.
+     */
+    val relanceReveilTele: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[RELANCE_REVEIL_TELE] ?: true
+    }
+
+    suspend fun setRelanceReveilTele(enabled: Boolean) {
+        context.dataStore.edit { it[RELANCE_REVEIL_TELE] = enabled }
     }
 
     val autoPlayNext: Flow<Boolean> = context.dataStore.data.map { prefs ->

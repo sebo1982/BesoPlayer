@@ -1,5 +1,6 @@
 package be.sebo.besoplayer.ui.screens
 
+import android.util.Log
 import androidx.activity.compose.BackHandler
 
 import androidx.compose.animation.core.LinearEasing
@@ -56,6 +57,7 @@ import be.sebo.besoplayer.ui.WatchStatus
 import be.sebo.besoplayer.ui.getWatchStatus
 import be.sebo.besoplayer.ui.getSeriesWatchStatus
 import be.sebo.besoplayer.viewmodel.MediaDetail
+import be.sebo.besoplayer.util.CurseurListe
 import be.sebo.besoplayer.util.DeviceUtils
 import be.sebo.besoplayer.util.Identifiants
 import be.sebo.besoplayer.util.MarquageVu
@@ -124,7 +126,8 @@ fun ChannelListScreen(
     val isTv = remember { DeviceUtils.isTv(context) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    val pendingFocusId by viewModel.pendingFocusId.collectAsStateWithLifecycle()
+    // Consigne du curseur (ouverture d'un dossier, retour au parent, fiche refermée), util/CurseurListe, 06/12/2026
+    val consigne by viewModel.consigneCurseur.collectAsStateWithLifecycle()
     val isWorkInProgress by viewModel.isWorkInProgress.collectAsStateWithLifecycle()
     
     // Chaque ligne de la liste a son identifiant pour clé : un doublon ferait planter l'écran (19/11/2026)
@@ -171,13 +174,19 @@ fun ChannelListScreen(
         onSearchQueryChange("")
     }
 
+    // Recherche fermée : le curseur revient dans la liste. SEULEMENT quand elle vient d'être fermée (06/12/2026) :
+    // à la création de la liste (retour d'un plein écran), cette demande arrivait après la règle d'entrée et faisait
+    // glisser le curseur de la chaîne en cours sur la ligne du dessous (filmé : TF1 HD -> TÉLÉFILMS).
+    val rechercheEtaitOuverte = remember { object { var oui = isSearchExpanded } }
     LaunchedEffect(isSearchExpanded) {
+        val vientDeFermer = rechercheEtaitOuverte.oui && !isSearchExpanded
+        rechercheEtaitOuverte.oui = isSearchExpanded
         if (isSearchExpanded) {
             searchFocusRequester.requestFocus()
             showSearchHistory = true
         } else {
             showSearchHistory = false
-            if (isTv) {
+            if (isTv && vientDeFermer) {
                 // Petite temporisation pour laisser le temps à la liste de se recomposer
                 kotlinx.coroutines.delay(150)
                 try {
@@ -457,62 +466,138 @@ fun ChannelListScreen(
         return -1
     }
 
-    // Force le focus sur la liste lors de la navigation ou du changement de chaîne
-    LaunchedEffect(screenTitle, pendingFocusId, currentChannel?.id) {
-        if (isTv && channels.isNotEmpty() && searchQuery.isEmpty()) {
-            scope.launch {
-                // Attendre que la liste soit prête et rendue
-                kotlinx.coroutines.delay(200)
-                
-                val targetFocusId = pendingFocusId 
-                    ?: viewModel.getFocusForContext(screenTitle) 
-                    ?: currentChannel?.id
-                
-                if (targetFocusId == "first_item") {
-                    listState.scrollToItem(0)
-                    kotlinx.coroutines.delay(100)
-                    try { listFocusRequester.requestFocus() } catch (_: Exception) {}
-                    viewModel.clearPendingFocus()
-                } else if (targetFocusId == "back_button") {
-                    // Ne pas forcer le focus ici, laisser l'utilisateur décider
-                    viewModel.clearPendingFocus()
-                } else if (targetFocusId != null) {
-                    val isSearching = searchQuery.isNotBlank() && isSearchExpanded
-                    val isInsideFolderOrSearching = onBackToFolders != null || isSearching
-                    val flatList = elementsHorsDossiers
+    // ── Curseur de la télé dans la liste (Sébastien, 06/12/2026 : « Lors d'un chargement de liste, il passe par un
+    // autre item avant de revenir sur le 1er… il passe par le menu de gauche et revient sur l'item de la chaîne »).
+    // Avant : un seul LaunchedEffect sur le titre, la consigne et la chaîne, 300 ms plus tard, qui posait la consigne
+    // « 1re ligne » sur l'ANCIENNE liste (le titre arrivait avant les lignes) et faisait remonter la ligne visée en
+    // haut de l'écran à chaque chaîne lancée. Règles pures et cas filmés : util/CurseurListe.
 
-                    val lazyIdx = findAndPrepareLazyColumnIndex(
-                        targetId = targetFocusId,
-                        folders = folders,
-                        groupedChannels = groupedChannels,
-                        expandedGroups = expandedGroups,
-                        isInsideFolderOrSearching = isInsideFolderOrSearching,
-                        flatChannels = flatList
-                    )
-                    
-                    if (lazyIdx >= 0) {
-                        listState.scrollToItem(lazyIdx)
-                        kotlinx.coroutines.delay(100)
-                        localFocusTargetId = targetFocusId
-                    } else {
-                        val firstIndex = channels.indexOfFirst { !it.id.startsWith("folder_internal_category_") }
-                        val idx = if (firstIndex >= 0) firstIndex else 0
-                        listState.scrollToItem(idx)
-                        try { listFocusRequester.requestFocus() } catch (_: Exception) {}
-                    }
-                    viewModel.clearPendingFocus()
-                } else {
-                    // Logique par défaut : premier élément non-système
-                    val firstContentIndex = channels.indexOfFirst { !it.id.startsWith("folder_internal_category_") }
-                    val index = if (firstContentIndex >= 0) firstContentIndex else 0
-                    listState.scrollToItem(index)
-                    kotlinx.coroutines.delay(100)
-                    try { listFocusRequester.requestFocus() } catch (_: Exception) {}
+    /** Identifiants des lignes affichées, dans l'ordre de l'écran (comme la liste les dessine plus bas). */
+    fun lignesAffichees(): List<String> {
+        val isSearching = searchQuery.isNotBlank() && isSearchExpanded
+        val lignes = ArrayList<String>(folders.size + elementsHorsDossiers.size)
+        folders.forEach { lignes.add(it.id) }
+        if (groupedChannels.isNotEmpty()) {
+            if (onBackToFolders != null || isSearching) {
+                elementsHorsDossiers.forEach { lignes.add(it.id) }
+            } else {
+                groupedChannels.forEach { (groupe, elements) ->
+                    lignes.add("group_$groupe")
+                    if (expandedGroups[groupe] == true) elements.forEach { lignes.add(it.id) }
                 }
             }
         }
+        return lignes
     }
-    
+
+    /** La ligne [id] existe dans cette liste (dossier, élément, même dans un groupe fermé, ou en-tête de groupe). */
+    fun existeLigne(id: String): Boolean =
+        folders.any { it.id == id } || channels.any { it.id == id } ||
+            (id.startsWith("group_") && groupedChannels.containsKey(id.removePrefix("group_")))
+
+    /** Ligne d'entrée du curseur : la consigne, sinon la ligne retenue, la chaîne en cours, la 1re ligne. */
+    fun ligneDEntree(consigneLigne: String?, lignes: List<String> = lignesAffichees()): String? =
+        CurseurListe.cible(
+            consigne = consigneLigne,
+            retenue = viewModel.getFocusForContext(screenTitle),
+            enCours = currentChannel?.id,
+            premiere = lignes.firstOrNull() ?: folders.firstOrNull()?.id ?: channels.firstOrNull()?.id,
+            existe = { existeLigne(it) }
+        )
+
+    /**
+     * Pose le curseur DIRECTEMENT sur la ligne [id]. Si elle n'est pas entièrement à l'écran, la liste y saute d'abord,
+     * sans glisser (filmé le 06/12 : la nouvelle liste d'un dossier gardait l'ancienne position, la 1re ligne coupée en
+     * haut, et glissait ensuite sous le curseur) ; puis la ligne est demandée. Aucune autre ligne ne le prend entre-temps.
+     */
+    suspend fun poserSurLigne(id: String) {
+        val isSearching = searchQuery.isNotBlank() && isSearchExpanded
+        val index = findAndPrepareLazyColumnIndex(
+            targetId = id,
+            folders = folders,
+            groupedChannels = groupedChannels,
+            expandedGroups = expandedGroups,
+            isInsideFolderOrSearching = onBackToFolders != null || isSearching,
+            flatChannels = elementsHorsDossiers
+        )
+        if (index >= 0) {
+            // Liste qui vient d'être recréée (retour d'un plein écran, 06/12/2026 22:47) : elle n'est mesurée qu'à la
+            // fin de l'image en cours. Avant, elle paraissait vide ici et sautait, alors qu'elle montrait déjà la ligne.
+            if (listState.layoutInfo.visibleItemsInfo.isEmpty()) androidx.compose.runtime.withFrameNanos { }
+            val info = listState.layoutInfo
+            val dessinees = info.visibleItemsInfo.map { Triple(it.index, it.offset, it.size) }
+            if (!CurseurListe.entierementVisible(index, dessinees, info.viewportStartOffset, info.viewportEndOffset)) {
+                // Directement au tiers de la liste, là où la télé l'amène quand la ligne prend le curseur : avant, la
+                // ligne arrivait en haut puis glissait encore (filmé sur M6 HD, 2 mouvements)
+                listState.scrollToItem(index, if (isTv) CurseurListe.decalagePivot(info.viewportSize.height) else 0)
+            }
+        }
+        if (memoireListe.restaurer(id) { it.demander() }) return
+        repeat(2) { androidx.compose.runtime.withFrameNanos { } }
+        if (memoireListe.restaurer(id) { it.demander() }) return
+        // Filet : la ligne demandera le curseur elle-même dès qu'elle sera affichée
+        localFocusTargetId = null
+        androidx.compose.runtime.withFrameNanos { }
+        localFocusTargetId = id
+    }
+
+    // Versions à jour pour les effets qui attendent (sinon ils liraient la liste du moment où ils ont démarré)
+    val ligneDEntreeActuelle by androidx.compose.runtime.rememberUpdatedState<(String?) -> String?> { ligneDEntree(it) }
+    val poserSurLigneActuelle by androidx.compose.runtime.rememberUpdatedState<suspend (String) -> Unit> { poserSurLigne(it) }
+
+    // L'écran (une de ses lignes ou de ses boutons) a-t-il le curseur ? Et la dernière flèche appuyée dedans.
+    val curseurEcran = remember { object { var actif = false; var derniereFleche = 0L } }
+
+    // Ce que l'en-tête montre (titre, nombre de lignes) : gardé tant que la liste qu'il annonce n'est pas à l'écran
+    // (télé, CurseurListe.listeEnAttente, 06/12/2026 22:47)
+    val enTete = remember { object { var titre = screenTitle; var nombre = channels.size } }
+
+    // Consigne du ViewModel (ouverture d'un dossier, retour au dossier parent, fiche refermée), appliquée UNE fois,
+    // quand la liste qu'elle vise est vraiment à l'écran : relancé à chaque morceau de liste qui arrive (lignes,
+    // dossiers, groupes). Abandonnée au bout de 2 s si sa liste n'arrive pas (dossier vide).
+    val suiviConsigne = remember { object { var numero = -1L; var depuis = 0L } }
+    LaunchedEffect(consigne, folders, channels, groupedChannels) {
+        val c = consigne ?: return@LaunchedEffect
+        if (!isTv) return@LaunchedEffect
+        val maintenant = android.os.SystemClock.uptimeMillis()
+        if (suiviConsigne.numero != c.numero) {
+            suiviConsigne.numero = c.numero
+            suiviConsigne.depuis = maintenant
+        }
+        val lignes = lignesAffichees()
+        if (!CurseurListe.pretePourConsigne(c, lignes)) {
+            kotlinx.coroutines.delay((CurseurListe.ATTENTE_MAX_MS - (maintenant - suiviConsigne.depuis)).coerceAtLeast(0L))
+            Log.w("TV", "Curseur : consigne ${c.ligne} abandonnée, sa liste n'est pas arrivée")
+            viewModel.consigneCurseurFaite(c.numero)
+            return@LaunchedEffect
+        }
+        val cible = ligneDEntree(c.ligne, lignes)
+        if (cible != null) poserSurLigne(cible)
+        viewModel.consigneCurseurFaite(c.numero)
+    }
+
+    // Chaîne changée sans passer par la liste (télécommande du téléphone, chaîne suivante) : le curseur suit la
+    // chaîne en cours s'il était sur la précédente. Une chaîne lancée par OK depuis sa ligne ne bouge plus rien.
+    val chaineSuivie = remember { object { var id: String? = currentChannel?.id } }
+    LaunchedEffect(currentChannel?.id) {
+        val avant = chaineSuivie.id
+        val nouvelle = currentChannel?.id
+        chaineSuivie.id = nouvelle
+        if (!isTv || nouvelle == null || avant == null || avant == nouvelle || consigne != null) return@LaunchedEffect
+        if (curseurEcran.actif && memoireListe.derniere == avant && existeLigne(nouvelle)) poserSurLigne(nouvelle)
+    }
+
+    // Écran ouvert ou recréé (arrêt d'une vidéo, retour d'un plein écran), ou liste d'un autre écran : si personne
+    // n'a posé le curseur dans l'écran au bout de 300 ms (comme avant), il va sur la ligne d'entrée, sans faire
+    // défiler une ligne déjà à l'écran. Jamais pendant une consigne : elle s'en charge.
+    LaunchedEffect(screenTitle) {
+        if (!isTv) return@LaunchedEffect
+        kotlinx.coroutines.delay(300)
+        if (viewModel.consigneCurseur.value != null || curseurEcran.actif || searchQuery.isNotEmpty()) return@LaunchedEffect
+        val cible = ligneDEntreeActuelle(null) ?: return@LaunchedEffect
+        poserSurLigneActuelle(cible)
+    }
+
     // Règle d'entrée de la liste : la ligne retenue pour ce dossier (getFocusForContext), sinon la chaîne en cours,
     // sinon la première. 21/11/2026 (Sébastien : « il repasse toujours par le premier item avant de se rendre sur le
     // dernier ») : si la ligne est déjà à l'écran, le curseur y va TOUT DE SUITE (demande faite dans la règle même,
@@ -520,15 +605,21 @@ fun ChannelListScreen(
     // curseur où il est (cancelFocusChange) pour qu'aucun autre élément ne s'allume entre-temps (EntreeDifferee
     // borne cette attente). Posée sur le groupe de l'écran (entrée depuis le menu) ET, comme avant, sur ses enfants
     // directs (entrée dans la liste depuis l'en-tête).
-    val entreeListe: androidx.compose.ui.focus.FocusEnterExitScope.() -> Unit = {
-        val savedId = viewModel.getFocusForContext(screenTitle)
-        val activeId = currentChannel?.id
-        val targetId = when {
-            savedId != null && (folders.any { it.id == savedId } || channels.any { it.id == savedId } || (savedId.startsWith("group_") && groupedChannels.containsKey(savedId.removePrefix("group_")))) -> savedId
-            activeId != null && channels.any { it.id == activeId } -> activeId
-            else -> folders.firstOrNull()?.id ?: channels.firstOrNull()?.id
-        }
+    // 06/12/2026 : la ligne vient de CurseurListe.cible (la consigne d'abord, jamais la flèche de retour) ; une
+    // consigne qui attend sa liste retient le curseur où il est (au plus 2 s), pour qu'il n'aille pas sur une ligne
+    // de l'ancienne liste.
+    val entreeListe: androidx.compose.ui.focus.FocusEnterExitScope.() -> Unit = entree@{
         val maintenant = android.os.SystemClock.uptimeMillis()
+        val c = viewModel.consigneCurseur.value
+        val lignes = lignesAffichees()
+        if (c != null && c.attendListe && !CurseurListe.pretePourConsigne(c, lignes)) {
+            val depuis = if (suiviConsigne.numero == c.numero) suiviConsigne.depuis else maintenant
+            if (maintenant - depuis < CurseurListe.ATTENTE_MAX_MS) {
+                cancelFocusChange()
+                return@entree
+            }
+        }
+        val targetId = ligneDEntree(c?.ligne, lignes)
         val pose = targetId != null && memoireListe.restaurer(targetId) { it.demander() }
         // Attente de chargement : liste vide, ou ligne introuvable pendant qu'un chargement tourne (constaté le 21/11 à
         // l'ouverture de Films par OK : le bouton « actualiser » s'allumait 0,5 s, la liste se remplissant 1,5 s plus
@@ -561,7 +652,8 @@ fun ChannelListScreen(
                         // demande le focus même si la même cible était restée posée sans avoir été appliquée.
                         localFocusTargetId = null
                         scope.launch {
-                            if (lazyIdx >= 0) listState.scrollToItem(lazyIdx)
+                            // Au tiers de la liste, comme poserSurLigne (06/12/2026 22:47) : pas de 2e glissement
+                            if (lazyIdx >= 0) listState.scrollToItem(lazyIdx, CurseurListe.decalagePivot(listState.layoutInfo.viewportSize.height))
                             kotlinx.coroutines.delay(50)
                             localFocusTargetId = targetId
                         }
@@ -579,6 +671,16 @@ fun ChannelListScreen(
     Row(
         modifier = modifier
             .fillMaxSize()
+            // Flèches appuyées dans l'écran : la flèche de retour n'est retenue que si la personne y est allée (06/12/2026)
+            .onPreviewKeyEvent { e ->
+                if (e.type == KeyEventType.KeyDown && (e.key == Key.DirectionUp || e.key == Key.DirectionDown ||
+                        e.key == Key.DirectionLeft || e.key == Key.DirectionRight)) {
+                    curseurEcran.derniereFleche = android.os.SystemClock.uptimeMillis()
+                }
+                false
+            }
+            // L'écran a-t-il le curseur (une ligne ou un bouton) ? Lu par les effets du curseur plus haut
+            .onFocusChanged { curseurEcran.actif = it.hasFocus }
             // Règle d'entrée AVANT focusGroup : elle s'applique au groupe de l'écran (entrée depuis le menu)
             .focusProperties { if (isTv) onEnter = entreeListe }
             .focusGroup()
@@ -616,10 +718,18 @@ fun ChannelListScreen(
                     if (onBackToFolders != null) {
                         IconButton(
                             onClick = onBackToFolders,
-                            modifier = Modifier.onFocusChanged { 
+                            modifier = Modifier.onFocusChanged {
                                 if (it.isFocused) {
-                                    // Sauvegarder le fait que le focus est sur le bouton retour
-                                    viewModel.saveFocusForContext(screenTitle, "back_button")
+                                    // Retenue seulement si la personne y est allée par une flèche (06/12/2026). Filmé :
+                                    // choisie par défaut après le lancement d'une chaîne, elle devenait la position
+                                    // du dossier, et un OK remontait aux dossiers au lieu d'agir sur la chaîne.
+                                    val parGeste = CurseurListe.flecheParGeste(android.os.SystemClock.uptimeMillis(), curseurEcran.derniereFleche)
+                                    if (parGeste || !isTv) {
+                                        viewModel.saveFocusForContext(screenTitle, CurseurListe.FLECHE_RETOUR)
+                                    } else {
+                                        Log.w("TV", "Curseur : flèche de retour prise sans geste, je le remets sur la liste")
+                                        scope.launch { ligneDEntreeActuelle(null)?.let { poserSurLigneActuelle(it) } }
+                                    }
                                 }
                             }
                         ) {
@@ -627,8 +737,16 @@ fun ChannelListScreen(
                         }
                     }
                     Column {
-                        val displayTitle = if (screenTitle.isNotBlank()) screenTitle else "Chaînes"
-                        Text(text = "$displayTitle (${channels.size})", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                        // Télé : le titre change en même temps que la liste qu'il nomme, pas ~1 s avant elle
+                        // (Sébastien, 06/12/2026 22:47, CurseurListe.listeEnAttente) ; le nombre de lignes aussi. Sur la
+                        // télé seulement : la consigne n'y est consommée qu'à l'écran, elle resterait posée sur le téléphone.
+                        val enAttente = isTv && CurseurListe.listeEnAttente(consigne, lignesAffichees())
+                        val titreVoulu = if (enAttente) enTete.titre else screenTitle
+                        val nombre = if (enAttente) enTete.nombre else channels.size
+                        enTete.titre = titreVoulu
+                        enTete.nombre = nombre
+                        val displayTitle = if (titreVoulu.isNotBlank()) titreVoulu else "Chaînes"
+                        Text(text = "$displayTitle ($nombre)", style = MaterialTheme.typography.titleMedium, color = Color.White)
                         if (!statusMessage.isNullOrBlank()) {
                             Text(
                                 text = statusMessage,

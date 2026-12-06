@@ -65,10 +65,17 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import be.sebo.besoplayer.util.DeviceUtils
+import be.sebo.besoplayer.util.ReglageNombre
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
@@ -504,15 +511,30 @@ fun SettingsScreen(
                             )
                         }
                         var sliderValue by remember(lastSleepDuration) { mutableFloatStateOf(lastSleepDuration?.toFloat() ?: 0f) }
-                        Text(text = if (sliderValue == 0f) "Désactivé" else "${sliderValue.toInt()} minutes", color = Color.White, style = MaterialTheme.typography.bodyLarge)
-                        Slider(
-                            value = sliderValue,
-                            onValueChange = { sliderValue = it },
-                            onValueChangeFinished = { viewModel.setSleepTimer(if (sliderValue < 5f) null else sliderValue.toInt()) },
-                            valueRange = 0f..120f,
-                            steps = 23,
-                            colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary, activeTrackColor = MaterialTheme.colorScheme.primary)
-                        )
+                        if (isTv) {
+                            // Télé (07/12/2026) : le curseur glissant prenait aussi haut et bas (bloqué sur la ligne,
+                            // et chaque appui sur bas raccourcissait la minuterie de 5 min et la relançait)
+                            ReglageNombreTv(
+                                titre = "Durée",
+                                valeurTexte = if (sliderValue == 0f) "Désactivé" else "${sliderValue.toInt()} minutes",
+                                valeur = sliderValue.toInt(),
+                                min = 0,
+                                max = 120,
+                                pas = 5,
+                                onChange = { sliderValue = it.toFloat() },
+                                onFini = { viewModel.setSleepTimer(if (sliderValue < 5f) null else sliderValue.toInt()) }
+                            )
+                        } else {
+                            Text(text = if (sliderValue == 0f) "Désactivé" else "${sliderValue.toInt()} minutes", color = Color.White, style = MaterialTheme.typography.bodyLarge)
+                            Slider(
+                                value = sliderValue,
+                                onValueChange = { sliderValue = it },
+                                onValueChangeFinished = { viewModel.setSleepTimer(if (sliderValue < 5f) null else sliderValue.toInt()) },
+                                valueRange = 0f..120f,
+                                steps = 23,
+                                colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary, activeTrackColor = MaterialTheme.colorScheme.primary)
+                            )
+                        }
                     }
                 }
             }
@@ -589,47 +611,68 @@ fun SettingsScreen(
 
                                 HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
 
-                                val autoSkipIntros by viewModel.autoSkipIntros.collectAsStateWithLifecycle(false)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().clickable { viewModel.setAutoSkipIntros(!autoSkipIntros) }.padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Switch(checked = autoSkipIntros, onCheckedChange = { viewModel.setAutoSkipIntros(it) })
-                                    Spacer(Modifier.width(12.dp))
-                                    Column {
-                                        Text("Passer automatiquement les intros", color = Color.White)
-                                        Text("S'applique si la durée est mémorisée pour la série", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
-                                    }
+                                // Télé seulement (07/12/2026, util/RepriseReveil) : la chaîne qui jouait à la mise en
+                                // veille repart quand BesoPlayer revient à l'écran. Le téléphone n'a pas cette reprise.
+                                if (isTv) {
+                                    val relanceReveil by viewModel.relanceReveilTele.collectAsStateWithLifecycle()
+                                    LigneInterrupteur(
+                                        titre = "Relancer la chaîne au réveil de la télé",
+                                        detail = "Si une chaîne jouait quand la télé s'est mise en veille",
+                                        coche = relanceReveil,
+                                        isTv = isTv,
+                                        onChange = { viewModel.setRelanceReveilTele(it) }
+                                    )
+
+                                    HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
                                 }
+
+                                val autoSkipIntros by viewModel.autoSkipIntros.collectAsStateWithLifecycle(false)
+                                LigneInterrupteur(
+                                    titre = "Passer automatiquement les intros",
+                                    detail = "S'applique si la durée est mémorisée pour la série",
+                                    coche = autoSkipIntros,
+                                    isTv = isTv,
+                                    onChange = { viewModel.setAutoSkipIntros(it) }
+                                )
 
                                 HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
 
                                 val autoPlayNext by viewModel.autoPlayNext.collectAsStateWithLifecycle(false)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().clickable { viewModel.setAutoPlayNext(!autoPlayNext) }.padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Switch(checked = autoPlayNext, onCheckedChange = { viewModel.setAutoPlayNext(it) })
-                                    Spacer(Modifier.width(12.dp))
-                                    Column {
-                                        Text("Lire automatiquement l'épisode suivant", color = Color.White)
-                                        Text("Enchaîne les épisodes d'une même saison", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
-                                    }
-                                }
+                                LigneInterrupteur(
+                                    titre = "Lire automatiquement l'épisode suivant",
+                                    detail = "Enchaîne les épisodes d'une même saison",
+                                    coche = autoPlayNext,
+                                    isTv = isTv,
+                                    onChange = { viewModel.setAutoPlayNext(it) }
+                                )
 
                                 if (autoPlayNext) {
                                     HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
-                                    
+
                                     val limit by viewModel.consecutiveEpisodesCountLimit.collectAsStateWithLifecycle(0)
-                                    Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                                        Text("Nombre d'épisodes consécutifs", color = Color.White, style = MaterialTheme.typography.bodyMedium)
-                                        Text(if (limit == 0) "Illimité" else "$limit épisodes", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                        Slider(
-                                            value = limit.toFloat(),
-                                            onValueChange = { viewModel.setConsecutiveEpisodesCountLimit(it.toInt()) },
-                                            valueRange = 0f..10f,
-                                            steps = 9
+                                    val limiteTexte = when (limit) { 0 -> "Illimité"; 1 -> "1 épisode"; else -> "$limit épisodes" }
+                                    if (isTv) {
+                                        // Télé (07/12/2026, Sébastien : « je n'arrive pas à descendre, il reste bloqué
+                                        // sur la ligne ») : le curseur glissant prenait les quatre flèches
+                                        ReglageNombreTv(
+                                            titre = "Nombre d'épisodes consécutifs",
+                                            valeurTexte = limiteTexte,
+                                            valeur = limit,
+                                            min = 0,
+                                            max = 10,
+                                            onChange = { viewModel.setConsecutiveEpisodesCountLimit(it) }
                                         )
+                                    } else {
+                                        Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                                            Text("Nombre d'épisodes consécutifs", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                                            Text(limiteTexte, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                            Slider(
+                                                value = limit.toFloat(),
+                                                onValueChange = { viewModel.setConsecutiveEpisodesCountLimit(it.toInt()) },
+                                                valueRange = 0f..10f,
+                                                steps = 9
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1641,6 +1684,149 @@ private fun HistoryCategoryRow(
                 }
             }
         }
+    }
+}
+
+/**
+ * Ligne à interrupteur des réglages (07/12/2026). Toute la ligne bascule et ne fait qu'UN arrêt du curseur sur la
+ * télé, avec le même cadre blanc que les autres lignes des réglages ; l'interrupteur n'est plus un arrêt à part.
+ * Sur le téléphone, même aspect qu'avant (toucher la ligne ou l'interrupteur bascule).
+ */
+@Composable
+private fun LigneInterrupteur(
+    titre: String,
+    detail: String?,
+    coche: Boolean,
+    isTv: Boolean,
+    onChange: (Boolean) -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (isFocused) 1.03f else 1f, label = "scale")
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { isFocused = it.isFocused }
+            .scale(scale)
+            .toggleable(value = coche, role = Role.Switch, onValueChange = onChange)
+            .background(
+                if (isFocused) Color.White.copy(alpha = 0.1f) else Color.Transparent,
+                RoundedCornerShape(8.dp)
+            )
+            .then(
+                if (isFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(8.dp))
+                else Modifier
+            )
+            .padding(vertical = 4.dp, horizontal = if (isTv) 8.dp else 0.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // onCheckedChange = null : c'est la ligne qui bascule ; la taille garde la hauteur d'avant
+        Switch(checked = coche, onCheckedChange = null, modifier = Modifier.minimumInteractiveComponentSize())
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text(titre, color = Color.White, fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Normal)
+            if (detail != null) {
+                Text(detail, style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+            }
+        }
+    }
+}
+
+/**
+ * Réglage chiffré sur la télé (07/12/2026, util/ReglageNombre) : une seule ligne sous le curseur, sa valeur entre
+ * deux flèches. Gauche et droite changent la valeur ; haut et bas passent à la ligne voisine. Remplace sur la télé
+ * le curseur glissant de Material 3, qui prenait les quatre flèches : on restait bloqué sur la ligne.
+ * [onFini] suit le relâchement d'une flèche appuyée sur cette ligne (comme la fin d'un glissé).
+ */
+@Composable
+private fun ReglageNombreTv(
+    titre: String,
+    valeurTexte: String,
+    valeur: Int,
+    min: Int,
+    max: Int,
+    pas: Int = 1,
+    onChange: (Int) -> Unit,
+    onFini: () -> Unit = {}
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (isFocused) 1.03f else 1f, label = "scale")
+    // Valeur la plus récente pour une flèche tenue (appuis répétés plus rapides que l'écran)
+    val valeurActuelle by rememberUpdatedState(valeur)
+    val onChangeActuel by rememberUpdatedState(onChange)
+    val onFiniActuel by rememberUpdatedState(onFini)
+    // Le relâchement d'une flèche qui a AMENÉ le curseur ici (depuis le menu) ne compte pas
+    var appuiIci by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged {
+                isFocused = it.isFocused
+                if (!it.isFocused) appuiIci = false
+            }
+            .onKeyEvent { e ->
+                val fleche = when (e.key) {
+                    Key.DirectionLeft -> ReglageNombre.Fleche.GAUCHE
+                    Key.DirectionRight -> ReglageNombre.Fleche.DROITE
+                    else -> return@onKeyEvent false
+                }
+                when (e.type) {
+                    KeyEventType.KeyDown -> {
+                        val n = ReglageNombre.apresFleche(fleche, valeurActuelle, min, max, pas) ?: return@onKeyEvent false
+                        appuiIci = true
+                        if (n != valeurActuelle) onChangeActuel(n)
+                        true
+                    }
+                    KeyEventType.KeyUp -> {
+                        if (appuiIci) {
+                            appuiIci = false
+                            onFiniActuel()
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .focusable()
+            .scale(scale)
+            .background(
+                if (isFocused) Color.White.copy(alpha = 0.1f) else Color.Transparent,
+                RoundedCornerShape(8.dp)
+            )
+            .then(
+                if (isFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(8.dp))
+                else Modifier
+            )
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(titre, color = Color.White, style = MaterialTheme.typography.bodyMedium, fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Normal)
+            Text(
+                "Flèches gauche et droite pour changer",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isFocused) Color.White.copy(alpha = 0.8f) else Color.Gray
+            )
+        }
+        val teinte = if (isFocused) Color.White else Color.Gray
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+            contentDescription = null,
+            tint = if (ReglageNombre.peutDiminuer(valeur, min)) teinte else Color.Transparent,
+            modifier = Modifier.size(24.dp)
+        )
+        Text(
+            valeurTexte,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(min = 104.dp)
+        )
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = if (ReglageNombre.peutAugmenter(valeur, max)) teinte else Color.Transparent,
+            modifier = Modifier.size(24.dp)
+        )
     }
 }
 
