@@ -44,10 +44,10 @@ android {
         minSdk = 24
         targetSdk = 37
         // À augmenter à chaque version publiée : un appareil ne voit une mise à jour que si ce numéro monte
-        versionCode = 14
-        // Numéro seul (26/11/2026, Sébastien) : « À propos » l'affiche sous le nom BesoPlayer (« Version 1.0.7 »),
+        versionCode = 15
+        // Numéro seul (26/11/2026, Sébastien) : « À propos » l'affiche sous le nom BesoPlayer (« Version 1.0.8 »),
         // Android aussi dans les réglages de l'appli. Ne pas y remettre le nom de l'appli.
-        versionName = "1.0.7"
+        versionName = "1.0.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
