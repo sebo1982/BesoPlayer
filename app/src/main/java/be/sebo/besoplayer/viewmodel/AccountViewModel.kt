@@ -547,6 +547,14 @@ class AccountViewModel @Inject constructor(
 
     fun toggleAccountActivation(account: M3UAccount, active: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
+            // Réactiver un compte désactivé après 2 refus de sa liste (util/EchecsListes, 07/12/2026) : ses refus
+            // s'effacent AVANT qu'il redevienne actif, il repart de zéro (nouvel essai à la prochaine mise à jour).
+            if (active) {
+                val regle = be.sebo.besoplayer.util.EchecsListes
+                val prefs = context.getSharedPreferences(regle.FICHIER, Context.MODE_PRIVATE)
+                val cles = regle.clesDuCompte(prefs.all.keys, account.id)
+                if (cles.isNotEmpty()) prefs.edit().apply { cles.forEach { remove(it) } }.commit()
+            }
             repository.toggleAccountActive(account.id, active)
         }
     }

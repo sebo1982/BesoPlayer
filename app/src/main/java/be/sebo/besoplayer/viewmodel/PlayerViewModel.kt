@@ -55,6 +55,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -107,7 +108,17 @@ data class PinnedFolder(
     val title: String = "",
     val screen: String = "CHANNELS",
     val group: String? = null,
-    val accountId: Long? = null
+    val accountId: Long? = null,
+    // Gardés à l'épinglage (07/12/2026, Sébastien : « il enregistrera l'id tmdb ce qui lui permettra d'avoir l'image et
+    // le synopsis ») : la carte et la bulle de l'accueil s'affichent sans rien chercher. Toujours en dernier et null par
+    // défaut : Gson n'écrit pas les null, le texte enregistré d'un dossier épinglé avant ne change donc pas.
+    val tmdbId: String? = null,
+    val affiche: String? = null,
+    val resume: String? = null,
+    val date: String? = null,
+    val note: Double? = null,
+    // Un film épinglé (pas un dossier) : le film lui-même, pour ouvrir sa fiche depuis l'accueil
+    val element: PlaylistItem? = null
 )
 
 sealed class PlayerUIState {
@@ -166,6 +177,21 @@ class PlayerViewModel @Inject constructor(
 
     private val gson = Gson()
     private val isTvDevice = DeviceUtils.isTv(context)
+
+    // Listes refusées par un serveur (util/EchecsListes, 07/12/2026) : nouvel essai 24 h après un refus, compte en
+    // erreur après 2 refus de suite. Noté dans un fichier de réglages à part, lu par chaque écran qui l'écoute (l'écran
+    // Comptes peut avoir son propre exemplaire de ce ViewModel).
+    private val prefsEchecs = context.getSharedPreferences(be.sebo.besoplayer.util.EchecsListes.FICHIER, Context.MODE_PRIVATE)
+
+    /** Comptes en erreur (listes refusées 2 fois de suite, raison, depuis quand), pour l'écran Comptes. */
+    val listesEnErreur: StateFlow<Map<Long, be.sebo.besoplayer.util.EchecsListes.Erreur>> = callbackFlow {
+        fun lire(): Map<Long, be.sebo.besoplayer.util.EchecsListes.Erreur> =
+            be.sebo.besoplayer.util.EchecsListes.erreursDetaillees(prefsEchecs.all.mapValues { it.value as? String })
+        val ecoute = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> trySend(lire()) }
+        trySend(lire())
+        prefsEchecs.registerOnSharedPreferenceChangeListener(ecoute)
+        awaitClose { prefsEchecs.unregisterOnSharedPreferenceChangeListener(ecoute) }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     // Pool de connexions et dispatcher partagés pour éviter les fuites de threads et de sockets OkHttp lors des changements de chaînes
     private val playerConnectionPool = okhttp3.ConnectionPool(8, 5, java.util.concurrent.TimeUnit.MINUTES)
@@ -1265,6 +1291,23 @@ class PlayerViewModel @Inject constructor(
     private val _trendingSeries = MutableStateFlow<List<be.sebo.besoplayer.data.model.TmdbItem>>(emptyList())
     val trendingSeries = _trendingSeries.asStateFlow()
 
+    /**
+     * Comptes actifs où se trouve une tendance de l'accueil (fenêtre flottante de la télé, Sébastien 07/12/2026 13:31) :
+     * titres de l'index qui portent son numéro TheMovieDB, films et séries à part (un même numéro désigne un film ET une
+     * série différente). Noms des comptes, dans l'ordre des comptes actifs. Une liste vide ne prouve pas l'absence : la
+     * plupart des comptes ne notent pas ces numéros (Prime : 99 %), d'où « Sur … » affiché seulement quand c'est trouvé.
+     */
+    suspend fun comptesDeLaTendance(tmdbId: Int, serie: Boolean): List<String> {
+        val comptes = _activeAccounts.value
+        if (comptes.isEmpty() || tmdbId <= 0) return emptyList()
+        val section = if (serie) "series" else "vod"
+        val trouves = playlistSearchRepository.parNumerosTmdb(
+            RechercheComptes.numerosPourIndex(listOf(tmdbId.toString())), comptes.map { it.id }, RechercheComptes.typesIndex(section), 50
+        ) { type, item -> RechercheComptes.garderPourSection(type, section, isMovieItem(item), isSeriesItem(item), item.isRadio) }
+        val ids = trouves.mapNotNull { it.accountId }.toSet()
+        return comptes.filter { it.id in ids }.map { it.name }
+    }
+
     val recentChannels: StateFlow<List<PlaylistItem>> = _history.map { list ->
         getHistoryForCategory(Screen.CHANNELS, list)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -1407,24 +1450,97 @@ class PlayerViewModel @Inject constructor(
     private val _pinnedHomeFolders = MutableStateFlow<List<PinnedFolder>>(emptyList())
     val pinnedHomeFolders: StateFlow<List<PinnedFolder>> = _pinnedHomeFolders.asStateFlow()
 
-    fun pinFolderToHome(title: String, id: String, screen: String, group: String?, accountId: Long? = null) {
+    // Texte enregistré de chaque épinglé, par clé (compte|numéro) : le retrait enlève exactement ce qui est enregistré,
+    // même un ancien texte écrit avant un changement de PinnedFolder, et un nouvel épinglage remplace l'ancien
+    private val textesEpingles = java.util.concurrent.ConcurrentHashMap<String, Set<String>>()
+
+    /**
+     * Épingle un dossier, une série ou un film à l'accueil. [element] = le titre lui-même (dossier d'une série, film) :
+     * sa fiche est gardée avec lui (Sébastien, 07/12/2026 23:33 : « lorsque j'épinglerai un ou une film/série il
+     * enregistrera l'id tmdb ce qui lui permettra d'avoir l'image et le synopsis ») : numéro TheMovieDB, affiche,
+     * résumé, année et note. Gardés aussi quand TheMovieDB ne connaît pas le titre (« Power : Nemesis »).
+     */
+    fun pinFolderToHome(title: String, id: String, screen: String, group: String?, accountId: Long? = null, element: PlaylistItem? = null) {
         viewModelScope.launch(Dispatchers.IO) {
-            val folder = PinnedFolder(id, title, screen, group, accountId ?: _currentAccount.value?.id)
-            val json = gson.toJson(folder)
-            settingsDataStore.addPinnedHomeFolder(json)
-            _statusMessage.emit("Dossier '$title' ajouté à l'accueil ✅")
+            val f = be.sebo.besoplayer.util.FichesDossiers
+            val radio = f.estRadio(element)
+            // Une radio à soi n'a pas de compte : sa clé ne dépend pas du compte affiché au moment de l'épinglage
+            val compte = if (radio && element != null && f.radioASoi(element)) null
+                else element?.accountId ?: accountId ?: _currentAccount.value?.id
+            val base = PinnedFolder(id, title, screen, group, compte)
+            val film = !radio && element != null && !f.aUneFiche(id) && isMovieItem(element)
+            val folder = if (radio && element != null) {
+                // Une radio (Sébastien, 07/12/2026 23:46 : « tu peux épingler une radio aussi ») : son logo et la radio
+                // elle-même, pour la lancer depuis l'accueil ; rien à chercher (ni liste, ni TheMovieDB)
+                base.copy(affiche = f.utile(element.logo), element = element)
+            } else if (element != null && (film || f.aUneFiche(id))) {
+                val fiche = try {
+                    ficheDossier(base, element, film)
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    Log.w("PlayerViewModel", "Fiche de « $title » à l'épinglage : ${e.message}")
+                    null
+                }
+                fiche?.let { fi -> _fichesDossiers.update { it + (cleFicheDossier(base) to fi) } }
+                base.copy(
+                    tmdbId = fiche?.tmdbId,
+                    affiche = fiche?.affiche,
+                    resume = fiche?.resume?.takeIf { it.isNotBlank() },
+                    date = fiche?.date,
+                    note = fiche?.note,
+                    element = if (film) element else null
+                )
+            } else base
+            settingsDataStore.replacePinnedHomeFolder(textesEpingles[cleFicheDossier(folder)].orEmpty(), gson.toJson(folder))
+            _statusMessage.emit("« ${be.sebo.besoplayer.util.BarreLecture.sansParenthesesVides(title)} » ajouté à l'accueil ✅")
         }
     }
 
     fun unpinFolderFromHome(folder: PinnedFolder) {
         viewModelScope.launch(Dispatchers.IO) {
-            val json = gson.toJson(folder)
-            settingsDataStore.removePinnedHomeFolder(json)
-            _statusMessage.emit("Dossier '${folder.title}' retiré de l'accueil")
+            val textes = textesEpingles[cleFicheDossier(folder)] ?: setOf(gson.toJson(folder))
+            settingsDataStore.removePinnedHomeFolders(textes)
+            _statusMessage.emit("« ${be.sebo.besoplayer.util.BarreLecture.sansParenthesesVides(folder.title)} » retiré de l'accueil")
         }
     }
 
+    /** Ce film est-il épinglé à l'accueil ? (menu de l'appui long) */
+    fun filmEpingle(item: PlaylistItem): PinnedFolder? =
+        _pinnedHomeFolders.value.firstOrNull { it.element != null && it.id == item.id && (it.accountId == null || item.accountId == null || it.accountId == item.accountId) }
+
+    /** Appui long sur un film ou une radio : l'ajoute à l'accueil, ou l'en retire s'il y est déjà (07/12/2026). */
+    fun basculerFilmAccueil(item: PlaylistItem) {
+        val deja = filmEpingle(item)
+        val ecran = if (be.sebo.besoplayer.util.FichesDossiers.estRadio(item)) Screen.RADIO else Screen.MOVIES
+        if (deja != null) unpinFolderFromHome(deja)
+        else pinFolderToHome(item.title, item.id, ecran.name, item.group, item.accountId, item)
+    }
+
+    /**
+     * Radio épinglée telle qu'elle est aujourd'hui : une radio à soi modifiée depuis l'épinglage (nom, adresse) est
+     * reprise de la table des radios ; sinon celle gardée à l'épinglage (radio d'un compte, radio supprimée depuis).
+     */
+    private fun radioActuelle(gardee: PlaylistItem): PlaylistItem =
+        _radios.value.firstOrNull { "radio_${it.id}" == gardee.id }?.toPlaylistItem()
+            ?: _playlist.value.firstOrNull { it.id == gardee.id && it.isRadio }
+            ?: gardee
+
     fun openPinnedFolder(folder: PinnedFolder) {
+        folder.element?.let { e ->
+            if (be.sebo.besoplayer.util.FichesDossiers.estRadio(e)) {
+                // Une radio épinglée se lance tout de suite, comme depuis la liste des radios ; Suivant et Précédent
+                // passent aux radios de sa liste quand elle y est encore (sinon la radio seule)
+                val radio = radioActuelle(e)
+                val sesRadios = _radios.value.map { it.toPlaylistItem() }.takeIf { l -> l.any { it.id == radio.id } }
+                    ?: _playlist.value.filter { it.isRadio }.takeIf { l -> l.any { it.id == radio.id } }
+                if (sesRadios != null) _playbackPlaylist.value = sesRadios
+                playChannel(radio)
+                return
+            }
+            // Un film épinglé : sa fiche, comme les tendances de l'accueil (Visionner, Reprendre, bande-annonce)
+            showMediaDetail(e, listOf(e))
+            return
+        }
         viewModelScope.launch {
             val targetScreen = try { Screen.valueOf(folder.screen) } catch (e: Exception) { Screen.CHANNELS }
             navigateTo(targetScreen, addToStack = true)
@@ -1436,6 +1552,170 @@ class PlayerViewModel @Inject constructor(
             )
             enterFolder(folderItem)
         }
+    }
+
+    // Affiche et bulle des dossiers épinglés qui sont des séries (télé, Sébastien 07/12/2026 : « mettre l'image sur les
+    // dossiers ajoutés à l'écran d'accueil avec la bulle comme sur les films/tendances »). Une fiche par dossier, gardée
+    // tant que l'appli tourne ; un dossier sans fiche (pas d'internet, rien trouvé) est redemandé au prochain accueil.
+    private val _fichesDossiers = MutableStateFlow<Map<String, be.sebo.besoplayer.util.FichesDossiers.Fiche>>(emptyMap())
+    val fichesDossiers: StateFlow<Map<String, be.sebo.besoplayer.util.FichesDossiers.Fiche>> = _fichesDossiers.asStateFlow()
+    private val fichesDossiersEnCours = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Clé de la fiche d'un dossier : son numéro et son compte (deux comptes peuvent avoir le même numéro). */
+    fun cleFicheDossier(folder: PinnedFolder): String = "${folder.accountId ?: 0}|${folder.id}"
+
+    /** Prépare, en arrière-plan, la fiche des séries et films épinglés qui n'en ont pas encore. */
+    fun preparerFichesDossiers(dossiers: List<PinnedFolder>) {
+        val aFaire = dossiers.filter { d ->
+            // Une radio épinglée n'a pas de fiche à chercher : son logo est gardé avec elle
+            (be.sebo.besoplayer.util.FichesDossiers.aUneFiche(d.id) ||
+                (d.element != null && !be.sebo.besoplayer.util.FichesDossiers.estRadio(d.element))) &&
+                cleFicheDossier(d) !in _fichesDossiers.value &&
+                fichesDossiersEnCours.add(cleFicheDossier(d))
+        }
+        if (aFaire.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            for (d in aFaire) {
+                val cle = cleFicheDossier(d)
+                try {
+                    val fiche = ficheDossier(d)
+                    if (fiche != null) _fichesDossiers.update { it + (cle to fiche) }
+                    else Log.w("PlayerViewModel", "Dossier épinglé sans affiche ni résumé pour l'instant : ${d.title}")
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    Log.w("PlayerViewModel", "Fiche du dossier épinglé « ${d.title} » : ${e.message}")
+                } finally {
+                    fichesDossiersEnCours.remove(cle)
+                }
+            }
+        }
+    }
+
+    /**
+     * Fiche d'un dossier épinglé : affiche, résumé, année et note de la liste du compte (index de recherche), puis du
+     * fournisseur Xtream (sa liste des séries ne garde pas le résumé), sinon de TheMovieDB (par son numéro s'il est
+     * connu, sinon par son nom sans « |FR| » ni « (MULTI) »). Null si rien d'utile.
+     * Correction du 07/12/2026 23:00 (Sébastien : « le dossier épinglé n'a pas d'affiche et de synopsis en bulle ») :
+     * la liste range ses titres avec « [compte] » devant, le compte du dossier peut avoir changé de numéro depuis son
+     * épinglage, et TheMovieDB ne connaît pas toutes les séries (« Power : Nemesis » : 0 résultat).
+     */
+    private suspend fun ficheDossier(
+        d: PinnedFolder,
+        element: PlaylistItem? = d.element,
+        film: Boolean = d.element != null
+    ): be.sebo.besoplayer.util.FichesDossiers.Fiche? {
+        val f = be.sebo.besoplayer.util.FichesDossiers
+        val enLigne = { s: String? -> f.utile(s)?.takeIf { it.startsWith("http", ignoreCase = true) } }
+        val comptes = allAccounts.first()
+        // Le compte du dossier, s'il existe encore : un dossier épinglé avant l'import d'une sauvegarde garde l'ancien
+        // numéro de son compte, que plus aucun compte ne porte (comptes recréés avec d'autres numéros)
+        val compteDossier = d.accountId?.let { id -> comptes.find { it.id == id } }
+        // 0. Ce qui a été gardé à l'épinglage, puis le titre épinglé lui-même et sa fiche si elle a été ouverte
+        val ouverte = element?.let { _mediaDetailCache[it.id] }
+        var tmdbId = f.numeroTmdb(d.tmdbId) ?: f.numeroTmdb(element?.tmdbId) ?: f.numeroTmdb(ouverte?.item?.tmdbId)
+        var affiche = enLigne(d.affiche) ?: enLigne(element?.logo) ?: enLigne(ouverte?.item?.logo)
+        var resume = f.utile(d.resume) ?: f.utile(element?.plot) ?: f.utile(ouverte?.plot)
+        var date = f.utile(d.date) ?: f.utile(element?.releaseDate) ?: f.utile(ouverte?.releaseDate)
+        var note = d.note?.takeIf { it > 0.0 } ?: f.note(element?.rating) ?: f.note(ouverte?.rating)
+        var entite: be.sebo.besoplayer.data.model.PlaylistItemEntity? = null
+        var compteSerie = compteDossier
+        var liste = "non lue"
+        var fournisseur = "non demandé"
+        var historique = "non lu"
+        var tmdb = "non demandé"
+        // 1. La liste du compte (index de recherche)
+        if (affiche == null || resume == null) {
+            entite = playlistSearchRepository.titreDuDossier(
+                d.id, d.title, compteDossier?.id, RechercheComptes.typesIndex(if (film) "vod" else "series")
+            )
+            liste = if (entite != null) "trouvée (compte ${entite.accountId})" else "rien"
+            compteSerie = entite?.accountId?.let { id -> comptes.find { it.id == id } } ?: compteDossier
+            tmdbId = tmdbId ?: f.numeroTmdb(entite?.tmdbId)
+            affiche = affiche ?: enLigne(entite?.logo)
+            resume = resume ?: f.utile(entite?.plot)
+            date = date ?: f.utile(entite?.releaseDate)
+            note = note ?: f.note(entite?.rating)
+        }
+        // 2. Fournisseur Xtream : la même demande que la fiche (get_series_info, get_vod_info), une seule fois
+        val xtream = compteSerie?.takeIf { it.getAccountType() == AccountType.XTREAM }
+        if ((affiche == null || resume == null) && xtream != null) {
+            val (u, p) = getEffectiveCredentials(xtream)
+            val adresse = extractBaseUrl(xtream.url) ?: ""
+            if (film) {
+                val idFilm = element?.id ?: d.id
+                val vodId = if (idFilm.contains("xtream_vod_")) idFilm.substringAfter("xtream_vod_").substringAfter("_") else idFilm.substringAfterLast("_")
+                val info = xtreamRepository.getVodInfo(adresse, u ?: "", p ?: "", vodId).getOrNull()?.info
+                fournisseur = if (info == null) "sans réponse" else "réponse reçue"
+                if (info != null) {
+                    affiche = affiche ?: enLigne(info.movie_image)
+                    resume = resume ?: f.utile(info.plot)
+                    date = date ?: f.utile(info.releasedate)
+                    note = note ?: f.note(info.rating)
+                }
+            } else {
+                val serieId = f.utile(entite?.seriesId) ?: f.utile(element?.seriesId)
+                    ?: extractTechnicalId(entite?.id ?: d.id, "folder_series_info_", xtream.id).takeIf { it.isNotBlank() }
+                if (serieId != null) {
+                    val info = xtreamRepository.getSeriesInfo(adresse, u ?: "", p ?: "", serieId).getOrNull()?.info
+                    fournisseur = if (info == null) "sans réponse" else "réponse reçue"
+                    if (info != null) {
+                        affiche = affiche ?: enLigne(info.cover)
+                        resume = resume ?: f.utile(info.plot)
+                        date = date ?: f.utile(info.releaseDate)
+                        note = note ?: f.note(info.rating)
+                    }
+                }
+            }
+        }
+        // 3. Historique de lecture : un épisode ou un film déjà regardé garde l'image et le résumé, pour tous les
+        // comptes et sans rien demander à un serveur (les séries d'un serveur Enigma ou d'une liste M3U ne sont pas dans
+        // la liste ; vu le 07/12/2026 23:09 : « Power : Nemesis », compte 31, liste rien, fournisseur non demandé)
+        if (affiche == null || resume == null) {
+            val serieId = if (film) null else f.utile(entite?.seriesId) ?: f.utile(element?.seriesId)
+                ?: compteSerie?.let { c -> extractTechnicalId(d.id, "folder_series_info_", c.id).takeIf { it.isNotBlank() } }
+            val vus = f.depuisHistorique(_history.value, d.title, serieId, compteSerie?.id, if (film) d.id else null)
+            historique = "${vus.size} trouvé(s)"
+            affiche = affiche ?: vus.firstNotNullOfOrNull { e -> enLigne(e.logo) }
+            resume = resume ?: vus.firstNotNullOfOrNull { e -> f.utile(e.plot) }
+            date = date ?: vus.firstNotNullOfOrNull { e -> f.utile(e.releaseDate) }
+            note = note ?: vus.firstNotNullOfOrNull { e -> f.note(e.rating) }
+            if (tmdbId == null) tmdbId = vus.firstNotNullOfOrNull { e -> f.numeroTmdb(e.tmdbId) }
+        }
+        // 4. TheMovieDB : par son numéro s'il est connu (sûr), sinon par son nom ; le numéro trouvé est gardé
+        if (affiche == null || resume == null || (tmdbId != null && (date == null || note == null))) {
+            val numero = tmdbId
+            val trouve = if (numero != null) {
+                (if (film) tmdbRepository.getMovieDetails(numero) else tmdbRepository.getTvDetails(numero)).getOrNull()
+            } else if (affiche == null || resume == null) {
+                tmdbRepository.chercherFiche(RechercheTmdb.requete(element?.title ?: d.title), serie = !film).getOrNull()
+            } else null
+            tmdb = if (trouve != null) "trouvé (${trouve.id})" else if (numero != null) "numéro $numero sans réponse" else "rien"
+            if (trouve != null) {
+                tmdbId = tmdbId ?: trouve.id.takeIf { it > 0 }?.toString()
+                affiche = affiche ?: trouve.getFullPosterUrl()
+                resume = resume ?: f.utile(trouve.overview)
+                date = date ?: f.utile(if (film) trouve.releaseDate ?: trouve.firstAirDate else trouve.firstAirDate ?: trouve.releaseDate)
+                note = note ?: trouve.voteAverage?.takeIf { it > 0.0 }
+            }
+        }
+        Log.w(
+            "PlayerViewModel",
+            "Fiche de l'épinglé « ${d.title} » (${if (film) "film" else "série"}) : compte du dossier ${d.accountId} " +
+                (if (compteDossier != null) "trouvé (${compteDossier.getAccountType()})" else "introuvable") +
+                ", gardée à l'épinglage ${d.affiche != null || d.resume != null}, liste $liste, fournisseur $fournisseur" +
+                ", historique $historique, TheMovieDB $tmdb, numéro ${tmdbId ?: "aucun"}" +
+                ", affiche ${affiche != null}, résumé ${resume != null}"
+        )
+        if (affiche == null && resume == null) return null
+        return be.sebo.besoplayer.util.FichesDossiers.Fiche(
+            affiche = affiche,
+            resume = resume.orEmpty(),
+            infos = be.sebo.besoplayer.util.FenetreTendance.infos(date, note),
+            compte = compteSerie?.name,
+            tmdbId = tmdbId,
+            date = date,
+            note = note
+        )
     }
 
     private val _sleepTimerRemaining = MutableStateFlow<Long?>(null)
@@ -1952,7 +2232,7 @@ class PlayerViewModel @Inject constructor(
                     val resultList = mutableListOf<PlaylistItem>()
                     activeAccs.forEach { acc ->
                         resultList.add(PlaylistItem(
-                            id = "folder_account_root_${acc.id}",
+                            id = be.sebo.besoplayer.util.RetourServeur.ligne(acc.id),
                             title = "📡 ${acc.name.uppercase()}",
                             url = "folder://account_root_${acc.id}",
                             group = "SOURCES IPTV",
@@ -2403,6 +2683,8 @@ class PlayerViewModel @Inject constructor(
 
     fun toggleAccountActivation(account: M3UAccount) {
         viewModelScope.launch {
+            // Réactiver un compte désactivé par ses refus : il repart de zéro (07/12/2026)
+            if (!account.isActive) effacerRefus(account.id)
             accountRepository.toggleAccountActive(account.id, !account.isActive)
         }
     }
@@ -2413,14 +2695,19 @@ class PlayerViewModel @Inject constructor(
 
         viewModelScope.launch {
             settingsDataStore.pinnedHomeFolders.collect { set ->
-                val list = set.mapNotNull { json ->
+                val lus = set.mapNotNull { json ->
                     try {
-                        gson.fromJson(json, PinnedFolder::class.java)
+                        gson.fromJson(json, PinnedFolder::class.java)?.let { it to json }
                     } catch (e: Exception) {
                         null
                     }
                 }
-                _pinnedHomeFolders.value = list
+                // Le texte enregistré de chaque épinglé, pour le retirer ou le remplacer tel quel (07/12/2026)
+                val textes = lus.groupBy({ cleFicheDossier(it.first) }, { it.second }).mapValues { it.value.toSet() }
+                textesEpingles.keys.retainAll(textes.keys)
+                textesEpingles.putAll(textes)
+                // Un même titre épinglé deux fois (avant le 07/12/2026) : une seule carte
+                _pinnedHomeFolders.value = lus.map { it.first }.distinctBy { cleFicheDossier(it) }
             }
         }
 
@@ -2627,18 +2914,22 @@ class PlayerViewModel @Inject constructor(
                 val twentyFourHours = 24 * 60 * 60 * 1000L
                 for (acc in activeAccs) {
                     val type = acc.getAccountType()
+                    // Liste refusée (util/EchecsListes, 07/12/2026) : plus redemandée toutes les 15 min, mais 24 h après
+                    // le refus, et plus du tout après 2 refus de suite (compte en erreur). Regardé ICI aussi, avant de
+                    // relire l'ancienne liste sur le disque, pour ne pas la relire toutes les 15 min pour rien.
                     if (type == AccountType.XTREAM || type == AccountType.STALKER) {
-                        if (acc.lastIndexedLive > 0L && now - acc.lastIndexedLive >= twentyFourHours) {
+                        if (acc.lastIndexedLive > 0L && now - acc.lastIndexedLive >= twentyFourHours && peutMettreAJour(acc.id, "live")) {
                             loadAllItems("live", force = false, specificAccount = acc)
                         }
-                        if (acc.lastIndexedVod > 0L && now - acc.lastIndexedVod >= twentyFourHours) {
+                        if (acc.lastIndexedVod > 0L && now - acc.lastIndexedVod >= twentyFourHours && peutMettreAJour(acc.id, "vod")) {
                             loadAllItems("vod", force = false, specificAccount = acc)
                         }
-                        if (acc.lastIndexedSeries > 0L && now - acc.lastIndexedSeries >= twentyFourHours) {
+                        if (acc.lastIndexedSeries > 0L && now - acc.lastIndexedSeries >= twentyFourHours && peutMettreAJour(acc.id, "series")) {
                             loadAllItems("series", force = false, specificAccount = acc)
                         }
                     } else if (type == AccountType.M3U || type == AccountType.ENIGMA) {
-                        if (acc.lastIndexedLive > 0L && now - acc.lastIndexedLive >= twentyFourHours) {
+                        if (acc.lastIndexedLive > 0L && now - acc.lastIndexedLive >= twentyFourHours &&
+                            peutMettreAJour(acc.id, be.sebo.besoplayer.util.EchecsListes.TYPE_M3U)) {
                             // Télé : comme pour Xtream et Stalker (loadAllItems), pas pendant une vidéo (27/11/2026),
                             // et seulement après 30 s sans vidéo (28/11/2026 : un changement de chaîne ne suffit plus).
                             // Pas d'interruption en route ici : la liste M3U s'écrit sur le disque pendant son
@@ -2687,13 +2978,15 @@ class PlayerViewModel @Inject constructor(
             updateEpgSnapshot()
         }
 
-        // Boîte noire de la télé (29/11/2026) : pour chaque compte, combien de titres l'index contient et quelle part
-        // porte un numéro TheMovieDB (ce que la recherche par TheMovieDB peut trouver). Une fois par ouverture,
-        // 2 minutes après, hors vidéo ; une seule requête de comptage sur l'index, rien n'est chargé en mémoire.
-        if (isTvDevice) {
-            viewModelScope.launch {
-                kotlinx.coroutines.delay(120_000)
-                be.sebo.besoplayer.util.HorsVideo.attendreCalme(_videoEnCours)
+        // Réparation de l'index de recherche (07/12/2026, télé et téléphone), puis boîte noire de la télé (29/11/2026) :
+        // pour chaque compte, combien de titres l'index contient et quelle part porte un numéro TheMovieDB (ce que la
+        // recherche par TheMovieDB peut trouver). Une fois par ouverture, 2 minutes après, hors vidéo sur la télé.
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(120_000)
+            if (isTvDevice) be.sebo.besoplayer.util.HorsVideo.attendreCalme(_videoEnCours)
+            reparerIndexRecherche()
+            rattraperListesStalker()
+            if (isTvDevice) {
                 val noms = try {
                     accountRepository.allAccounts.first().associate { it.id to it.name }
                 } catch (e: Exception) { emptyMap() }
@@ -3240,6 +3533,13 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun refreshAccount(account: M3UAccount) {
+        // 0. « Actualiser » efface les refus notés et sort le compte de l'erreur (util/EchecsListes, 07/12/2026) ; un
+        // compte désactivé par ses refus est réactivé (sinon le message partirait et le compte resterait éteint).
+        // La réactivation se fait plus bas, dans la même écriture que les dates remises à zéro : une écriture à part
+        // serait écrasée par celle-ci, faite avec l'ancien état du compte.
+        val desactiveParRefus = !account.isActive && compteEnErreur(account.id)
+        effacerRefus(account.id)
+
         // 1. Invalider la session Stalker si nécessaire pour forcer un nouveau handshake
         if (account.getAccountType() == AccountType.STALKER) {
             // Un moyen simple d'invalider la session dans le repository
@@ -3272,7 +3572,10 @@ class PlayerViewModel @Inject constructor(
         }
 
         // Réinitialiser les horodatages pour forcer l'indexation complète
-        val resetAccount = account.copy(lastIndexedLive = 0L, lastIndexedVod = 0L, lastIndexedSeries = 0L)
+        val resetAccount = account.copy(
+            lastIndexedLive = 0L, lastIndexedVod = 0L, lastIndexedSeries = 0L,
+            isActive = account.isActive || desactiveParRefus
+        )
         viewModelScope.launch {
             accountRepository.updateAccount(resetAccount)
             if (_currentAccount.value?.id == resetAccount.id) {
@@ -3399,7 +3702,34 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    fun handleBack(): Boolean {
+    /**
+     * Télé : referme le serveur déplié de la liste des sources et pose le curseur sur sa ligne (Sébastien, 07/12/2026 :
+     * « un appui retour pour fermer la liste d'un serveur avant qu'un autre appui retour ne dirige vers le menu
+     * latéral »). Faux si le Retour doit suivre son chemin habituel (util/RetourServeur).
+     */
+    private fun refermerServeurAuRetour(curseurDansLaListe: Boolean): Boolean {
+        val ecran = _currentScreen.value
+        val compte = be.sebo.besoplayer.util.RetourServeur.aRefermer(
+            estTele = DeviceUtils.isTv(context),
+            ecranDesSources = ecran == Screen.CHANNELS || ecran == Screen.MOVIES || ecran == Screen.SERIES,
+            dansUnDossier = isInsideFolder.value,
+            vueDesSources = _isShowingMergedAccounts.value,
+            plusieursComptes = _activeAccounts.value.size > 1,
+            recherche = _searchQuery.value.isNotBlank(),
+            curseurDansLaListe = curseurDansLaListe,
+            deplie = _expandedAccountIdInMergedMode.value
+        ) ?: return false
+        _expandedAccountIdInMergedMode.value = null
+        poserConsigneCurseur(be.sebo.besoplayer.util.RetourServeur.ligne(compte), attendListe = true)
+        Log.w("TV", "Retour : serveur $compte refermé, curseur sur sa ligne")
+        return true
+    }
+
+    /**
+     * Touche Retour. [curseurDansLaListe] : le curseur de la télé est dans le contenu (pas dans le menu de gauche) ;
+     * seul l'écran de la télé le sait et le passe (MainPlayerScreenTv). Les autres appels gardent leur effet habituel.
+     */
+    fun handleBack(curseurDansLaListe: Boolean = false): Boolean {
         // 1. Une fiche ouverte se ferme d'abord : elle est dessinée par-dessus tout, lecteur compris. Avant, sur la
         // télé, le retour arrêtait d'abord la vidéo (écran scindé, ou accueil) et laissait la fiche à l'écran ;
         // il fallait un deuxième appui pour la quitter (21/11/2026).
@@ -3444,6 +3774,8 @@ class PlayerViewModel @Inject constructor(
                 backToFolders()
                 return true
             }
+            // Liste des sources avec un serveur déplié : il se referme avant d'aller plus loin (07/12/2026)
+            if (refermerServeurAuRetour(curseurDansLaListe)) return true
             if (navigationStack.isNotEmpty()) {
                 val lastScreen = navigationStack.pop()
                 navigateTo(lastScreen, addToStack = false)
@@ -3503,6 +3835,8 @@ class PlayerViewModel @Inject constructor(
                 backToFolders()
                 return true
             }
+            // Liste des sources avec un serveur déplié : il se referme avant d'aller plus loin (07/12/2026)
+            if (refermerServeurAuRetour(curseurDansLaListe)) return true
             if (navigationStack.isNotEmpty()) {
                 val lastScreen = navigationStack.pop()
                 navigateTo(lastScreen, addToStack = false)
@@ -4188,7 +4522,8 @@ class PlayerViewModel @Inject constructor(
         // Aperçu d'une série Enigma : les épisodes viendront avec la fiche, la saison reste donc « en chargement »
         var episodesEnigmaAVenir = false
         val allAccs = allAccounts.first()
-        val isSeries = isSeriesItem(item) || item.id.contains("folder_series_info_") || item.id.contains("folder_m3u_series_name_")
+        // Même règle que l'affichage de la fiche, pour tous les comptes (util/InfosFiche.estSerie, 07/12/2026)
+        val isSeries = be.sebo.besoplayer.util.InfosFiche.estSerie(item)
 
         // 1. Initialiser avec les données de base
         var detail = _mediaDetailCache[item.id] ?: MediaDetail(
@@ -4326,7 +4661,7 @@ class PlayerViewModel @Inject constructor(
                                 seriesId = seriesIdStr,
                                 seriesTitle = item.seriesTitle ?: item.title
                             ))
-                            detail = detail.copy(seasons = seasonsList.distinctBy { it.id }.sortedWith(compareByDescending<PlaylistItem> { TitresMedia.parseSeasonSortKey(it) }.thenByDescending { it.title }), episodes = episodesMap)
+                            detail = detail.copy(seasons = seasonsList.distinctBy { it.id }.sortedWith(be.sebo.besoplayer.util.OrdreSaisons.plusRecenteDabord), episodes = episodesMap)
                         }
                     } else if (isMovieItem(item)) {
                         val vodId = if (item.id.contains("xtream_vod_")) item.id.substringAfter("xtream_vod_").substringAfter("_") else item.id.substringAfterLast("_")
@@ -4383,7 +4718,7 @@ class PlayerViewModel @Inject constructor(
                                     accountId = account.id,
                                     seasonNumber = season
                                 )
-                            }.sortedWith(compareByDescending<PlaylistItem> { TitresMedia.parseSeasonSortKey(it) }.thenByDescending { it.title })
+                            }.sortedWith(be.sebo.besoplayer.util.OrdreSaisons.plusRecenteDabord)
 
                         val episodesMap = mutableMapOf<String, List<PlaylistItem>>()
                         seasons.forEach { seasonFolder ->
@@ -4420,10 +4755,14 @@ class PlayerViewModel @Inject constructor(
                                         director = detail.director,
                                         releaseDate = detail.releaseDate,
                                         seriesTitle = item.seriesTitle ?: item.title,
-                                        seasonNumber = it.id.substringAfterLast("_")
-                                    ) 
+                                        // Le numéro lu par StalkerRepository (nom « Season 3 », sinon la place dans
+                                        // la réponse). Avant le 07/12/2026 : la fin de l'identifiant, qui est le numéro
+                                        // de la CATÉGORIE, le même pour toutes les saisons = saisons mélangées.
+                                        // Les épisodes gardent le leur plus bas (il entre dans l'identifiant de progression).
+                                        seasonNumber = it.seasonNumber?.takeIf { n -> n.isNotBlank() } ?: it.id.substringAfterLast("_")
+                                    )
                                 }
-                                val sortedStalkerSeasons = mappedSeasons.sortedWith(compareByDescending<PlaylistItem> { TitresMedia.parseSeasonSortKey(it) }.thenByDescending { it.title })
+                                val sortedStalkerSeasons = mappedSeasons.sortedWith(be.sebo.besoplayer.util.OrdreSaisons.plusRecenteDabord)
                                 detail = detail.copy(seasons = sortedStalkerSeasons)
                                 val episodesMap = java.util.concurrent.ConcurrentHashMap<String, List<PlaylistItem>>()
                                 kotlinx.coroutines.coroutineScope {
@@ -4826,7 +5165,7 @@ class PlayerViewModel @Inject constructor(
                             accountId = account.id,
                             seasonNumber = season
                         )
-                    }.sortedWith(compareByDescending<PlaylistItem> { TitresMedia.parseSeasonSortKey(it) }.thenByDescending { it.title })
+                    }.sortedWith(be.sebo.besoplayer.util.OrdreSaisons.plusRecenteDabord)
                 seasons
             }
             folder.id.startsWith("folder_m3u_series_season_") -> {
@@ -4901,7 +5240,7 @@ class PlayerViewModel @Inject constructor(
                         accountId = account.id, seasonNumber = sNum
                     )
                 } else null
-            }?.sortedWith(compareByDescending<PlaylistItem> { TitresMedia.parseSeasonSortKey(it) }.thenByDescending { it.title }) ?: emptyList()
+            }?.sortedWith(be.sebo.besoplayer.util.OrdreSaisons.plusRecenteDabord) ?: emptyList()
         } else if (folder.id.contains("_season_")) {
             val seriesIdStr = folder.seriesId ?: extractTechnicalId(folder.id, "folder_series_season_", account.id)
             val seasonNum = folder.id.substringAfterLast("_")
@@ -5167,7 +5506,7 @@ class PlayerViewModel @Inject constructor(
                 seasonNumber = n,
                 tmdbId = serie.tmdbId
             )
-        }.sortedWith(compareByDescending<PlaylistItem> { TitresMedia.parseSeasonSortKey(it) }.thenByDescending { it.title })
+        }.sortedWith(be.sebo.besoplayer.util.OrdreSaisons.plusRecenteDabord)
         val episodes = LinkedHashMap<String, List<PlaylistItem>>()
         saisons.forEach { s -> episodesParSaison[s.title]?.let { episodes[s.title] = it } }
 
@@ -5585,10 +5924,13 @@ class PlayerViewModel @Inject constructor(
 
             // Si le cache a plus de 24h (ou pas encore de cache) :
             // Si un cache existait déjà, on l'affiche immédiatement pour l'utilisateur
+            // Nombre de titres de l'ancienne liste : une mise à jour qui s'effondre est refusée (07/12/2026, plus bas)
+            var ancienneTaille = 0
             if (cacheExists) {
                 try {
                     Log.d("PlayerViewModel", "Affichage immédiat de l'ancien cache M3U (>24h) avant re-téléchargement...")
                     val cachedList = withContext(Dispatchers.IO) { parseCacheFile(cacheFile) }
+                    ancienneTaille = cachedList.size
                     account?.let { acc -> cacheLive[acc.id] = cachedList }
                     withContext(Dispatchers.Main) {
                         afficherSiCompteAffiche(cachedList)
@@ -5603,6 +5945,13 @@ class PlayerViewModel @Inject constructor(
 
             val isBackgroundDownload = cacheExists
 
+            // Liste refusée (util/EchecsListes, 07/12/2026) : l'ancienne liste reste affichée, sans nouvel essai avant
+            // 24 h après un refus, ni du tout après 2 refus de suite (« Actualiser » sur le compte efface les refus).
+            if (isBackgroundDownload && account != null &&
+                !peutMettreAJour(account.id, be.sebo.besoplayer.util.EchecsListes.TYPE_M3U)) {
+                return@launch
+            }
+
             // Télé (29/11/2026) : la liste de la veille est affichée, son téléchargement attend la fin de la vidéo, comme
             // dans la boucle des 15 min. Avant, l'ouverture du compte le lançait tout de suite, même pendant une vidéo.
             if (isTvDevice && isBackgroundDownload && _videoEnCours.value) {
@@ -5615,6 +5964,10 @@ class PlayerViewModel @Inject constructor(
             val travail = if (!isBackgroundDownload) {
                 travaux.commencer("Téléchargement du fichier M3U (cela peut prendre du temps)...")
             } else null
+
+            // Liste reçue à côté de l'ancienne (07/12/2026) : avant, le téléchargement écrivait directement par-dessus la
+            // liste gardée, et une coupure en route ou une liste « abonnement expiré » la remplaçait pour de bon.
+            val fichierNeuf = File(context.cacheDir, "$cacheFileName.neuf")
 
             try {
                 withContext(Dispatchers.IO) {
@@ -5650,14 +6003,30 @@ class PlayerViewModel @Inject constructor(
                             body.source()
                         }
 
-                        // Sauvegarde sur disque
+                        // Sauvegarde sur disque, à côté de l'ancienne liste
                         source.use { input ->
-                            cacheFile.sink().buffer().use { output ->
+                            fichierNeuf.sink().buffer().use { output ->
                                 output.writeAll(input)
                             }
                         }
 
-                        val freshList = parseCacheFile(cacheFile)
+                        val freshList = parseCacheFile(fichierNeuf)
+
+                        // Mise à jour automatique : une liste vide ou effondrée (moins de 10 % de l'ancienne) est un refus
+                        // et ne remplace pas l'ancienne, qui reste affichée (util/EchecsListes, Sébastien 07/12/2026 13:31)
+                        if (be.sebo.besoplayer.util.EchecsListes.listeRecue(freshList, isBackgroundDownload, ancienneTaille) == null) {
+                            fichierNeuf.delete()
+                            val raison = be.sebo.besoplayer.util.EchecsListes.raisonListe(freshList.size, ancienneTaille)
+                            Log.w("PlayerViewModel", "Mise à jour M3U de ${account?.name} : $raison, ancienne liste gardée")
+                            be.sebo.besoplayer.util.BoiteNoire.evenement("Mise à jour M3U de ${account?.name} : $raison, ancienne liste gardée")
+                            account?.let { noterListeRefusee(it, be.sebo.besoplayer.util.EchecsListes.TYPE_M3U, raison) }
+                            return@withContext
+                        }
+                        // Liste acceptée : elle prend la place de l'ancienne (remplacement d'un seul coup sur Android)
+                        if (!fichierNeuf.renameTo(cacheFile)) {
+                            cacheFile.delete()
+                            if (!fichierNeuf.renameTo(cacheFile)) throw java.io.IOException("Liste M3U impossible à enregistrer")
+                        }
 
                         account?.let { acc ->
                             cacheLive[acc.id] = freshList
@@ -5665,6 +6034,7 @@ class PlayerViewModel @Inject constructor(
                                 playlistSearchRepository.indexItems(acc.id, "m3u", freshList)
                             }
                             updateAccountIndexTime(acc, "live")
+                            noterListeRecue(acc.id, be.sebo.besoplayer.util.EchecsListes.TYPE_M3U)
                         }
 
                         withContext(Dispatchers.Main) {
@@ -5676,7 +6046,12 @@ class PlayerViewModel @Inject constructor(
                     }
                 }
             } catch (e: Exception) {
+                fichierNeuf.delete() // téléchargement coupé en route : l'ancienne liste reste intacte
                 Log.e("PlayerViewModel", "Erreur téléchargement M3U", e)
+                // Mise à jour automatique refusée : nouvel essai dans 24 h, erreur au 2e refus (util/EchecsListes)
+                if (isBackgroundDownload && account != null && e !is kotlinx.coroutines.CancellationException) {
+                    noterListeRefusee(account, be.sebo.besoplayer.util.EchecsListes.TYPE_M3U, MessageErreur.pour(e))
+                }
                 if (!isBackgroundDownload) {
                     withContext(Dispatchers.Main) {
                         _statusMessage.emit("Erreur réseau : " + MessageErreur.pour(e) + " ❌")
@@ -5847,7 +6222,7 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             val saison = saisonDuDossier(serie)
             val nomSerie = serie.seriesTitle ?: serie.title
-            val libelle = if (saison != null) "Saison $saison" else getFormattedTitleForItem(serie)
+            val libelle = if (saison != null) "Saison $saison" else titreAffiche(serie)
             val detail = try {
                 _mediaDetailCache[serie.id]?.takeIf { it.episodes.isNotEmpty() } ?: fetchMediaDetailInternal(serie)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -5882,7 +6257,7 @@ class PlayerViewModel @Inject constructor(
         // Même règle que savePlaybackProgress (films et séries), jamais un dossier
         val liste = titres.filter { !it.id.startsWith("folder_") && (isMovieItem(it) || isSeriesItem(it) || isEpisode(it)) }
         val profil = activeProfile.value.id
-        val nom = libelle ?: liste.singleOrNull()?.let { getFormattedTitleForItem(it) }
+        val nom = libelle ?: liste.singleOrNull()?.let { titreAffiche(it) }
         if (vu) {
             if (liste.isEmpty()) return
             val avant = liste.associateWith { progressDao.getProgressForProfile(profil, getUniversalId(it)) ?: progressDao.getProgressForProfile(profil, it.id) }
@@ -5901,6 +6276,13 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun getFormattedTitleForItem(item: PlaylistItem): String = TitresMedia.getFormattedTitleForItem(item)
+
+    /**
+     * Titre à AFFICHER dans les listes, les cartes et les fenêtres : le titre mis en forme sans ses parenthèses vides
+     * (Sébastien, 07/12/2026 : « Le FR reste mais les parenthèses peuvent partir », puis les cartes « Séries à
+     * terminer »). Jamais pour un identifiant : getFormattedTitleForItem fabrique ceux de la progression.
+     */
+    fun titreAffiche(item: PlaylistItem): String = be.sebo.besoplayer.util.BarreLecture.sansParenthesesVides(getFormattedTitleForItem(item))
 
     fun downloadItem(item: PlaylistItem) {
         viewModelScope.launch {
@@ -6022,6 +6404,41 @@ class PlayerViewModel @Inject constructor(
     fun hideAccountMenu() { _showAccountMenu.value = false }
     fun stopAndShowMenu() {
         stopPlayback(shouldNavigateToHome = false)
+    }
+
+    /**
+     * Bouton maison de la télécommande du téléphone ou du widget, reçu par la télé (07/12/2026, util/AccueilTelecommande) :
+     * l'Accueil de BesoPlayer s'ouvre, sans perdre ce qui joue (direct derrière les menus discrets, film ou épisode
+     * en pause derrière les menus, radio qui continue). Avant, la touche Accueil d'Android, refusée par le système.
+     */
+    fun accueilDepuisTelecommande() {
+        if (_isGlobalSearchOpen.value) closeGlobalSearch()
+        if (_selectedMediaDetail.value != null) dismissMediaDetail(forPlayback = false)
+        val enCours = _currentChannel.value
+        val geste = be.sebo.besoplayer.util.AccueilTelecommande.decider(
+            estTele = DeviceUtils.isTv(context),
+            videoChargee = enCours != null,
+            radio = enCours != null && (enCours.isRadio || enCours.id.startsWith("radio_")),
+            direct = enCours != null && isTvChannel(enCours)
+        )
+        when (geste) {
+            be.sebo.besoplayer.util.AccueilTelecommande.Geste.DIRECT_DERRIERE -> _isSplitMode.value = true
+            be.sebo.besoplayer.util.AccueilTelecommande.Geste.VIDEO_EN_PAUSE -> {
+                if (player.playWhenReady) player.pause()
+                sauvegarderProgressionEnCours()
+                _isSplitMode.value = false
+                // Menus ouverts sur la vidéo en pause, sans rouvrir sa fiche : Retour à la racine de l'Accueil ou la
+                // touche lecture la ramènent (RetourEnPause)
+                ficheVideoEnPause = null
+                _menusSurVideoEnPause.value = true
+            }
+            be.sebo.besoplayer.util.AccueilTelecommande.Geste.RADIO -> {}
+            be.sebo.besoplayer.util.AccueilTelecommande.Geste.ACCUEIL -> _isSplitMode.value = false
+        }
+        if (_currentScreen.value != Screen.HOME) navigateTo(Screen.HOME)
+        _isMenuVisible.value = true
+        _isMenuContentVisible.value = true
+        Log.w("PlayerViewModel", "Télécommande : Accueil ($geste)")
     }
 
     // ── Télé : menus ouverts par-dessus un film ou un épisode en pause (RetourEnPause, 22/11/2026) ──────────────
@@ -6215,7 +6632,8 @@ class PlayerViewModel @Inject constructor(
             cast = item.cast ?: (if (isSameSeries) currentPreview?.cast else null),
             director = item.director ?: (if (isSameSeries) currentPreview?.director else null),
             releaseDate = item.releaseDate ?: (if (isSameSeries) currentPreview?.releaseDate else null),
-            isSeasonsLoading = isSeriesItem(item) || item.id.contains("folder_series_info_")
+            // Même règle que le chargement de la fiche (avant : sans les séries M3U, 07/12/2026)
+            isSeasonsLoading = be.sebo.besoplayer.util.InfosFiche.estSerie(item)
         )
 
         previewJob = viewModelScope.launch {
@@ -6280,6 +6698,199 @@ class PlayerViewModel @Inject constructor(
     private fun loadMappedItemsFromDisk(accountId: Long, type: String): List<PlaylistItem>? {
         val key = "mapped_${type}_$accountId"
         return cacheManager.loadCacheStream(key, object : com.google.gson.reflect.TypeToken<List<PlaylistItem>>() {})
+    }
+
+    // --- Listes refusées par un serveur (util/EchecsListes, 07/12/2026) ---
+
+    private fun etatRefus(compteId: Long, type: String): be.sebo.besoplayer.util.EchecsListes.Etat? =
+        be.sebo.besoplayer.util.EchecsListes.lire(
+            prefsEchecs.getString(be.sebo.besoplayer.util.EchecsListes.cle(compteId, type), null)
+        )
+
+    /** Le compte a-t-il une liste refusée 2 fois de suite (compte désactivé, 07/12/2026 13:30) ? */
+    private fun compteEnErreur(compteId: Long): Boolean =
+        be.sebo.besoplayer.util.EchecsListes.erreursDetaillees(prefsEchecs.all.mapValues { it.value as? String })
+            .containsKey(compteId)
+
+    /**
+     * Une mise à jour automatique de cette liste peut-elle partir (aucun refus depuis moins de 24 h, compte pas en
+     * erreur) ? Un compte en erreur n'a plus aucune mise à jour, même pour ses autres listes : il vient d'être désactivé,
+     * et la boucle des 15 min peut encore l'avoir dans la liste des comptes qu'elle parcourt.
+     */
+    private fun peutMettreAJour(compteId: Long, type: String): Boolean =
+        !compteEnErreur(compteId) &&
+            be.sebo.besoplayer.util.EchecsListes.peutRessayer(etatRefus(compteId, type), System.currentTimeMillis())
+
+    /** Liste reçue et rangée : les refus notés pour elle s'effacent. */
+    private fun noterListeRecue(compteId: Long, type: String) {
+        val cle = be.sebo.besoplayer.util.EchecsListes.cle(compteId, type)
+        if (prefsEchecs.contains(cle)) prefsEchecs.edit().remove(cle).apply()
+    }
+
+    /**
+     * L'appareil a-t-il internet ? Vrai quand Android a vérifié la connexion (NET_CAPABILITY_VALIDATED) ; null si
+     * Android ne peut pas le dire. Sert à ne pas compter comme un refus du serveur une coupure chez soi (07/12/2026).
+     */
+    private fun internetValide(): Boolean? = try {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        val reseau = cm?.activeNetwork
+        if (cm == null) null
+        else if (reseau == null) false
+        else cm.getNetworkCapabilities(reseau)?.let {
+            it.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                it.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } ?: false
+    } catch (e: Exception) {
+        null
+    }
+
+    /** Mise à jour automatique refusée : nouvel essai dans 24 h ; au 2e refus de suite, compte en erreur. */
+    private suspend fun noterListeRefusee(account: M3UAccount, type: String, raison: String) {
+        val regle = be.sebo.besoplayer.util.EchecsListes
+        // Pas d'internet sur l'appareil (box redémarrée, Wi-Fi coupé) : ce n'est pas le compte qui refuse. Rien n'est
+        // noté, et la boucle des 15 min réessaie comme avant, jusqu'au retour d'internet (07/12/2026).
+        if (!regle.refusACompter(internetValide())) {
+            Log.w("PlayerViewModel", "Mise à jour $type de ${account.name} : échec sans internet ($raison), pas compté")
+            be.sebo.besoplayer.util.BoiteNoire.evenement(
+                "Mise à jour $type de ${account.name} : échec sans internet sur l'appareil ($raison), pas compté comme un refus"
+            )
+            return
+        }
+        val maintenant = System.currentTimeMillis()
+        // Abonnement fini (Sébastien, 07/12/2026 13:31) : date de fin donnée par le portail Stalker de CE compte il y a
+        // moins de 24 h, et déjà passée = erreur dès ce 1er refus, avec la date, sans attendre 24 h de plus.
+        val fin = finAbonnementPassee(account, maintenant)
+        val raisonNotee = if (fin != null) be.sebo.besoplayer.util.FinAbonnement.raison(fin) else raison
+        if (fin != null) {
+            be.sebo.besoplayer.util.BoiteNoire.evenement("Mise à jour $type de ${account.name} : refus ($raison), $raisonNotee")
+        }
+        val etat = regle.apresRefus(etatRefus(account.id, type), maintenant, raisonNotee)
+        // commit (écriture immédiate) : l'erreur doit être notée AVANT la désactivation, que l'écran Comptes suit
+        prefsEchecs.edit().putString(regle.cle(account.id, type), regle.texte(etat)).commit()
+        val nom = regle.nomListe(type)
+        val quoi = if (nom == "liste") "Liste" else "Liste des $nom"
+        if (regle.enErreur(etat) && regle.finAbonnement(etat)) {
+            try {
+                accountRepository.toggleAccountActive(account.id, false)
+            } catch (e: Exception) {
+                Log.e("PlayerViewModel", "Désactivation du compte ${account.name} impossible", e)
+            }
+            Log.w("PlayerViewModel", "Compte ${account.name} désactivé : $quoi refusée, ${etat.raison}")
+            be.sebo.besoplayer.util.BoiteNoire.evenement("Compte ${account.name} en erreur et désactivé : $quoi refusée, ${etat.raison}")
+            _statusMessage.emit("⚠️ [${account.name}] ${etat.raison} : compte désactivé. Comptes pour le réactiver")
+        } else if (regle.enErreur(etat)) {
+            // Règle de Sébastien (07/12/2026 13:07) : au 2e refus, le compte est désactivé, avec le message d'erreur sur
+            // sa carte dans Comptes. Il sort des sections et de la recherche ; s'il était affiché, l'appli passe au
+            // compte actif suivant (collecte des comptes actifs). Le réactiver efface ses refus (AccountViewModel).
+            try {
+                accountRepository.toggleAccountActive(account.id, false)
+            } catch (e: Exception) {
+                Log.e("PlayerViewModel", "Désactivation du compte ${account.name} impossible", e)
+            }
+            Log.w("PlayerViewModel", "Compte ${account.name} désactivé : $quoi refusée ${etat.refus} fois de suite ($raison)")
+            be.sebo.besoplayer.util.BoiteNoire.evenement(
+                "Compte ${account.name} en erreur et désactivé : $quoi refusée ${etat.refus} fois de suite ($raison)"
+            )
+            _statusMessage.emit("⚠️ [${account.name}] $quoi refusée 2 fois de suite : compte désactivé. Comptes pour le réactiver")
+        } else {
+            Log.w("PlayerViewModel", "Mise à jour $type de ${account.name} refusée ($raison), nouvel essai dans 24 h")
+            be.sebo.besoplayer.util.BoiteNoire.evenement("Mise à jour $type de ${account.name} : refusée ($raison), nouvel essai dans 24 h")
+        }
+    }
+
+    /**
+     * Instant de fin de l'abonnement de ce compte s'il est sûrement passé, sinon null (07/12/2026). Comptes Stalker
+     * seulement : la date vient de la connexion à SON portail (portail + adresse MAC), lue il y a moins de 24 h
+     * (util/FinAbonnement). Les autres comptes gardent la règle des 2 refus.
+     */
+    private fun finAbonnementPassee(account: M3UAccount, maintenant: Long): Long? {
+        if (account.getAccountType() != AccountType.STALKER) return null
+        val (texte, lu) = stalkerRepository.finAbonnement(account.url, account.macAddress.orEmpty()) ?: return null
+        return be.sebo.besoplayer.util.FinAbonnement.finie(texte, lu, maintenant)
+    }
+
+    /** « Actualiser » sur le compte : tous ses refus s'effacent, il sort de l'erreur. */
+    private fun effacerRefus(compteId: Long) {
+        val debut = "${compteId}_"
+        val cles = prefsEchecs.all.keys.filter { it.startsWith(debut) }
+        if (cles.isNotEmpty()) prefsEchecs.edit().apply { cles.forEach { remove(it) } }.apply()
+    }
+
+    /**
+     * Réparation de l'index de recherche, à chaque ouverture (07/12/2026) : efface les titres rangés sans compte (ou
+     * sous un compte supprimé), puis range de nouveau, sous leur compte, les listes Xtream et Stalker déjà sur
+     * l'appareil qui n'ont aucun titre dans l'index (films et séries Stalker reçus d'un bloc, rangés sans compte
+     * avant le 07/12). Les listes M3U se rangent de nouveau à leur prochaine lecture ou mise à jour (reindexerM3u :
+     * aucun titre sous leur compte). Une requête de comptage, et une relecture du disque seulement pour une liste absente.
+     */
+    /**
+     * Listes Stalker coupées à 100 pages avant le 07/12/2026 (util/PagesStalker) : chaque liste Stalker déjà sur
+     * l'appareil est notée « vieille » une seule fois, et la boucle des 15 min la retélécharge en entier, avec ses règles
+     * habituelles (hors vidéo sur la télé, ancienne liste affichée en attendant, refus). Une fois par compte et par type ;
+     * une liste jamais téléchargée n'est pas concernée (sa première lecture est déjà complète).
+     */
+    private suspend fun rattraperListesStalker() = withContext(filDeFond) {
+        val prefs = context.getSharedPreferences("stalker_pages", Context.MODE_PRIVATE)
+        try {
+            val comptes = accountRepository.allAccounts.first().filter { it.getAccountType() == AccountType.STALKER }
+            for (acc in comptes) {
+                for (type in listOf("live", "vod", "series")) {
+                    val cle = "${acc.id}_$type"
+                    if (prefs.getBoolean(cle, false)) continue
+                    val fait = verrouIndexation.withLock {
+                        val actuel = accountRepository.getAccountById(acc.id) ?: return@withLock false
+                        val date = when (type) {
+                            "live" -> actuel.lastIndexedLive
+                            "vod" -> actuel.lastIndexedVod
+                            else -> actuel.lastIndexedSeries
+                        }
+                        if (date > 1L) {
+                            accountRepository.updateAccount(be.sebo.besoplayer.util.MemoireSections.avecIndexation(actuel, type, 1L))
+                            be.sebo.besoplayer.util.BoiteNoire.evenement(
+                                "Liste $type de ${acc.name} : à retélécharger en entier (avant : 100 pages au plus)"
+                            )
+                        }
+                        true
+                    }
+                    if (fait) prefs.edit().putBoolean(cle, true).apply()
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("PlayerViewModel", "Rattrapage des listes Stalker impossible", e)
+        }
+    }
+
+    private suspend fun reparerIndexRecherche() = withContext(filDeFond) {
+        try {
+            val comptage = playlistSearchRepository.comptageNumeros()
+            val comptes = accountRepository.allAccounts.first()
+            val ids = comptes.map { it.id }.toSet()
+            val sansCompte = comptage.filter { c -> c.accountId.let { it == null || it !in ids } }.sumOf { it.total }
+            if (sansCompte > 0) {
+                val effaces = playlistSearchRepository.purgerSansCompte()
+                be.sebo.besoplayer.util.BoiteNoire.evenement("Index de recherche : $effaces titres sans compte effacés")
+            }
+            val dejaRanges = comptage.filter { it.total > 0 && it.accountId != null }.map { it.accountId to it.categoryType }.toSet()
+            for (acc in comptes) {
+                val t = acc.getAccountType()
+                if (t != AccountType.XTREAM && t != AccountType.STALKER) continue
+                for (type in listOf("live", "vod", "series")) {
+                    if ((acc.id to type) in dejaRanges) continue
+                    val liste = loadMappedItemsFromDisk(acc.id, type)
+                    if (liste.isNullOrEmpty()) continue
+                    playlistSearchRepository.indexItems(acc.id, type, liste)
+                    be.sebo.besoplayer.util.BoiteNoire.evenement(
+                        "Index de recherche : ${acc.name} $type rangé sous son compte, ${liste.size} titres"
+                    )
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("PlayerViewModel", "Réparation de l'index de recherche impossible", e)
+        }
     }
 
     private suspend fun loadAllItems(type: String, force: Boolean = false, specificAccount: M3UAccount? = null, enrichTmdb: Boolean = true) {
@@ -6358,6 +6969,32 @@ class PlayerViewModel @Inject constructor(
 
         // S'il y a déjà un cache, la mise à jour 24h se fait en arrière-plan sans bloquer l'IHM
         val isBackgroundUpdate = (existingCachedItems != null && existingCachedItems.isNotEmpty() && !force)
+
+        // Liste refusée (util/EchecsListes, 07/12/2026) : une mise à jour automatique attend 24 h après un refus, et ne
+        // repart plus après 2 refus de suite. L'ancienne liste vient d'être remise en mémoire : elle reste affichée.
+        val compteParDossiers = account.getAccountType() == AccountType.XTREAM || account.getAccountType() == AccountType.STALKER
+        if (isBackgroundUpdate && compteParDossiers && !peutMettreAJour(account.id, type)) {
+            activeIndexingTypes.remove(indexingKey)
+            return
+        }
+        // Vrai quand une liste a été reçue et rangée ; sinon, pour une mise à jour automatique, c'est un refus. Une liste
+        // vide reçue alors que l'ancienne avait des titres est un refus et ne la remplace pas (compte expiré).
+        var listeRecue = false
+        // Depuis le 07/12/2026 13:31 (Sébastien) : une liste qui s'effondre (moins de 10 % de l'ancienne, ancienne d'au
+        // moins 100 titres) est aussi un refus, et ne remplace pas l'ancienne. [raisonRefus] le dit sur la carte du compte.
+        var raisonRefus: String? = null
+        val ancienneTaille = existingCachedItems?.size ?: 0
+        fun <T> recue(liste: List<T>?): List<T>? {
+            val acceptee = be.sebo.besoplayer.util.EchecsListes.listeRecue(liste, isBackgroundUpdate, ancienneTaille)
+            if (acceptee == null && liste != null) {
+                val raison = be.sebo.besoplayer.util.EchecsListes.raisonListe(liste.size, ancienneTaille)
+                raisonRefus = raison
+                Log.w("PlayerViewModel", "Mise à jour $type de ${account.name} : $raison, ancienne liste gardée")
+                be.sebo.besoplayer.util.BoiteNoire.evenement("Mise à jour $type de ${account.name} : $raison, ancienne liste gardée")
+            }
+            return acceptee
+        }
+
         // Montrés seulement pour une indexation au premier plan ; retirés à la fin quoi qu'il arrive (finally)
         val statusText = "[${account.name}] Indexation ${type.uppercase()}..."
         var travail: Long? = null
@@ -6403,7 +7040,7 @@ class PlayerViewModel @Inject constructor(
                         "live" -> {
                             val res = xtreamRepository.getLiveStreams(baseUrl, user, pass, "0")
                             val streams = res.getOrNull() ?: xtreamRepository.getLiveStreams(baseUrl, user, pass, null).getOrNull()
-                            streams?.let { sList: List<be.sebo.besoplayer.data.remote.XtreamLiveStream> ->
+                            recue(streams)?.let { sList: List<be.sebo.besoplayer.data.remote.XtreamLiveStream> ->
                                 val mapped = withContext(calcul) {
                                     sList.map { s ->
                                         ensureActive() // une vidéo démarre : on s'arrête ici (util/HorsVideo)
@@ -6427,13 +7064,13 @@ class PlayerViewModel @Inject constructor(
                                 }
                                 cacheAllLivePerAccount[account.id] = mapped
                                 saveMappedItemsToDisk(account.id, "live", mapped, fond = isBackgroundUpdate)
-                                updateAccountIndexTime(account, "live")
+                                updateAccountIndexTime(account, "live"); listeRecue = true
                             }
                         }
                         "vod" -> {
                             val res = xtreamRepository.getVodStreams(baseUrl, user, pass, "0")
                             val streams = res.getOrNull() ?: xtreamRepository.getVodStreams(baseUrl, user, pass, null).getOrNull()
-                            streams?.let { sList: List<be.sebo.besoplayer.data.remote.XtreamVodStream> ->
+                            recue(streams)?.let { sList: List<be.sebo.besoplayer.data.remote.XtreamVodStream> ->
                                 val mapped = withContext(calcul) {
                                     sList.map { s ->
                                         ensureActive() // une vidéo démarre : on s'arrête ici (util/HorsVideo)
@@ -6455,7 +7092,7 @@ class PlayerViewModel @Inject constructor(
                                 }
                                 cacheAllVodPerAccount[account.id] = mapped
                                 saveMappedItemsToDisk(account.id, "vod", mapped, fond = isBackgroundUpdate)
-                                updateAccountIndexTime(account, "vod")
+                                updateAccountIndexTime(account, "vod"); listeRecue = true
                             }
                         }
                         "series" -> {
@@ -6464,7 +7101,7 @@ class PlayerViewModel @Inject constructor(
                                 res = xtreamRepository.getSeries(baseUrl, user, pass, null)
                             }
 
-                            res.getOrNull()?.let { series: List<be.sebo.besoplayer.data.remote.XtreamSeries> ->
+                            recue(res.getOrNull())?.let { series: List<be.sebo.besoplayer.data.remote.XtreamSeries> ->
                                 val mapped = withContext(calcul) {
                                     series.map { s ->
                                         ensureActive() // une vidéo démarre : on s'arrête ici (util/HorsVideo)
@@ -6489,7 +7126,7 @@ class PlayerViewModel @Inject constructor(
                                 }
                                 cacheAllSeriesPerAccount[account.id] = mapped
                                 saveMappedItemsToDisk(account.id, "series", mapped, fond = isBackgroundUpdate)
-                                updateAccountIndexTime(account, "series")
+                                updateAccountIndexTime(account, "series"); listeRecue = true
                             }
                         }
                     }
@@ -6504,7 +7141,7 @@ class PlayerViewModel @Inject constructor(
                                 pin = pin,
                                 categoryName = "Live"
                             )
-                            res.getOrNull()?.let { list: List<PlaylistItem> ->
+                            recue(res.getOrNull())?.let { list: List<PlaylistItem> ->
                                 // Préparation hors du fil principal, comme pour Xtream (27/11/2026)
                                 cacheAllLivePerAccount[account.id] = withContext(calcul) {
                                     list.map { it.copy(
@@ -6514,7 +7151,7 @@ class PlayerViewModel @Inject constructor(
                                         accountId = account.id
                                     ) }
                                 }.also { saveMappedItemsToDisk(account.id, "live", it, fond = isBackgroundUpdate) }
-                                updateAccountIndexTime(account, "live")
+                                updateAccountIndexTime(account, "live"); listeRecue = true
                             }
                         }
                         "vod", "series" -> {
@@ -6523,13 +7160,18 @@ class PlayerViewModel @Inject constructor(
                             if (resStalker.isFailure || resStalker.getOrNull()?.isEmpty() == true) {
                                 val cats = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), type).getOrNull()
                                 val allItems = java.util.Collections.synchronizedList(mutableListOf<PlaylistItem>())
+                                // Dossiers refusés (07/12/2026) : avant, ils étaient oubliés sans bruit, et une liste à
+                                // moitié pouvait remplacer l'ancienne lors d'une mise à jour automatique.
+                                val dossiersRefuses = java.util.concurrent.atomic.AtomicInteger(0)
                                 // Hors du fil principal (27/11/2026) : chaque dossier est préparé à côté, et withContext
                                 // attend la fin de tous, comme coroutineScope avant. allItems est déjà protégée.
                                 withContext(Dispatchers.Default) {
                                     cats?.forEach { cat ->
                                         launch {
                                             val catId = cat.id.substringAfter("_cat_").substringBefore(".0")
-                                            stalkerRepository.getItemsForFolder(account.url, account.macAddress.orEmpty(), type, catId, pin).getOrNull()?.let { items ->
+                                            val resDossier = stalkerRepository.getItemsForFolder(account.url, account.macAddress.orEmpty(), type, catId, pin)
+                                            if (resDossier.isFailure) dossiersRefuses.incrementAndGet()
+                                            resDossier.getOrNull()?.let { items ->
                                                 val mapped = items.map { item ->
                                                     val rawId = item.id.removePrefix("stalker_vod_").removePrefix("stalker_series_")
                                                     val finalId = if (type == "series") "folder_series_info_${account.id}_$rawId" else "stalker_vod_${account.id}_$rawId"
@@ -6549,10 +7191,18 @@ class PlayerViewModel @Inject constructor(
                                         }
                                     }
                                 }
-                                resStalker = Result.success(allItems)
+                                val refuses = dossiersRefuses.get()
+                                resStalker = if (cats == null || (refuses > 0 && isBackgroundUpdate)) {
+                                    // Mise à jour automatique : une liste où manque un dossier ne remplace pas l'ancienne
+                                    Result.failure(java.io.IOException(
+                                        if (cats == null) "Dossiers du portail illisibles" else "$refuses dossiers refusés sur ${cats.size}"
+                                    ))
+                                } else {
+                                    Result.success(allItems)
+                                }
                                 isAlreadyMapped = true
                             }
-                            resStalker.getOrNull()?.let { list: List<PlaylistItem> ->
+                            recue(resStalker.getOrNull())?.let { list: List<PlaylistItem> ->
                                 // Préparation hors du fil principal, comme pour Xtream (27/11/2026)
                                 val mapped = if (isAlreadyMapped) list else withContext(calcul) {
                                     list.map {
@@ -6574,11 +7224,11 @@ class PlayerViewModel @Inject constructor(
                                 if (type == "vod") {
                                     cacheAllVodPerAccount[account.id] = mapped
                                     saveMappedItemsToDisk(account.id, "vod", mapped, fond = isBackgroundUpdate)
-                                    updateAccountIndexTime(account, "vod")
+                                    updateAccountIndexTime(account, "vod"); listeRecue = true
                                 } else {
                                     cacheAllSeriesPerAccount[account.id] = mapped
                                     saveMappedItemsToDisk(account.id, "series", mapped, fond = isBackgroundUpdate)
-                                    updateAccountIndexTime(account, "series")
+                                    updateAccountIndexTime(account, "series"); listeRecue = true
                                 }
                             }
                         }
@@ -6609,10 +7259,16 @@ class PlayerViewModel @Inject constructor(
             } else {
                 miseAJour()
             }
+            // Liste reçue : les refus notés s'effacent. Mise à jour automatique sans liste : refus (util/EchecsListes)
+            if (compteParDossiers) {
+                if (listeRecue) noterListeRecue(account.id, type)
+                else if (isBackgroundUpdate) noterListeRefusee(account, type, raisonRefus ?: "aucune liste reçue")
+            }
             } catch (e: Exception) {
                 // Une annulation (compte changé) n'est pas une erreur : avant, « Erreur indexation ❌ » restait pour toujours
                 if (MessageErreur.estAnnulation(e)) throw e
                 Log.e("PlayerViewModel", "Erreur recherche globale ${account.name} $type", e)
+                if (isBackgroundUpdate && compteParDossiers) noterListeRefusee(account, type, MessageErreur.pour(e))
                 if (isBackgroundUpdate) {
                     be.sebo.besoplayer.util.BoiteNoire.evenement("Mise à jour $type de ${account.name} : échec (${e.javaClass.simpleName})")
                 }

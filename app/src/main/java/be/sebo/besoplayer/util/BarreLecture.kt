@@ -6,7 +6,8 @@ package be.sebo.besoplayer.util
  *
  * Plus de cadre noir : un dégradé qui monte du bas de l'image. Le nom de ce qui joue et l'émission en cours tiennent
  * sur une seule ligne, « TF1 HD · Grands reportages », au lieu de deux lignes l'une sous l'autre.
- * La télé garde sa propre barre (TvPlaybackControls), inchangée.
+ * La télé suit le même modèle depuis le 07/12/2026 (Sébastien : « rendre plus discrète la barre de lecture comme sur
+ * le téléphone ») : TvPlaybackControls, en une bande comme le téléphone couché, avec le même délai.
  */
 object BarreLecture {
 
@@ -25,10 +26,23 @@ object BarreLecture {
     /**
      * Compose la ligne du haut. L'émission n'est ajoutée que si elle a un titre et qu'elle ne répète pas le nom de
      * la chaîne (certains guides donnent le nom de la chaîne comme émission). Sans nom, l'émission prend sa place.
+     * Les deux textes passent par [sansParenthesesVides].
      */
     fun ligne(titre: String?, emission: String?): Ligne {
-        val t = titre?.trim().orEmpty()
-        val e = emission?.trim()?.takeIf { it.isNotEmpty() && !it.equals(t, ignoreCase = true) }
+        val t = sansParenthesesVides(titre)
+        val e = sansParenthesesVides(emission).takeIf { it.isNotEmpty() && !it.equals(t, ignoreCase = true) }
         return if (t.isEmpty() && e != null) Ligne(e, null) else Ligne(t, e)
     }
+
+    private val PARENTHESES_VIDES = Regex("""\(\s*\)""")
+    private val ESPACES = Regex("""\s{2,}""")
+
+    /**
+     * Titre AFFICHÉ sans parenthèses vides (Sébastien, 07/12/2026 : « |FR| Power : Nemesis () S01 E08 », « le FR
+     * reste mais les parenthèses peuvent partir ») : « |FR| Power : Nemesis S01 E08 ». Le fournisseur donne une
+     * année vide. Seulement à l'affichage : le titre mis en forme (TitresMedia.getFormattedTitleForItem, cleanTitle)
+     * sert aussi aux identifiants de progression et ne doit pas changer.
+     */
+    fun sansParenthesesVides(texte: String?): String =
+        texte.orEmpty().replace(PARENTHESES_VIDES, " ").replace(ESPACES, " ").trim()
 }

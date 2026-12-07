@@ -34,7 +34,21 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -122,14 +136,21 @@ fun HomeDashboard(
             title = { Text("Supprimer de l'historique") },
             text = { Text("Voulez-vous retirer \"${itemToRemove?.title}\" de votre historique d'accueil ?") },
             confirmButton = {
-                TextButton(onClick = { 
+                val supprimer = {
                     itemToRemove?.let { viewModel.removeFromHistory(it) }
-                    itemToRemove = null 
-                }) { Text("Supprimer", color = MaterialTheme.colorScheme.error) }
+                    itemToRemove = null
+                }
+                // Télé : boutons de choix lisibles sous le curseur (BoutonChoixTv, 07/12/2026)
+                if (isTv) BoutonChoixTv("Supprimer", onClick = supprimer)
+                else TextButton(onClick = supprimer) { Text("Supprimer", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { itemToRemove = null }) { Text("Annuler") }
-            }
+                if (isTv) BoutonChoixTv("Annuler", onClick = { itemToRemove = null }, focusInitial = true)
+                else TextButton(onClick = { itemToRemove = null }) { Text("Annuler") }
+            },
+            containerColor = if (isTv) Color(0xFF1A1A1A) else AlertDialogDefaults.containerColor,
+            titleContentColor = if (isTv) Color.White else AlertDialogDefaults.titleContentColor,
+            textContentColor = if (isTv) Color.White else AlertDialogDefaults.textContentColor
         )
     }
 
@@ -137,16 +158,30 @@ fun HomeDashboard(
         AlertDialog(
             onDismissRequest = { folderToRemove = null },
             title = { Text("Retirer de l'accueil") },
-            text = { Text("Voulez-vous retirer le dossier \"${folderToRemove?.title}\" de la page d'accueil ?") },
+            text = {
+                val nom = be.sebo.besoplayer.util.BarreLecture.sansParenthesesVides(folderToRemove?.title.orEmpty())
+                val element = folderToRemove?.element
+                Text(when {
+                    be.sebo.besoplayer.util.FichesDossiers.estRadio(element) -> "Voulez-vous retirer la radio « $nom » de la page d'accueil ?"
+                    element != null -> "Voulez-vous retirer le film « $nom » de la page d'accueil ?"
+                    else -> "Voulez-vous retirer « $nom » de la page d'accueil ?"
+                })
+            },
             confirmButton = {
-                TextButton(onClick = { 
+                val retirer = {
                     folderToRemove?.let { viewModel.unpinFolderFromHome(it) }
-                    folderToRemove = null 
-                }) { Text("Retirer", color = MaterialTheme.colorScheme.error) }
+                    folderToRemove = null
+                }
+                if (isTv) BoutonChoixTv("Retirer", onClick = retirer)
+                else TextButton(onClick = retirer) { Text("Retirer", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { folderToRemove = null }) { Text("Annuler") }
-            }
+                if (isTv) BoutonChoixTv("Annuler", onClick = { folderToRemove = null }, focusInitial = true)
+                else TextButton(onClick = { folderToRemove = null }) { Text("Annuler") }
+            },
+            containerColor = if (isTv) Color(0xFF1A1A1A) else AlertDialogDefaults.containerColor,
+            titleContentColor = if (isTv) Color.White else AlertDialogDefaults.titleContentColor,
+            textContentColor = if (isTv) Color.White else AlertDialogDefaults.textContentColor
         )
     }
 
@@ -161,6 +196,49 @@ fun HomeDashboard(
     val memoireAccueil = remember { be.sebo.besoplayer.ui.components.MemoireCurseurTele() }
     val entreeAccueil = remember { be.sebo.besoplayer.util.EntreeDifferee() }
     val boutonsEnTete = remember { setOf("recherche", "media_local", "fermer") }
+
+    // Bulle des tendances (télé, Sébastien 07/12/2026 13:31, en bulle de BD sans image depuis 14:15) : quand le curseur
+    // s'arrête 0,6 s sur un film ou une série des tendances, une bulle collée à l'affiche montre le titre, l'année, la
+    // note, « Sur Prime » si le titre y est et le résumé ; elle se ferme dès que le curseur bouge (util/FenetreTendance).
+    // Même bulle pour les séries épinglées comme dossiers depuis le 07/12/2026 22:29 (affiche + résumé, util/FichesDossiers).
+    // Les positions (carte, accueil) sont des états lus par la bulle seule : ouverte, elle suit l'affiche jusqu'à la fin
+    // du défilement de la rangée ; fermée, personne ne les lit et rien ne se redessine.
+    val positionsSurvol = remember { PositionsSurvol() }
+    var carteSurvolee by remember { mutableStateOf<TendanceSurvolee?>(null) }
+    var fenetreTendance by remember { mutableStateOf<TendanceSurvolee?>(null) }
+    LaunchedEffect(carteSurvolee) {
+        fenetreTendance = null
+        val carte = carteSurvolee ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(be.sebo.besoplayer.util.FenetreTendance.DELAI_MS)
+        fenetreTendance = carte
+    }
+    fun suiviBulle(bulle: TendanceSurvolee): Modifier = if (!isTv) Modifier else Modifier
+        .onFocusChanged { etat ->
+            if (etat.isFocused) {
+                positionsSurvol.cle = bulle.cle
+                carteSurvolee = bulle
+            } else if (carteSurvolee?.cle == bulle.cle) {
+                carteSurvolee = null
+            }
+        }
+        .onGloballyPositioned { if (positionsSurvol.cle == bulle.cle) positionsSurvol.carte = it.boundsInRoot() }
+    fun suiviTendance(item: TmdbItem, serie: Boolean, cle: String): Modifier = suiviBulle(
+        TendanceSurvolee(
+            cle = cle,
+            titre = item.getDisplayName(),
+            infos = be.sebo.besoplayer.util.FenetreTendance.infos(item.releaseDate ?: item.firstAirDate, item.voteAverage),
+            resume = item.overview?.trim().orEmpty(),
+            tmdbId = item.id,
+            serie = serie
+        )
+    )
+
+    // Fiches (affiche, résumé) des séries et films épinglés, préparées en arrière-plan ; sur le téléphone aussi depuis le
+    // 08/12/2026 (Sébastien : « je vois les affiches des séries épinglées sur la tv mais pas sur le s25 »)
+    val fichesDossiers by viewModel.fichesDossiers.collectAsStateWithLifecycle()
+    LaunchedEffect(pinnedFolders) {
+        if (pinnedFolders.isNotEmpty()) viewModel.preparerFichesDossiers(pinnedFolders)
+    }
 
     val activeSections = remember(recentChannels, recentMovies, recentSeries, trendingMovies, trendingSeries, pinnedFolders, tmdbKey) {
         val list = mutableListOf<FocusRequester>()
@@ -207,534 +285,845 @@ fun HomeDashboard(
     // le curseur reste sur le menu le temps que les cartes arrivent (constaté le 21/11 à l'ouverture par OK : un
     // bouton de l'en-tête s'allumait une demi-seconde), au plus 0,8 s (EntreeDifferee), puis Compose choisit.
     val scopeFocus = rememberCoroutineScope()
-    Column(
-        modifier = modifier
+    // Box autour de l'accueil (07/12/2026) : la fenêtre flottante des tendances se dessine par-dessus. Le cadre qui reçoit
+    // le curseur (règle d'entrée, focusRequester de l'écran télé) reste la Column, comme avant.
+    Box(
+        modifier = Modifier
             .fillMaxSize()
-            .then(if (isTv) Modifier.focusProperties {
-                onEnter = {
-                    val pose = memoireAccueil.restaurer { it.demander() } ||
-                        (try { firstSectionFocusRequester.requestFocus() } catch (_: Exception) { false })
-                    if (pose) {
-                        entreeAccueil.terminer()
-                    } else if (!memoireAccueil.aDesElementsHors(boutonsEnTete)) {
-                        when (entreeAccueil.decider("accueil", android.os.SystemClock.uptimeMillis())) {
-                            be.sebo.besoplayer.util.EntreeDifferee.Decision.LANCER -> {
-                                scopeFocus.launch { try { firstSectionFocusRequester.requestFocus() } catch (_: Exception) {} }
-                                cancelFocusChange()
-                            }
-                            be.sebo.besoplayer.util.EntreeDifferee.Decision.ATTENDRE -> cancelFocusChange()
-                            be.sebo.besoplayer.util.EntreeDifferee.Decision.LAISSER -> {}
-                        }
-                    }
-                    // Sinon (cartes là, mais pas d'historique) : Compose choisit, comme avant
-                }
-            }.focusGroup() else Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { })
+            .then(if (isTv) Modifier.onGloballyPositioned { positionsSurvol.zone = it.boundsInRoot() } else Modifier)
     ) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
-            contentPadding = PaddingValues(bottom = 100.dp)
-        ) {
-            // En-tête
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Accueil",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        ScaledIconButton(
-                            modifier = Modifier.focusRequester(searchButtonFocusRequester).memoireCurseur(memoireAccueil, "recherche"),
-                            onClick = { viewModel.openGlobalSearch() }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = "Recherche globale",
-                                tint = Color.White
-                            )
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .then(if (isTv) Modifier.focusProperties {
+                    onEnter = {
+                        val pose = memoireAccueil.restaurer { it.demander() } ||
+                            (try { firstSectionFocusRequester.requestFocus() } catch (_: Exception) { false })
+                        if (pose) {
+                            entreeAccueil.terminer()
+                        } else if (!memoireAccueil.aDesElementsHors(boutonsEnTete)) {
+                            when (entreeAccueil.decider("accueil", android.os.SystemClock.uptimeMillis())) {
+                                be.sebo.besoplayer.util.EntreeDifferee.Decision.LANCER -> {
+                                    scopeFocus.launch { try { firstSectionFocusRequester.requestFocus() } catch (_: Exception) {} }
+                                    cancelFocusChange()
+                                }
+                                be.sebo.besoplayer.util.EntreeDifferee.Decision.ATTENDRE -> cancelFocusChange()
+                                be.sebo.besoplayer.util.EntreeDifferee.Decision.LAISSER -> {}
+                            }
                         }
-                        if (!isTv) {
-                            ScaledIconButton(onClick = { isRemoteVisible = true }) {
+                        // Sinon (cartes là, mais pas d'historique) : Compose choisit, comme avant
+                    }
+                }.focusGroup() else Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { })
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                verticalArrangement = Arrangement.spacedBy(24.dp),
+                contentPadding = PaddingValues(bottom = 100.dp)
+            ) {
+                // En-tête
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Accueil",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ScaledIconButton(
+                                modifier = Modifier.focusRequester(searchButtonFocusRequester).memoireCurseur(memoireAccueil, "recherche"),
+                                onClick = { viewModel.openGlobalSearch() }
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Default.SettingsRemote,
-                                    contentDescription = "Télécommande",
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = "Recherche globale",
+                                    tint = Color.White
+                                )
+                            }
+                            if (!isTv) {
+                                ScaledIconButton(onClick = { isRemoteVisible = true }) {
+                                    Icon(
+                                        imageVector = Icons.Default.SettingsRemote,
+                                        contentDescription = "Télécommande",
+                                        tint = Color.White
+                                    )
+                                }
+                            }
+                            ScaledIconButton(onClick = { isLocalMediaPickerVisible = true }, modifier = Modifier.memoireCurseur(memoireAccueil, "media_local")) {
+                                Icon(
+                                    imageVector = Icons.Default.Folder,
+                                    contentDescription = "Média local",
+                                    tint = Color.White
+                                )
+                            }
+                            ScaledIconButton(onClick = onClose, modifier = Modifier.memoireCurseur(memoireAccueil, "fermer")) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Fermer",
                                     tint = Color.White
                                 )
                             }
                         }
-                        ScaledIconButton(onClick = { isLocalMediaPickerVisible = true }, modifier = Modifier.memoireCurseur(memoireAccueil, "media_local")) {
-                            Icon(
-                                imageVector = Icons.Default.Folder,
-                                contentDescription = "Média local",
-                                tint = Color.White
-                            )
+                    }
+                }
+
+                // 1. HISTORIQUE DES CHAINES
+                item {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        HomeSection(title = "Dernières chaînes") {
+                            if (recentChannels.isEmpty()) {
+                                // Ne reçoit plus le curseur (21/11/2026) : affiché le temps que l'historique charge, il
+                                // prenait le curseur au démarrage, sans surbrillance, puis disparaissait avec lui
+                                // (journal de la Bravia). Le curseur va aux vraies cartes dès qu'elles sont là.
+                                Text(
+                                    text = "Aucun historique",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.Gray,
+                                    modifier = Modifier.padding(start = 4.dp)
+                                )
+                            } else {
+                                LazyRow(
+                                    modifier = Modifier
+                                        .focusGroup()
+                                        .focusProperties {
+                                            left = sidebarFocusRequester ?: FocusRequester.Default
+                                        }
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.type == KeyEventType.KeyDown) {
+                                                when (keyEvent.key) {
+                                                    Key.DirectionDown -> {
+                                                        val next = getNextSectionRequester(firstSectionFocusRequester)
+                                                        if (next != FocusRequester.Default) {
+                                                            try { next.requestFocus(); true } catch (_: Exception) { false }
+                                                        } else false
+                                                    }
+                                                    Key.DirectionUp -> {
+                                                        try { searchButtonFocusRequester.requestFocus(); true } catch (_: Exception) { false }
+                                                    }
+                                                    else -> false
+                                                }
+                                            } else false
+                                        },
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp)
+                                ) {
+                                    itemsIndexed(recentChannels) { index, channel ->
+                                        RecentChannelItem(
+                                            modifier = (if (index == 0) Modifier.focusRequester(firstSectionFocusRequester) else Modifier)
+                                                .memoireCurseur(memoireAccueil, "chaines_${index}_${channel.id}"),
+                                            channel = channel,
+                                            isTv = isTv,
+                                            onClick = { viewModel.playChannel(channel, forceFullscreen = true) },
+                                            onLongClick = { itemToRemove = channel },
+                                            fondSombre = surVideo
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        ScaledIconButton(onClick = onClose, modifier = Modifier.memoireCurseur(memoireAccueil, "fermer")) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Fermer",
-                                tint = Color.White
-                            )
+                    }
+                }
+
+                // 1.bis FILMS À TERMINER
+                if (recentMovies.isNotEmpty()) {
+                    item {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                            HomeSection(title = "Films à terminer") {
+                                LazyRow(
+                                    modifier = Modifier
+                                        .focusGroup()
+                                        .focusProperties {
+                                            left = sidebarFocusRequester ?: FocusRequester.Default
+                                        }
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.type == KeyEventType.KeyDown) {
+                                                when (keyEvent.key) {
+                                                    Key.DirectionDown -> {
+                                                        val next = getNextSectionRequester(recentMoviesFocusRequester)
+                                                        if (next != FocusRequester.Default) {
+                                                            try { next.requestFocus(); true } catch (_: Exception) { false }
+                                                        } else false
+                                                    }
+                                                    Key.DirectionUp -> {
+                                                        val prev = getPrevSectionRequester(recentMoviesFocusRequester)
+                                                        if (prev != FocusRequester.Default) {
+                                                            try { prev.requestFocus(); true } catch (_: Exception) { false }
+                                                        } else false
+                                                    }
+                                                    else -> false
+                                                }
+                                            } else false
+                                        },
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp)
+                                ) {
+                                    itemsIndexed(recentMovies) { index, movie ->
+                                        val uId = viewModel.getUniversalId(movie)
+                                        val watchStatus = getWatchStatus(playbackProgressMap[uId] ?: playbackProgressMap[movie.id])
+                                        val displayTitle = viewModel.titreAffiche(movie)
+                                        val itemModifier = (if (index == 0) Modifier.focusRequester(recentMoviesFocusRequester) else Modifier)
+                                            .memoireCurseur(memoireAccueil, "films_a_terminer_${index}_${movie.id}")
+                                        
+                                        if (isTv) {
+                                            TvMediaVignetteItem(
+                                                modifier = itemModifier,
+                                                title = displayTitle,
+                                                posterUrl = movie.logo,
+                                                plot = movie.plot,
+                                                watchStatus = watchStatus,
+                                                onClick = { viewModel.playMediaDirectly(movie) },
+                                                // Le menu d'options (vu, favoris, historique…), comme sur le téléphone (01/12/2026)
+                                                onLongClick = { if (onItemLongClick != null) onItemLongClick(movie, true) else itemToRemove = movie }
+                                            )
+                                        } else if (isLandscape) {
+                                            MediaVignetteItem(
+                                                modifier = itemModifier,
+                                                title = displayTitle,
+                                                posterUrl = movie.logo,
+                                                watchStatus = watchStatus,
+                                                onClick = { viewModel.playMediaDirectly(movie) },
+                                                onLongClick = { onItemLongClick?.invoke(movie, true) }
+                                            )
+                                        } else {
+                                            MediaPosterItem(
+                                                modifier = itemModifier,
+                                                title = displayTitle,
+                                                posterUrl = movie.logo,
+                                                watchStatus = watchStatus,
+                                                onClick = { viewModel.playMediaDirectly(movie) },
+                                                onLongClick = { onItemLongClick?.invoke(movie, true) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 1.ter SÉRIES À TERMINER
+                if (recentSeries.isNotEmpty()) {
+                    item {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                            HomeSection(title = "Séries à terminer") {
+                                LazyRow(
+                                    modifier = Modifier
+                                        .focusGroup()
+                                        .focusProperties {
+                                            left = sidebarFocusRequester ?: FocusRequester.Default
+                                        }
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.type == KeyEventType.KeyDown) {
+                                                when (keyEvent.key) {
+                                                    Key.DirectionDown -> {
+                                                        val next = getNextSectionRequester(recentSeriesFocusRequester)
+                                                        if (next != FocusRequester.Default) {
+                                                            try { next.requestFocus(); true } catch (_: Exception) { false }
+                                                        } else false
+                                                    }
+                                                    Key.DirectionUp -> {
+                                                        val prev = getPrevSectionRequester(recentSeriesFocusRequester)
+                                                        if (prev != FocusRequester.Default) {
+                                                            try { prev.requestFocus(); true } catch (_: Exception) { false }
+                                                        } else false
+                                                    }
+                                                    else -> false
+                                                }
+                                            } else false
+                                        },
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp)
+                                ) {
+                                    itemsIndexed(recentSeries) { index, series ->
+                                        val uId = viewModel.getUniversalId(series)
+                                        val isFolder = series.id.startsWith("folder_")
+                                        val sStatus = if (isFolder) {
+                                            // Clé en majuscules, comme seriesProgressMap et les listes (01/12/2026)
+                                            getSeriesWatchStatus(seriesProgressMap[(series.seriesTitle ?: series.title).uppercase(java.util.Locale.ROOT)])
+                                        } else {
+                                            getWatchStatus(playbackProgressMap[uId] ?: playbackProgressMap[series.id])
+                                        }
+                                        val displayTitle = viewModel.titreAffiche(series)
+                                        val itemModifier = (if (index == 0) Modifier.focusRequester(recentSeriesFocusRequester) else Modifier)
+                                            .memoireCurseur(memoireAccueil, "series_a_terminer_${index}_${series.id}")
+                                        
+                                        if (isTv) {
+                                            TvMediaVignetteItem(
+                                                modifier = itemModifier,
+                                                title = displayTitle,
+                                                posterUrl = series.logo,
+                                                plot = series.plot,
+                                                watchStatus = sStatus,
+                                                onClick = { 
+                                                    if (viewModel.isEpisode(series)) viewModel.playMediaDirectly(series) 
+                                                    else viewModel.showMediaDetail(series, recentSeries) 
+                                                },
+                                                onLongClick = { if (onItemLongClick != null) onItemLongClick(series, true) else itemToRemove = series }
+                                            )
+                                        } else if (isLandscape) {
+                                            MediaVignetteItem(
+                                                modifier = itemModifier,
+                                                title = displayTitle,
+                                                posterUrl = series.logo,
+                                                watchStatus = sStatus,
+                                                onClick = { 
+                                                    if (viewModel.isEpisode(series)) viewModel.playMediaDirectly(series) 
+                                                    else viewModel.showMediaDetail(series, recentSeries) 
+                                                },
+                                                onLongClick = { onItemLongClick?.invoke(series, true) }
+                                            )
+                                        } else {
+                                            MediaPosterItem(
+                                                modifier = itemModifier,
+                                                title = displayTitle,
+                                                posterUrl = series.logo,
+                                                watchStatus = sStatus,
+                                                onClick = { 
+                                                    if (viewModel.isEpisode(series)) viewModel.playMediaDirectly(series) 
+                                                    else viewModel.showMediaDetail(series, recentSeries) 
+                                                },
+                                                onLongClick = { onItemLongClick?.invoke(series, true) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2. FILMS TENDANCES
+                item {
+                    Column(modifier = Modifier
+                        .padding(horizontal = 16.dp)) {
+                        HomeSection(title = "Films tendances de la semaine") {
+                            if (trendingMovies.isEmpty()) {
+                                if (!tmdbKey.isNullOrBlank()) {
+                                    Box(modifier = Modifier.fillMaxWidth().height(150.dp), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                                    }
+                                } else {
+                                    Text("Configurez votre clé TMDB dans les paramètres", style = MaterialTheme.typography.bodySmall, color = Color.Gray, modifier = Modifier.padding(start = 4.dp))
+                                }
+                            } else {
+                                LazyRow(
+                                    modifier = Modifier
+                                        .focusGroup()
+                                        .focusProperties {
+                                            left = sidebarFocusRequester ?: FocusRequester.Default
+                                        }
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.type == KeyEventType.KeyDown) {
+                                                when (keyEvent.key) {
+                                                    Key.DirectionDown -> {
+                                                        val next = getNextSectionRequester(trendingMoviesFocusRequester)
+                                                        if (next != FocusRequester.Default) {
+                                                            try { next.requestFocus(); true } catch (_: Exception) { false }
+                                                        } else false
+                                                    }
+                                                    Key.DirectionUp -> {
+                                                        val prev = getPrevSectionRequester(trendingMoviesFocusRequester)
+                                                        if (prev != FocusRequester.Default) {
+                                                            try { prev.requestFocus(); true } catch (_: Exception) { false }
+                                                        } else false
+                                                    }
+                                                    else -> false
+                                                }
+                                            } else false
+                                        },
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp)
+                                ) {
+                                    itemsIndexed(trendingMovies) { index, movie ->
+                                        val movieItem = movie.toPlaylistItem(isSeries = false)
+                                        val rating = movie.voteAverage?.let { "%.1f".format(it) }
+                                        val itemModifier = (if (index == 0) Modifier.focusRequester(trendingMoviesFocusRequester) else Modifier)
+                                            .memoireCurseur(memoireAccueil, "films_tendance_${index}_${movie.id}")
+                                            .then(suiviTendance(movie, serie = false, cle = "films_tendance_${index}_${movie.id}"))
+                                        
+                                        if (isTv) {
+                                            TvMediaPosterItem(
+                                                modifier = itemModifier,
+                                                title = movie.getDisplayName(),
+                                                posterUrl = movie.getFullPosterUrl(),
+                                                rating = rating,
+                                                onClick = { 
+                                                    viewModel.showMediaDetail(movieItem, trendingMovies.map { it.toPlaylistItem(isSeries = false) })
+                                                }
+                                            )
+                                        } else if (isLandscape) {
+                                            MediaVignetteItem(
+                                                modifier = itemModifier,
+                                                title = movie.getDisplayName(),
+                                                posterUrl = movie.getFullBackdropUrl() ?: movie.getFullPosterUrl(),
+                                                rating = rating,
+                                                onClick = { 
+                                                    viewModel.showMediaDetail(movieItem, trendingMovies.map { it.toPlaylistItem(isSeries = false) })
+                                                },
+                                                onLongClick = { onItemLongClick?.invoke(movieItem, false) }
+                                            )
+                                        } else {
+                                            MediaPosterItem(
+                                                modifier = itemModifier,
+                                                title = movie.getDisplayName(),
+                                                posterUrl = movie.getFullPosterUrl(),
+                                                rating = rating,
+                                                onClick = { 
+                                                    viewModel.showMediaDetail(movieItem, trendingMovies.map { it.toPlaylistItem(isSeries = false) })
+                                                },
+                                                onLongClick = { onItemLongClick?.invoke(movieItem, false) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. SERIES TENDANCES
+                item {
+                    Column(modifier = Modifier
+                        .padding(horizontal = 16.dp)) {
+                        HomeSection(title = "Séries tendances de la semaine") {
+                            if (trendingSeries.isEmpty()) {
+                                if (!tmdbKey.isNullOrBlank()) {
+                                    Box(modifier = Modifier.fillMaxWidth().height(150.dp), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                                    }
+                                } else {
+                                    Text("Configurez votre clé TMDB dans les paramètres", style = MaterialTheme.typography.bodySmall, color = Color.Gray, modifier = Modifier.padding(start = 4.dp))
+                                }
+                            } else {
+                                LazyRow(
+                                    modifier = Modifier
+                                        .focusGroup()
+                                        .focusProperties {
+                                            left = sidebarFocusRequester ?: FocusRequester.Default
+                                        }
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.type == KeyEventType.KeyDown) {
+                                                when (keyEvent.key) {
+                                                    Key.DirectionDown -> {
+                                                        val next = getNextSectionRequester(trendingSeriesFocusRequester)
+                                                        if (next != FocusRequester.Default) {
+                                                            try { next.requestFocus(); true } catch (_: Exception) { false }
+                                                        } else false
+                                                    }
+                                                    Key.DirectionUp -> {
+                                                        val prev = getPrevSectionRequester(trendingSeriesFocusRequester)
+                                                        if (prev != FocusRequester.Default) {
+                                                            try { prev.requestFocus(); true } catch (_: Exception) { false }
+                                                        } else false
+                                                    }
+                                                    else -> false
+                                                }
+                                            } else false
+                                        },
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp)
+                                ) {
+                                    itemsIndexed(trendingSeries) { index, series ->
+                                        val seriesItem = series.toPlaylistItem(isSeries = true)
+                                        val rating = series.voteAverage?.let { "%.1f".format(it) }
+                                        val itemModifier = (if (index == 0) Modifier.focusRequester(trendingSeriesFocusRequester) else Modifier)
+                                            .memoireCurseur(memoireAccueil, "series_tendance_${index}_${series.id}")
+                                            .then(suiviTendance(series, serie = true, cle = "series_tendance_${index}_${series.id}"))
+                                        
+                                        if (isTv) {
+                                            TvMediaPosterItem(
+                                                modifier = itemModifier,
+                                                title = series.getDisplayName(),
+                                                posterUrl = series.getFullPosterUrl(),
+                                                rating = rating,
+                                                onClick = { 
+                                                    viewModel.showMediaDetail(seriesItem, trendingSeries.map { it.toPlaylistItem(isSeries = true) })
+                                                }
+                                            )
+                                        } else if (isLandscape) {
+                                            MediaVignetteItem(
+                                                modifier = itemModifier,
+                                                title = series.getDisplayName(),
+                                                posterUrl = series.getFullBackdropUrl() ?: series.getFullPosterUrl(),
+                                                rating = rating,
+                                                onClick = { 
+                                                    viewModel.showMediaDetail(seriesItem, trendingSeries.map { it.toPlaylistItem(isSeries = true) })
+                                                },
+                                                onLongClick = { onItemLongClick?.invoke(seriesItem, false) }
+                                            )
+                                        } else {
+                                            MediaPosterItem(
+                                                modifier = itemModifier,
+                                                title = series.getDisplayName(),
+                                                posterUrl = series.getFullPosterUrl(),
+                                                rating = rating,
+                                                onClick = { 
+                                                    viewModel.showMediaDetail(seriesItem, trendingSeries.map { it.toPlaylistItem(isSeries = true) })
+                                                },
+                                                onLongClick = { onItemLongClick?.invoke(seriesItem, false) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (pinnedFolders.isNotEmpty()) {
+                    item(key = "pinned_folders_section") {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                            HomeSection(title = "Mes dossiers épinglés") {
+                                LazyRow(
+                                    modifier = Modifier
+                                        .focusGroup()
+                                        .focusProperties {
+                                            left = sidebarFocusRequester ?: FocusRequester.Default
+                                        }
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.type == KeyEventType.KeyDown) {
+                                                when (keyEvent.key) {
+                                                    Key.DirectionDown -> {
+                                                        val next = getNextSectionRequester(pinnedFoldersFocusRequester)
+                                                        if (next != FocusRequester.Default) {
+                                                            try { next.requestFocus(); true } catch (_: Exception) { false }
+                                                        } else false
+                                                    }
+                                                    Key.DirectionUp -> {
+                                                        val prev = getPrevSectionRequester(pinnedFoldersFocusRequester)
+                                                        if (prev != FocusRequester.Default) {
+                                                            try { prev.requestFocus(); true } catch (_: Exception) { false }
+                                                        } else false
+                                                    }
+                                                    else -> false
+                                                }
+                                            } else false
+                                        },
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp)
+                                ) {
+                                    itemsIndexed(pinnedFolders) { index, folder ->
+                                        val cleCarte = "epingles_${index}_${folder.id}"
+                                        val baseModifier = (if (index == 0) Modifier.focusRequester(pinnedFoldersFocusRequester) else Modifier)
+                                            .memoireCurseur(memoireAccueil, cleCarte)
+                                        // Une série ou un film épinglé dont l'affiche est connue devient une affiche : à la
+                                        // télé avec la bulle des tendances (07/12/2026), sur le téléphone comme les films de
+                                        // l'accueil (08/12/2026) ; appui long = le retirer de l'accueil.
+                                        // Chaînes, catégories, série encore sans affiche : la carte dossier d'avant.
+                                        val fiche = fichesDossiers[viewModel.cleFicheDossier(folder)]
+                                        val titreDossier = be.sebo.besoplayer.util.BarreLecture.sansParenthesesVides(folder.title)
+                                        val afficheDossier = fiche?.affiche
+                                        // Une radio épinglée (07/12/2026 23:46) : la carte des chaînes récentes, avec
+                                        // son logo et sa liste ; OK la lance, appui long = la retirer de l'accueil
+                                        val radioEpinglee = folder.element?.takeIf { be.sebo.besoplayer.util.FichesDossiers.estRadio(it) }
+                                        if (radioEpinglee != null) {
+                                            RecentChannelItem(
+                                                modifier = baseModifier,
+                                                channel = radioEpinglee.copy(title = titreDossier, logo = folder.affiche ?: radioEpinglee.logo),
+                                                isTv = isTv,
+                                                onClick = { viewModel.openPinnedFolder(folder) },
+                                                onLongClick = { folderToRemove = folder },
+                                                fondSombre = surVideo
+                                            )
+                                        } else if (fiche != null && afficheDossier != null && !isTv) {
+                                            // Téléphone : la carte des films de l'accueil, debout ou couché
+                                            val noteDossier = fiche.note?.takeIf { it > 0.0 }?.let { "%.1f".format(it) }
+                                            if (isLandscape) {
+                                                MediaVignetteItem(
+                                                    modifier = baseModifier,
+                                                    title = titreDossier,
+                                                    posterUrl = afficheDossier,
+                                                    rating = noteDossier,
+                                                    onClick = { viewModel.openPinnedFolder(folder) },
+                                                    onLongClick = { folderToRemove = folder }
+                                                )
+                                            } else {
+                                                MediaPosterItem(
+                                                    modifier = baseModifier,
+                                                    title = titreDossier,
+                                                    posterUrl = afficheDossier,
+                                                    rating = noteDossier,
+                                                    onClick = { viewModel.openPinnedFolder(folder) },
+                                                    onLongClick = { folderToRemove = folder }
+                                                )
+                                            }
+                                        } else if (fiche != null && afficheDossier != null) {
+                                            TvMediaPosterItem(
+                                                modifier = baseModifier.then(
+                                                    suiviBulle(
+                                                        TendanceSurvolee(
+                                                            cle = cleCarte,
+                                                            titre = titreDossier,
+                                                            infos = fiche.infos,
+                                                            resume = fiche.resume,
+                                                            comptesFixes = listOfNotNull(fiche.compte)
+                                                        )
+                                                    )
+                                                ),
+                                                title = titreDossier,
+                                                posterUrl = afficheDossier,
+                                                onClick = { viewModel.openPinnedFolder(folder) },
+                                                onLongClick = { folderToRemove = folder }
+                                            )
+                                        } else {
+                                            PinnedFolderCard(
+                                                modifier = baseModifier,
+                                                folder = folder,
+                                                isTv = isTv,
+                                                onClick = { viewModel.openPinnedFolder(folder) },
+                                                onRemove = { folderToRemove = folder },
+                                                fondSombre = surVideo
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
+        }
+        if (isTv) {
+            FenetreTendanceTv(
+                tendance = fenetreTendance,
+                positions = positionsSurvol,
+                comptesDe = { id, serie -> viewModel.comptesDeLaTendance(id, serie) }
+            )
+        }
+    }
+}
 
-            // 1. HISTORIQUE DES CHAINES
-            item {
-                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    HomeSection(title = "Dernières chaînes") {
-                        if (recentChannels.isEmpty()) {
-                            // Ne reçoit plus le curseur (21/11/2026) : affiché le temps que l'historique charge, il
-                            // prenait le curseur au démarrage, sans surbrillance, puis disparaissait avec lui
-                            // (journal de la Bravia). Le curseur va aux vraies cartes dès qu'elles sont là.
+/**
+ * Carte sous le curseur qui a une bulle (télé) : une tendance de la semaine, ou une série épinglée comme dossier.
+ * [cle] = celle de sa carte ; [tmdbId] et [serie] servent à trouver les comptes où est une tendance ; une série
+ * épinglée donne directement son compte ([comptesFixes]).
+ */
+private data class TendanceSurvolee(
+    val cle: String,
+    val titre: String,
+    val infos: String,
+    val resume: String,
+    val tmdbId: Int = 0,
+    val serie: Boolean = false,
+    val comptesFixes: List<String>? = null
+)
+
+/**
+ * Où sont la carte sous le curseur et l'accueil lui-même (pixels, depuis la racine). Des états lus seulement par la
+ * bulle, dans sa mise en page : une carte qui bouge encore après l'ouverture (fin du défilement) déplace la bulle avec
+ * elle. Une valeur identique ne déclenche rien ; la bulle fermée, personne ne les lit.
+ */
+private class PositionsSurvol {
+    var cle: String? = null
+    var carte by mutableStateOf<Rect?>(null)
+    var zone by mutableStateOf<Rect?>(null)
+}
+
+/** Ce que la mise en page a décidé pour la bulle, lu au dessin (pixels, dans la zone de l'accueil). */
+private data class DessinBulle(
+    val x: Int,
+    val y: Int,
+    val largeur: Int,
+    val hauteur: Int,
+    val pointeX: Int,
+    val pointeEnBas: Boolean
+)
+
+// Bulle de BD des tendances : forme et couleurs
+private val BULLE_LARGEUR = 400.dp
+private val BULLE_RAYON = 18.dp
+private val BULLE_POINTE = 16.dp
+private val BULLE_DEMI_BASE = 11.dp
+private val BULLE_PENTE = 9.dp
+private val BULLE_TRAIT = 2.5.dp
+private val BULLE_FOND = Color(0xFFFFFDF5)
+private val BULLE_ENCRE = Color(0xFF141414)
+
+/**
+ * Contour d'une bulle de BD de [l] x [h] pixels (pointe comprise) : un rectangle aux coins arrondis et une pointe
+ * d'un seul trait, en bas (bulle au-dessus de la carte) ou en haut. Sa base penche de [pente] vers le milieu de la bulle,
+ * comme dans une BD. Le contour est rentré d'un demi-trait ([s]) pour que le trait entier reste dans la bulle.
+ */
+private fun cheminBulle(
+    l: Float, h: Float, pointe: Float, rayon: Float, demiBase: Float, pente: Float,
+    pointeX: Float, enBas: Boolean, s: Float
+): Path {
+    val gauche = s
+    val droite = l - s
+    val haut = if (enBas) s else pointe
+    val bas = if (enBas) h - pointe else h - s
+    val r = rayon.coerceAtMost((bas - haut) / 2f)
+    val bout = pointeX.coerceIn(gauche + r, droite - r)
+    val centreBase = (bout + if (bout < l / 2f) pente else -pente).coerceIn(gauche + r + demiBase, droite - r - demiBase)
+    val b1 = centreBase - demiBase
+    val b2 = centreBase + demiBase
+    return Path().apply {
+        moveTo(gauche + r, haut)
+        if (!enBas) { lineTo(b1, haut); lineTo(bout, s); lineTo(b2, haut) }
+        lineTo(droite - r, haut)
+        arcTo(Rect(droite - 2 * r, haut, droite, haut + 2 * r), -90f, 90f, false)
+        lineTo(droite, bas - r)
+        arcTo(Rect(droite - 2 * r, bas - 2 * r, droite, bas), 0f, 90f, false)
+        if (enBas) { lineTo(b2, bas); lineTo(bout, h - s); lineTo(b1, bas) }
+        lineTo(gauche + r, bas)
+        arcTo(Rect(gauche, bas - 2 * r, gauche + 2 * r, bas), 90f, 90f, false)
+        lineTo(gauche, haut + r)
+        arcTo(Rect(gauche, haut, gauche + 2 * r, haut + 2 * r), 180f, 90f, false)
+        close()
+    }
+}
+
+/**
+ * Bulle d'une tendance (télé) : titre, année, note, « Sur Prime » quand le titre est dans un compte actif, et le résumé
+ * (Sébastien 07/12/2026 13:31). Depuis 14:15, sans image, en bulle de BD collée à l'affiche, sa pointe tournée vers
+ * elle, au-dessus de la rangée (util/FenetreTendance.placer). Elle ne prend jamais le curseur.
+ */
+@Composable
+private fun FenetreTendanceTv(
+    tendance: TendanceSurvolee?,
+    positions: PositionsSurvol,
+    comptesDe: suspend (Int, Boolean) -> List<String>
+) {
+    val t = tendance ?: return
+    key(t.cle) {
+        val apparition = remember { Animatable(0f) }
+        LaunchedEffect(Unit) { apparition.animateTo(1f, tween(160)) }
+        // Série épinglée : son compte est connu ; tendance : les comptes actifs qui ont son numéro TheMovieDB
+        val comptes by produceState(initialValue = t.comptesFixes ?: emptyList(), t.tmdbId, t.serie, t.comptesFixes) {
+            if (t.comptesFixes != null || t.tmdbId <= 0) return@produceState
+            value = try { comptesDe(t.tmdbId, t.serie) } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                emptyList()
+            }
+        }
+        val infos = t.infos
+        val surComptes = be.sebo.besoplayer.util.FenetreTendance.comptes(comptes)
+        // Décidé à la mise en page (place, pointe), lu seulement au dessin : écrit pendant la mise en page, il ne
+        // redessine que la bulle, sans rien recomposer
+        var dessin by remember { mutableStateOf<DessinBulle?>(null) }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                // Fondu peint sur la bulle seule (pas de calque plein écran pendant l'apparition, sur une télé à 2 Go)
+                .drawBehind {
+                    val b = dessin ?: return@drawBehind
+                    val a = apparition.value
+                    val trait = BULLE_TRAIT.toPx()
+                    val chemin = cheminBulle(
+                        l = b.largeur.toFloat(),
+                        h = b.hauteur.toFloat(),
+                        pointe = BULLE_POINTE.toPx(),
+                        rayon = BULLE_RAYON.toPx(),
+                        demiBase = BULLE_DEMI_BASE.toPx(),
+                        pente = BULLE_PENTE.toPx(),
+                        pointeX = b.pointeX.toFloat(),
+                        enBas = b.pointeEnBas,
+                        s = trait / 2f
+                    )
+                    translate(b.x.toFloat(), b.y.toFloat()) {
+                        drawPath(chemin, BULLE_FOND, alpha = a)
+                        drawPath(chemin, BULLE_ENCRE, alpha = a, style = Stroke(width = trait, join = StrokeJoin.Round))
+                    }
+                }
+                .layout { measurable, constraints ->
+                    val largeur = minOf(BULLE_LARGEUR.roundToPx(), constraints.maxWidth)
+                    val pointe = BULLE_POINTE.roundToPx()
+                    val texte = measurable.measure(
+                        Constraints(minWidth = largeur, maxWidth = largeur, minHeight = 0, maxHeight = constraints.maxHeight)
+                    )
+                    val hauteur = texte.height + pointe
+                    val marge = 12.dp.roundToPx()
+                    val zone = positions.zone
+                    val carte = positions.carte
+                    val place = if (zone != null && carte != null) {
+                        // Bord VISIBLE de l'AFFICHE (07/12/2026 22:29) : sans la marge de la carte autour d'elle, le
+                        // tout agrandi autour du centre de la carte sous le curseur. Pointe posée sur son bord.
+                        val affiche = be.sebo.besoplayer.util.FenetreTendance.afficheVisible(
+                            gauche = carte.left - zone.left,
+                            haut = carte.top - zone.top,
+                            droite = carte.right - zone.left,
+                            bas = carte.bottom - zone.top,
+                            marge = be.sebo.besoplayer.util.FenetreTendance.MARGE_CARTE_DP.dp.toPx()
+                        )
+                        be.sebo.besoplayer.util.FenetreTendance.placer(
+                            largeurZone = constraints.maxWidth,
+                            hauteurZone = constraints.maxHeight,
+                            carteGauche = affiche.gauche,
+                            carteDroite = affiche.droite,
+                            carteHaut = affiche.haut,
+                            carteBas = affiche.bas,
+                            largeur = largeur,
+                            hauteur = hauteur,
+                            marge = marge,
+                            ecart = 0,
+                            bordPointe = (BULLE_RAYON + BULLE_DEMI_BASE + BULLE_PENTE).roundToPx()
+                        )
+                    } else {
+                        be.sebo.besoplayer.util.FenetreTendance.Place(
+                            maxOf(0, constraints.maxWidth - largeur - marge), marge, largeur / 2, pointeEnBas = true
+                        )
+                    }
+                    // Écrit sans être lu ici : une valeur identique ne redessine rien (égalité de la donnée)
+                    dessin = DessinBulle(place.x, place.y, largeur, hauteur, place.pointeX, place.pointeEnBas)
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        texte.place(place.x, place.y + if (place.pointeEnBas) 0 else pointe)
+                    }
+                }
+        ) {
+            Column(
+                modifier = Modifier
+                    .graphicsLayer { alpha = apparition.value }
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = t.titre,
+                    color = BULLE_ENCRE,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (infos.isNotEmpty() || surComptes.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (infos.isNotEmpty()) {
+                            Text(infos, color = Color(0xFF555555), fontSize = 12.sp, maxLines = 1)
+                        }
+                        if (surComptes.isNotEmpty()) {
+                            if (infos.isNotEmpty()) Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Aucun historique",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.Gray,
-                                modifier = Modifier.padding(start = 4.dp)
+                                text = surComptes,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0xFF2E7D32))
+                                    .padding(horizontal = 6.dp, vertical = 1.dp)
                             )
-                        } else {
-                            LazyRow(
-                                modifier = Modifier
-                                    .focusGroup()
-                                    .focusProperties {
-                                        left = sidebarFocusRequester ?: FocusRequester.Default
-                                    }
-                                    .onPreviewKeyEvent { keyEvent ->
-                                        if (keyEvent.type == KeyEventType.KeyDown) {
-                                            when (keyEvent.key) {
-                                                Key.DirectionDown -> {
-                                                    val next = getNextSectionRequester(firstSectionFocusRequester)
-                                                    if (next != FocusRequester.Default) {
-                                                        try { next.requestFocus(); true } catch (_: Exception) { false }
-                                                    } else false
-                                                }
-                                                Key.DirectionUp -> {
-                                                    try { searchButtonFocusRequester.requestFocus(); true } catch (_: Exception) { false }
-                                                }
-                                                else -> false
-                                            }
-                                        } else false
-                                    },
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                contentPadding = PaddingValues(horizontal = 4.dp)
-                            ) {
-                                itemsIndexed(recentChannels) { index, channel ->
-                                    RecentChannelItem(
-                                        modifier = (if (index == 0) Modifier.focusRequester(firstSectionFocusRequester) else Modifier)
-                                            .memoireCurseur(memoireAccueil, "chaines_${index}_${channel.id}"),
-                                        channel = channel,
-                                        isTv = isTv,
-                                        onClick = { viewModel.playChannel(channel, forceFullscreen = true) },
-                                        onLongClick = { itemToRemove = channel },
-                                        fondSombre = surVideo
-                                    )
-                                }
-                            }
                         }
                     }
                 }
-            }
-
-            // 1.bis FILMS À TERMINER
-            if (recentMovies.isNotEmpty()) {
-                item {
-                    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        HomeSection(title = "Films à terminer") {
-                            LazyRow(
-                                modifier = Modifier
-                                    .focusGroup()
-                                    .focusProperties {
-                                        left = sidebarFocusRequester ?: FocusRequester.Default
-                                    }
-                                    .onPreviewKeyEvent { keyEvent ->
-                                        if (keyEvent.type == KeyEventType.KeyDown) {
-                                            when (keyEvent.key) {
-                                                Key.DirectionDown -> {
-                                                    val next = getNextSectionRequester(recentMoviesFocusRequester)
-                                                    if (next != FocusRequester.Default) {
-                                                        try { next.requestFocus(); true } catch (_: Exception) { false }
-                                                    } else false
-                                                }
-                                                Key.DirectionUp -> {
-                                                    val prev = getPrevSectionRequester(recentMoviesFocusRequester)
-                                                    if (prev != FocusRequester.Default) {
-                                                        try { prev.requestFocus(); true } catch (_: Exception) { false }
-                                                    } else false
-                                                }
-                                                else -> false
-                                            }
-                                        } else false
-                                    },
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                contentPadding = PaddingValues(horizontal = 4.dp)
-                            ) {
-                                itemsIndexed(recentMovies) { index, movie ->
-                                    val uId = viewModel.getUniversalId(movie)
-                                    val watchStatus = getWatchStatus(playbackProgressMap[uId] ?: playbackProgressMap[movie.id])
-                                    val displayTitle = viewModel.getFormattedTitleForItem(movie)
-                                    val itemModifier = (if (index == 0) Modifier.focusRequester(recentMoviesFocusRequester) else Modifier)
-                                        .memoireCurseur(memoireAccueil, "films_a_terminer_${index}_${movie.id}")
-                                    
-                                    if (isTv) {
-                                        TvMediaVignetteItem(
-                                            modifier = itemModifier,
-                                            title = displayTitle,
-                                            posterUrl = movie.logo,
-                                            plot = movie.plot,
-                                            watchStatus = watchStatus,
-                                            onClick = { viewModel.playMediaDirectly(movie) },
-                                            // Le menu d'options (vu, favoris, historique…), comme sur le téléphone (01/12/2026)
-                                            onLongClick = { if (onItemLongClick != null) onItemLongClick(movie, true) else itemToRemove = movie }
-                                        )
-                                    } else if (isLandscape) {
-                                        MediaVignetteItem(
-                                            modifier = itemModifier,
-                                            title = displayTitle,
-                                            posterUrl = movie.logo,
-                                            watchStatus = watchStatus,
-                                            onClick = { viewModel.playMediaDirectly(movie) },
-                                            onLongClick = { onItemLongClick?.invoke(movie, true) }
-                                        )
-                                    } else {
-                                        MediaPosterItem(
-                                            modifier = itemModifier,
-                                            title = displayTitle,
-                                            posterUrl = movie.logo,
-                                            watchStatus = watchStatus,
-                                            onClick = { viewModel.playMediaDirectly(movie) },
-                                            onLongClick = { onItemLongClick?.invoke(movie, true) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 1.ter SÉRIES À TERMINER
-            if (recentSeries.isNotEmpty()) {
-                item {
-                    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        HomeSection(title = "Séries à terminer") {
-                            LazyRow(
-                                modifier = Modifier
-                                    .focusGroup()
-                                    .focusProperties {
-                                        left = sidebarFocusRequester ?: FocusRequester.Default
-                                    }
-                                    .onPreviewKeyEvent { keyEvent ->
-                                        if (keyEvent.type == KeyEventType.KeyDown) {
-                                            when (keyEvent.key) {
-                                                Key.DirectionDown -> {
-                                                    val next = getNextSectionRequester(recentSeriesFocusRequester)
-                                                    if (next != FocusRequester.Default) {
-                                                        try { next.requestFocus(); true } catch (_: Exception) { false }
-                                                    } else false
-                                                }
-                                                Key.DirectionUp -> {
-                                                    val prev = getPrevSectionRequester(recentSeriesFocusRequester)
-                                                    if (prev != FocusRequester.Default) {
-                                                        try { prev.requestFocus(); true } catch (_: Exception) { false }
-                                                    } else false
-                                                }
-                                                else -> false
-                                            }
-                                        } else false
-                                    },
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                contentPadding = PaddingValues(horizontal = 4.dp)
-                            ) {
-                                itemsIndexed(recentSeries) { index, series ->
-                                    val uId = viewModel.getUniversalId(series)
-                                    val isFolder = series.id.startsWith("folder_")
-                                    val sStatus = if (isFolder) {
-                                        // Clé en majuscules, comme seriesProgressMap et les listes (01/12/2026)
-                                        getSeriesWatchStatus(seriesProgressMap[(series.seriesTitle ?: series.title).uppercase(java.util.Locale.ROOT)])
-                                    } else {
-                                        getWatchStatus(playbackProgressMap[uId] ?: playbackProgressMap[series.id])
-                                    }
-                                    val displayTitle = viewModel.getFormattedTitleForItem(series)
-                                    val itemModifier = (if (index == 0) Modifier.focusRequester(recentSeriesFocusRequester) else Modifier)
-                                        .memoireCurseur(memoireAccueil, "series_a_terminer_${index}_${series.id}")
-                                    
-                                    if (isTv) {
-                                        TvMediaVignetteItem(
-                                            modifier = itemModifier,
-                                            title = displayTitle,
-                                            posterUrl = series.logo,
-                                            plot = series.plot,
-                                            watchStatus = sStatus,
-                                            onClick = { 
-                                                if (viewModel.isEpisode(series)) viewModel.playMediaDirectly(series) 
-                                                else viewModel.showMediaDetail(series, recentSeries) 
-                                            },
-                                            onLongClick = { if (onItemLongClick != null) onItemLongClick(series, true) else itemToRemove = series }
-                                        )
-                                    } else if (isLandscape) {
-                                        MediaVignetteItem(
-                                            modifier = itemModifier,
-                                            title = displayTitle,
-                                            posterUrl = series.logo,
-                                            watchStatus = sStatus,
-                                            onClick = { 
-                                                if (viewModel.isEpisode(series)) viewModel.playMediaDirectly(series) 
-                                                else viewModel.showMediaDetail(series, recentSeries) 
-                                            },
-                                            onLongClick = { onItemLongClick?.invoke(series, true) }
-                                        )
-                                    } else {
-                                        MediaPosterItem(
-                                            modifier = itemModifier,
-                                            title = displayTitle,
-                                            posterUrl = series.logo,
-                                            watchStatus = sStatus,
-                                            onClick = { 
-                                                if (viewModel.isEpisode(series)) viewModel.playMediaDirectly(series) 
-                                                else viewModel.showMediaDetail(series, recentSeries) 
-                                            },
-                                            onLongClick = { onItemLongClick?.invoke(series, true) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 2. FILMS TENDANCES
-            item {
-                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    HomeSection(title = "Films tendances de la semaine") {
-                        if (trendingMovies.isEmpty()) {
-                            if (!tmdbKey.isNullOrBlank()) {
-                                Box(modifier = Modifier.fillMaxWidth().height(150.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                                }
-                            } else {
-                                Text("Configurez votre clé TMDB dans les paramètres", style = MaterialTheme.typography.bodySmall, color = Color.Gray, modifier = Modifier.padding(start = 4.dp))
-                            }
-                        } else {
-                            LazyRow(
-                                modifier = Modifier
-                                    .focusGroup()
-                                    .focusProperties {
-                                        left = sidebarFocusRequester ?: FocusRequester.Default
-                                    }
-                                    .onPreviewKeyEvent { keyEvent ->
-                                        if (keyEvent.type == KeyEventType.KeyDown) {
-                                            when (keyEvent.key) {
-                                                Key.DirectionDown -> {
-                                                    val next = getNextSectionRequester(trendingMoviesFocusRequester)
-                                                    if (next != FocusRequester.Default) {
-                                                        try { next.requestFocus(); true } catch (_: Exception) { false }
-                                                    } else false
-                                                }
-                                                Key.DirectionUp -> {
-                                                    val prev = getPrevSectionRequester(trendingMoviesFocusRequester)
-                                                    if (prev != FocusRequester.Default) {
-                                                        try { prev.requestFocus(); true } catch (_: Exception) { false }
-                                                    } else false
-                                                }
-                                                else -> false
-                                            }
-                                        } else false
-                                    },
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                contentPadding = PaddingValues(horizontal = 4.dp)
-                            ) {
-                                itemsIndexed(trendingMovies) { index, movie ->
-                                    val movieItem = movie.toPlaylistItem(isSeries = false)
-                                    val rating = movie.voteAverage?.let { "%.1f".format(it) }
-                                    val itemModifier = (if (index == 0) Modifier.focusRequester(trendingMoviesFocusRequester) else Modifier)
-                                        .memoireCurseur(memoireAccueil, "films_tendance_${index}_${movie.id}")
-                                    
-                                    if (isTv) {
-                                        TvMediaPosterItem(
-                                            modifier = itemModifier,
-                                            title = movie.getDisplayName(),
-                                            posterUrl = movie.getFullPosterUrl(),
-                                            rating = rating,
-                                            onClick = { 
-                                                viewModel.showMediaDetail(movieItem, trendingMovies.map { it.toPlaylistItem(isSeries = false) })
-                                            }
-                                        )
-                                    } else if (isLandscape) {
-                                        MediaVignetteItem(
-                                            modifier = itemModifier,
-                                            title = movie.getDisplayName(),
-                                            posterUrl = movie.getFullBackdropUrl() ?: movie.getFullPosterUrl(),
-                                            rating = rating,
-                                            onClick = { 
-                                                viewModel.showMediaDetail(movieItem, trendingMovies.map { it.toPlaylistItem(isSeries = false) })
-                                            },
-                                            onLongClick = { onItemLongClick?.invoke(movieItem, false) }
-                                        )
-                                    } else {
-                                        MediaPosterItem(
-                                            modifier = itemModifier,
-                                            title = movie.getDisplayName(),
-                                            posterUrl = movie.getFullPosterUrl(),
-                                            rating = rating,
-                                            onClick = { 
-                                                viewModel.showMediaDetail(movieItem, trendingMovies.map { it.toPlaylistItem(isSeries = false) })
-                                            },
-                                            onLongClick = { onItemLongClick?.invoke(movieItem, false) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 3. SERIES TENDANCES
-            item {
-                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    HomeSection(title = "Séries tendances de la semaine") {
-                        if (trendingSeries.isEmpty()) {
-                            if (!tmdbKey.isNullOrBlank()) {
-                                Box(modifier = Modifier.fillMaxWidth().height(150.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                                }
-                            } else {
-                                Text("Configurez votre clé TMDB dans les paramètres", style = MaterialTheme.typography.bodySmall, color = Color.Gray, modifier = Modifier.padding(start = 4.dp))
-                            }
-                        } else {
-                            LazyRow(
-                                modifier = Modifier
-                                    .focusGroup()
-                                    .focusProperties {
-                                        left = sidebarFocusRequester ?: FocusRequester.Default
-                                    }
-                                    .onPreviewKeyEvent { keyEvent ->
-                                        if (keyEvent.type == KeyEventType.KeyDown) {
-                                            when (keyEvent.key) {
-                                                Key.DirectionDown -> {
-                                                    val next = getNextSectionRequester(trendingSeriesFocusRequester)
-                                                    if (next != FocusRequester.Default) {
-                                                        try { next.requestFocus(); true } catch (_: Exception) { false }
-                                                    } else false
-                                                }
-                                                Key.DirectionUp -> {
-                                                    val prev = getPrevSectionRequester(trendingSeriesFocusRequester)
-                                                    if (prev != FocusRequester.Default) {
-                                                        try { prev.requestFocus(); true } catch (_: Exception) { false }
-                                                    } else false
-                                                }
-                                                else -> false
-                                            }
-                                        } else false
-                                    },
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                contentPadding = PaddingValues(horizontal = 4.dp)
-                            ) {
-                                itemsIndexed(trendingSeries) { index, series ->
-                                    val seriesItem = series.toPlaylistItem(isSeries = true)
-                                    val rating = series.voteAverage?.let { "%.1f".format(it) }
-                                    val itemModifier = (if (index == 0) Modifier.focusRequester(trendingSeriesFocusRequester) else Modifier)
-                                        .memoireCurseur(memoireAccueil, "series_tendance_${index}_${series.id}")
-                                    
-                                    if (isTv) {
-                                        TvMediaPosterItem(
-                                            modifier = itemModifier,
-                                            title = series.getDisplayName(),
-                                            posterUrl = series.getFullPosterUrl(),
-                                            rating = rating,
-                                            onClick = { 
-                                                viewModel.showMediaDetail(seriesItem, trendingSeries.map { it.toPlaylistItem(isSeries = true) })
-                                            }
-                                        )
-                                    } else if (isLandscape) {
-                                        MediaVignetteItem(
-                                            modifier = itemModifier,
-                                            title = series.getDisplayName(),
-                                            posterUrl = series.getFullBackdropUrl() ?: series.getFullPosterUrl(),
-                                            rating = rating,
-                                            onClick = { 
-                                                viewModel.showMediaDetail(seriesItem, trendingSeries.map { it.toPlaylistItem(isSeries = true) })
-                                            },
-                                            onLongClick = { onItemLongClick?.invoke(seriesItem, false) }
-                                        )
-                                    } else {
-                                        MediaPosterItem(
-                                            modifier = itemModifier,
-                                            title = series.getDisplayName(),
-                                            posterUrl = series.getFullPosterUrl(),
-                                            rating = rating,
-                                            onClick = { 
-                                                viewModel.showMediaDetail(seriesItem, trendingSeries.map { it.toPlaylistItem(isSeries = true) })
-                                            },
-                                            onLongClick = { onItemLongClick?.invoke(seriesItem, false) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (pinnedFolders.isNotEmpty()) {
-                item(key = "pinned_folders_section") {
-                    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        HomeSection(title = "Mes dossiers épinglés") {
-                            LazyRow(
-                                modifier = Modifier
-                                    .focusGroup()
-                                    .focusProperties {
-                                        left = sidebarFocusRequester ?: FocusRequester.Default
-                                    }
-                                    .onPreviewKeyEvent { keyEvent ->
-                                        if (keyEvent.type == KeyEventType.KeyDown) {
-                                            when (keyEvent.key) {
-                                                Key.DirectionDown -> {
-                                                    val next = getNextSectionRequester(pinnedFoldersFocusRequester)
-                                                    if (next != FocusRequester.Default) {
-                                                        try { next.requestFocus(); true } catch (_: Exception) { false }
-                                                    } else false
-                                                }
-                                                Key.DirectionUp -> {
-                                                    val prev = getPrevSectionRequester(pinnedFoldersFocusRequester)
-                                                    if (prev != FocusRequester.Default) {
-                                                        try { prev.requestFocus(); true } catch (_: Exception) { false }
-                                                    } else false
-                                                }
-                                                else -> false
-                                            }
-                                        } else false
-                                    },
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                contentPadding = PaddingValues(horizontal = 4.dp)
-                            ) {
-                                itemsIndexed(pinnedFolders) { index, folder ->
-                                    PinnedFolderCard(
-                                        modifier = (if (index == 0) Modifier.focusRequester(pinnedFoldersFocusRequester) else Modifier)
-                                            .memoireCurseur(memoireAccueil, "epingles_${index}_${folder.id}"),
-                                        folder = folder,
-                                        isTv = isTv,
-                                        onClick = { viewModel.openPinnedFolder(folder) },
-                                        onRemove = { folderToRemove = folder },
-                                        fondSombre = surVideo
-                                    )
-                                }
-                            }
-                        }
-                    }
+                val resume = t.resume
+                if (resume.isNotEmpty()) {
+                    Text(
+                        text = resume,
+                        color = Color(0xFF222222),
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }

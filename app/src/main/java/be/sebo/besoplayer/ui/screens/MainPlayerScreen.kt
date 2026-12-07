@@ -527,7 +527,7 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                     ) {
                         currentChannel?.let { channel ->
                             ChannelInfoOverlay(
-                                title = viewModel.getFormattedTitleForItem(channel),
+                                title = viewModel.titreAffiche(channel),
                                 isFavorite = favorites.contains(channel.id),
                                 onToggleFavorite = { viewModel.toggleFavorite(channel) }
                             )
@@ -563,8 +563,8 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                                 val titreEnvoi by viewModel.titreEnvoi.collectAsStateWithLifecycle()
                                 // Envoi BesoLink : ce que la télé dit lire (avant, toujours la vidéo du téléphone, même
                                 // quand la télé était passée sur TF1, 22/11/2026). Chromecast : la vidéo du téléphone.
-                                val displayTitle = titreEnvoi
-                                    ?: currentChannel?.let { viewModel.getFormattedTitleForItem(it) }
+                                val displayTitle = titreEnvoi?.let { be.sebo.besoplayer.util.BarreLecture.sansParenthesesVides(it) }
+                                    ?: currentChannel?.let { viewModel.titreAffiche(it) }
                                     ?: tvState?.title
                                     ?: "Lecture sur votre TV"
                                 Text("Lecture sur votre TV", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
@@ -676,7 +676,7 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                                     Spacer(Modifier.height(4.dp))
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
-                                            text = viewModel.getFormattedTitleForItem(nextEpisode),
+                                            text = viewModel.titreAffiche(nextEpisode),
                                             color = Color.White,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 14.sp
@@ -762,7 +762,7 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                                 },
                                 onRemoveHistory = { viewModel.removeFromHistory(it) },
                                 onClearHistory = { viewModel.clearHistoryForCategory(currentScreen) },
-                                onPinFolder = { title, id, group -> viewModel.pinFolderToHome(title, id, currentScreen.name, group, currentAccount?.id) },
+                                onPinFolder = { title, id, group, element -> viewModel.pinFolderToHome(title, id, currentScreen.name, group, currentAccount?.id, element) },
                                 getUniversalId = { viewModel.getUniversalId(it) },
                                 surVideo = listeDiscrete,
                                 onFenetre = { fenetreDeLaListe = it },
@@ -799,7 +799,7 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
         ) {
             PlaybackControls(
-                player = exoPlayer, isCasting = isCasting, title = currentChannel?.let { viewModel.getFormattedTitleForItem(it) },
+                player = exoPlayer, isCasting = isCasting, title = currentChannel?.let { viewModel.titreAffiche(it) },
                 programme = programmeEnCours?.takeIf { it.first == currentChannel?.id }?.second,
                 onNext = { resetTimer(); viewModel.playNext() }, onPrevious = { resetTimer(); viewModel.playPrevious() },
                 onStop = { resetTimer(); viewModel.stopAndShowMenu() }, onStopCast = { resetTimer(); viewModel.stopCasting() },
@@ -949,6 +949,15 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.toggleFavorite(item); itemWithOptions = null }) {
                             Text(if (favorites.contains(item.id)) "Retirer des favoris" else "Ajouter aux favoris")
+                        }
+                        // Un film sur l'accueil (Sébastien, 07/12/2026) ; sa fiche est gardée avec lui. Une radio aussi,
+                        // avec son logo (07/12/2026 23:46)
+                        if (viewModel.isMovieItem(item) || be.sebo.besoplayer.util.FichesDossiers.estRadio(item)) {
+                            val epingles by viewModel.pinnedHomeFolders.collectAsStateWithLifecycle()
+                            val dejaEpingle = epingles.any { it.element != null && it.id == item.id }
+                            Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.basculerFilmAccueil(item); itemWithOptions = null }) {
+                                Text(if (dejaEpingle) "Retirer de l'écran d'accueil" else "Ajouter à l'écran d'accueil")
+                            }
                         }
                         if (etatVu?.proposerVu == true) Button(modifier = Modifier.fillMaxWidth(), onClick = {
                             if (porteeVu == be.sebo.besoplayer.util.MarquageVu.Portee.TITRE) viewModel.marquerVu(listOf(item), true) else viewModel.marquerSerieVue(item, true)

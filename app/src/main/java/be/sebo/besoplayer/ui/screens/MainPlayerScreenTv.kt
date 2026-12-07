@@ -188,15 +188,17 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
     // Heure de la dernière touche, sans redessiner l'écran (lue par le minuteur de la barre)
     val activiteBarre = remember { object { var derniere = 0L } }
 
-    // Minuteur d'inactivité pour cacher les contrôles : 15 s après la DERNIÈRE touche, et jamais pendant la fenêtre
+    // Minuteur d'inactivité pour cacher les contrôles : après la DERNIÈRE touche, et jamais pendant la fenêtre
     // des langues (27/11/2026). Avant, 15 s après l'apparition de la barre, même en pleine utilisation : la fenêtre
     // des langues, dessinée dans la barre, disparaissait avec elle (Sébastien : « difficilement accessible »).
+    // 10 s depuis le 07/12/2026 (barre discrète « comme sur le téléphone », même délai que lui : BarreLecture).
     LaunchedEffect(isMenuVisible, isMenuContentVisible, currentChannel, currentScreen, isImeActive, showTrackSettingsGlobal) {
         if (isMenuVisible && !isMenuContentVisible && currentChannel != null
             && currentScreen != Screen.ACCOUNTS && currentScreen != Screen.SETTINGS && !isImeActive
             && !showTrackSettingsGlobal) {
             activiteBarre.derniere = android.os.SystemClock.elapsedRealtime()
-            while (android.os.SystemClock.elapsedRealtime() - activiteBarre.derniere < 15000L) {
+            while (android.os.SystemClock.elapsedRealtime() - activiteBarre.derniere <
+                be.sebo.besoplayer.util.BarreLecture.DELAI_MASQUAGE_MS) {
                 delay(1000L)
             }
             viewModel.hideMenu()
@@ -352,7 +354,8 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
         if (ficheParDessus()) {
             try { rootFocusRequester.requestFocus() } catch (_: Exception) {}
         }
-        val handled = viewModel.handleBack()
+        // Curseur dans le contenu : le Retour peut d'abord refermer un serveur déplié (07/12/2026, util/RetourServeur)
+        val handled = viewModel.handleBack(curseurDansLaListe = focusContenu.actif)
         if (!handled) {
             if (currentScreen == Screen.HOME) {
                 showExitConfirmation = true
@@ -787,7 +790,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
         if (menusSurVideoEnPause && isMenuVisible && isMenuContentVisible && !isSplitMode) {
             currentChannel?.let { video ->
                 RappelVideoEnPause(
-                    titre = viewModel.getFormattedTitleForItem(video),
+                    titre = be.sebo.besoplayer.util.BarreLecture.sansParenthesesVides(viewModel.getFormattedTitleForItem(video)),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 32.dp, bottom = 24.dp)
@@ -795,12 +798,12 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
             }
         }
 
-        // 3. Interface TV : Contrôles de lecture (Barre basse)
+        // 3. Interface TV : Contrôles de lecture (Barre basse). Barre discrète (07/12/2026) : collée au bord bas de
+        // l'image, son dégradé monte de là ; ses textes et boutons gardent eux-mêmes la marge des télés.
         if (isMenuVisible && !isMenuContentVisible && currentChannel != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = 48.dp)
                     .focusProperties {
                         // Bloque seulement, sans rendre sélectionnable le cadre de la barre de lecture (21/11/2026),
                         // et refuse aussi ses boutons sous la fiche (22/11/2026)
@@ -904,7 +907,9 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                                 Spacer(Modifier.height(4.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = viewModel.getFormattedTitleForItem(showNextEpisodeSuggestion!!),
+                                        text = be.sebo.besoplayer.util.BarreLecture.sansParenthesesVides(
+                                            viewModel.getFormattedTitleForItem(showNextEpisodeSuggestion!!)
+                                        ),
                                         color = Color.White,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 16.sp
@@ -987,18 +992,28 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
             val seconds = totalSeconds % 60
             val timeStr = "%02d:%02d".format(minutes, seconds)
 
+            // Boutons de choix de la télé (Sébastien 07/12/2026 22:29 : « la couleur du bouton de choix est difficile à
+            // reconnaître à cause de sa lumière ») : celui qui a le curseur est plein blanc, texte noir, sans lueur ;
+            // le curseur arrive sur « Reprendre ». Titre affiché sans parenthèses vides.
             AlertDialog(
                 onDismissRequest = { viewModel.cancelResume() },
                 title = { Text("Reprendre la lecture") },
-                text = { Text("Voulez-vous reprendre \"${item.title}\" là où vous vous étiez arrêté ? ($timeStr)") },
+                text = { Text("Voulez-vous reprendre \"${be.sebo.besoplayer.util.BarreLecture.sansParenthesesVides(item.title)}\" là où vous vous étiez arrêté ? ($timeStr)") },
                 containerColor = Color(0xFF1A1A1A),
                 titleContentColor = Color.White,
                 textContentColor = Color.White,
                 confirmButton = {
-                    Button(onClick = { viewModel.confirmResume() }) { Text("Reprendre") }
+                    be.sebo.besoplayer.ui.components.BoutonChoixTv(
+                        texte = "Reprendre",
+                        onClick = { viewModel.confirmResume() },
+                        focusInitial = true
+                    )
                 },
                 dismissButton = {
-                    TextButton(onClick = { viewModel.cancelResume() }) { Text("Recommencer") }
+                    be.sebo.besoplayer.ui.components.BoutonChoixTv(
+                        texte = "Recommencer",
+                        onClick = { viewModel.cancelResume() }
+                    )
                 }
             )
         }
@@ -1079,6 +1094,15 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.toggleFavorite(item); itemWithOptions = null }) {
                             Text(if (favorites.contains(item.id)) "Retirer des favoris" else "Ajouter aux favoris")
+                        }
+                        // Un film sur l'accueil, avec son affiche et sa bulle (Sébastien, 07/12/2026) ; une radio aussi,
+                        // avec son logo (07/12/2026 23:46)
+                        if (viewModel.isMovieItem(item) || be.sebo.besoplayer.util.FichesDossiers.estRadio(item)) {
+                            val epingles by viewModel.pinnedHomeFolders.collectAsStateWithLifecycle()
+                            val dejaEpingle = epingles.any { it.element != null && it.id == item.id }
+                            Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.basculerFilmAccueil(item); itemWithOptions = null }) {
+                                Text(if (dejaEpingle) "Retirer de l'écran d'accueil" else "Ajouter à l'écran d'accueil")
+                            }
                         }
                         if (etatVu?.proposerVu == true) Button(modifier = Modifier.fillMaxWidth(), onClick = {
                             if (porteeVu == be.sebo.besoplayer.util.MarquageVu.Portee.TITRE) viewModel.marquerVu(listOf(item), true) else viewModel.marquerSerieVue(item, true)
@@ -1445,7 +1469,7 @@ fun TvMenuContent(
                     itemWithOptions(item to inHistory)
                 },
                 onClearHistory = { viewModel.clearHistoryForCategory(currentScreen) },
-                onPinFolder = { title, id, group -> viewModel.pinFolderToHome(title, id, currentScreen.name, group, currentAccount?.id) },
+                onPinFolder = { title, id, group, element -> viewModel.pinFolderToHome(title, id, currentScreen.name, group, currentAccount?.id, element) },
                 isSplitMode = isSplitMode,
                 sidebarFocusRequester = sidebarFocusRequester,
                 surVideo = surVideo,

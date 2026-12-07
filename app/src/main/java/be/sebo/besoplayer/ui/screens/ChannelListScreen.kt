@@ -110,7 +110,8 @@ fun ChannelListScreen(
     onRemoveHistory: ((PlaylistItem) -> Unit)? = null,
     onClearHistory: (() -> Unit)? = null,
     onItemLongClick: ((PlaylistItem, Boolean) -> Unit)? = null,
-    onPinFolder: ((title: String, id: String, group: String?) -> Unit)? = null,
+    // element = le dossier lui-même (une série : sa fiche est gardée avec lui, 07/12/2026) ; null pour une catégorie
+    onPinFolder: ((title: String, id: String, group: String?, element: PlaylistItem?) -> Unit)? = null,
     getUniversalId: (PlaylistItem) -> String = { it.id },
     isSplitMode: Boolean = false,
     sidebarFocusRequester: FocusRequester? = null,
@@ -245,7 +246,7 @@ fun ChannelListScreen(
     fun titreDeLigne(index: Int): String? = when (val l = ligneA(index)) {
         is SautListe.Ligne.Dossier -> folders.getOrNull(l.rang)?.title
         is SautListe.Ligne.EnTete -> nomsGroupes.getOrNull(l.groupe)
-        is SautListe.Ligne.Element -> elementDe(l)?.let { viewModel.getFormattedTitleForItem(it) }
+        is SautListe.Ligne.Element -> elementDe(l)?.let { viewModel.titreAffiche(it) }
         null -> null
     }
 
@@ -333,7 +334,7 @@ fun ChannelListScreen(
                     Button(
                         onClick = {
                             if (canInteract) {
-                                onPinFolder?.invoke(f.title, f.id, f.group)
+                                onPinFolder?.invoke(f.title, f.id, f.group, f)
                                 selectedFolderForMenu = null
                             }
                         },
@@ -407,7 +408,7 @@ fun ChannelListScreen(
                     Button(
                         onClick = {
                             if (canInteract) {
-                                onPinFolder?.invoke(g, "group_$g", g)
+                                onPinFolder?.invoke(g, "group_$g", g, null)
                                 selectedGroupForMenu = null
                             }
                         },
@@ -1007,7 +1008,7 @@ fun ChannelListScreen(
                             val watchStatus = getWatchStatus(playbackProgressMap[uId] ?: playbackProgressMap[channel.id])
                             ChannelItem(
                                 channel = channel,
-                                title = viewModel.getFormattedTitleForItem(channel),
+                                title = viewModel.titreAffiche(channel),
                                 isFavorite = favorites.contains(channel.id),
                                 isPlaying = currentChannel?.id == channel.id,
                                 watchStatus = watchStatus,
@@ -1040,7 +1041,7 @@ fun ChannelListScreen(
                                     val watchStatus = getWatchStatus(playbackProgressMap[uId] ?: playbackProgressMap[channel.id])
                                     ChannelItem(
                                         channel = channel,
-                                        title = viewModel.getFormattedTitleForItem(channel),
+                                        title = viewModel.titreAffiche(channel),
                                         isFavorite = favorites.contains(channel.id),
                                         isPlaying = currentChannel?.id == channel.id,
                                         watchStatus = watchStatus,

@@ -74,6 +74,22 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
+    /** Retire d'un coup tous les textes enregistrés d'un même épinglé (07/12/2026). */
+    suspend fun removePinnedHomeFolders(folderJsons: Set<String>) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[PINNED_HOME_FOLDERS] ?: emptySet()
+            prefs[PINNED_HOME_FOLDERS] = current - folderJsons
+        }
+    }
+
+    /** Remplace les anciens textes d'un épinglé par le nouveau, en une seule écriture (épinglé deux fois, 07/12/2026). */
+    suspend fun replacePinnedHomeFolder(anciens: Set<String>, folderJson: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[PINNED_HOME_FOLDERS] ?: emptySet()
+            prefs[PINNED_HOME_FOLDERS] = current - anciens + folderJson
+        }
+    }
+
     val aspectRatioMode: Flow<String> = context.dataStore.data.map { prefs ->
         prefs[ASPECT_RATIO_MODE] ?: "auto"
     }

@@ -98,6 +98,21 @@ class StalkerRepository @Inject constructor(
 
     fun getExpirationDate(): String = expirationDate
 
+    // Date de fin d'abonnement PAR COMPTE (portail propre + MAC, comme l'identité), avec l'instant où le portail l'a
+    // donnée (07/12/2026). « expirationDate » ci-dessus est une seule case pour tous les comptes Stalker : une mise à
+    // jour en arrière-plan d'un compte pourrait y lire la date d'un autre. Sert à mettre un compte en erreur dès son
+    // 1er refus quand son abonnement est fini (util/EchecsListes, util/FinAbonnement).
+    private val finsAbonnement = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
+
+    /** Date de fin donnée par le portail de ce compte, et l'instant de sa lecture ; null si jamais lue ou vide. */
+    fun finAbonnement(baseUrl: String, mac: String): Pair<String, Long>? =
+        if (mac.isBlank()) null else finsAbonnement[cleIdentite(baseUrl, mac)]
+
+    private fun noterFinAbonnement(baseUrl: String, mac: String, date: String, lu: Long) {
+        val cle = cleIdentite(baseUrl, mac)
+        if (date.isBlank()) finsAbonnement.remove(cle) else finsAbonnement[cle] = date to lu
+    }
+
     fun clearCache() {
         cacheManager.clear()
         sessionToken = ""
@@ -137,7 +152,12 @@ class StalkerRepository @Inject constructor(
                     sessionToken = cachedAuth["token"] ?: ""
                     deviceModel = cachedAuth["model"] ?: "MAG250"
                     expirationDate = cachedAuth["expiry"] ?: ""
-                    if (sessionToken.isNotBlank()) return Result.success(Unit)
+                    if (sessionToken.isNotBlank()) {
+                        // Lue par le portail quand cette session a été enregistrée (moins de 12 h)
+                        val lu = cacheManager.getFile(authCacheKey)?.lastModified() ?: System.currentTimeMillis()
+                        noterFinAbonnement(baseUrl, mac, expirationDate, lu)
+                        return Result.success(Unit)
+                    }
                 }
             } catch (e: Exception) { Log.w(TAG, "Failed to load auth cache") }
         }
@@ -166,6 +186,7 @@ class StalkerRepository @Inject constructor(
                 val account = fetchGet(accountUrl, mac, sessionToken)
                 val jsAccount = account.optJSONObject("js")
                 expirationDate = jsAccount?.optString("phone")?.ifBlank { jsAccount.optString("expire_at", "") } ?: ""
+                noterFinAbonnement(baseUrl, mac, expirationDate, System.currentTimeMillis())
 
                 // Sauvegarder la session en cache
                 val authData = mapOf("token" to sessionToken, "model" to deviceModel, "expiry" to expirationDate)
@@ -243,7 +264,9 @@ class StalkerRepository @Inject constructor(
 
     suspend fun getItemsForFolder(baseUrl: String, mac: String, type: String, catId: String, pin: String? = null, categoryName: String? = null, parentFolder: PlaylistItem? = null): Result<List<PlaylistItem>> = withContext(Dispatchers.IO) {
         if (mac.isBlank()) return@withContext Result.failure(IllegalStateException("Adresse MAC manquante pour ce compte Stalker"))
-        val cacheKey = getCacheKey(baseUrl, mac, "items_${type}_$catId", pin ?: "")
+        // « items2 » (07/12/2026) : les listes gardées avant étaient coupées à 100 pages (util/PagesStalker) ; ce nouveau
+        // nom les écarte une fois, sans attendre qu'elles aient 24 h.
+        val cacheKey = getCacheKey(baseUrl, mac, "items2_${type}_$catId", pin ?: "")
         try {
             if (isRecent(cacheKey)) {
                 cacheManager.loadCacheStream(cacheKey, object : TypeToken<List<PlaylistItem>>() {})?.let {
@@ -258,59 +281,14 @@ class StalkerRepository @Inject constructor(
 
             if (type == "live" || type == "itv") {
                 val realCatId = catId.removePrefix("cat_").substringBefore(".0")
-                val firstUrl = "$cleanUrl$portalPath?type=itv&action=get_ordered_list&genre=$realCatId&force_ch_link_check=1&fav=0&sortby=number&hd=0&p=1&from_ch_id=0$passParam&JsHttpRequest=1-xml"
-                val firstRes = fetchGet(firstUrl, mac, sessionToken)
-                val firstData = extractJsonArray(firstRes)
-                val pageResults = mutableMapOf<Int, List<PlaylistItem>>()
-                val firstPageItems = mutableListOf<PlaylistItem>()
-                for (i in 0 until firstData.length()) firstPageItems.add(parseLiveChannel(firstData.getJSONObject(i), cleanUrl, mac, categoryName ?: "Live"))
-                pageResults[1] = firstPageItems
-                val js = firstRes.optJSONObject("js") ?: firstRes
-                val totalItems = js.optInt("total_items", 0)
-                val totalPages = (totalItems + 13) / 14
-                if (totalPages > 1) {
-                    val semaphore = Semaphore(3)
-                    coroutineScope {
-                        (2..totalPages.coerceAtMost(100)).map { p ->
-                            async {
-                                semaphore.withPermit {
-                                    val url = "$cleanUrl$portalPath?type=itv&action=get_ordered_list&genre=$realCatId&force_ch_link_check=1&fav=0&sortby=number&hd=0&p=$p&from_ch_id=0$passParam&JsHttpRequest=1-xml"
-                                    val res = fetchGet(url, mac, sessionToken)
-                                    val data = extractJsonArray(res)
-                                    val items = mutableListOf<PlaylistItem>()
-                                    for (i in 0 until data.length()) items.add(parseLiveChannel(data.getJSONObject(i), cleanUrl, mac, categoryName ?: "Live"))
-                                    p to items
-                                }
-                            }
-                        }.forEach { val (p, items) = it.await(); pageResults[p] = items }
-                    }
-                }
-                for (p in 1..totalPages.coerceAtMost(100)) pageResults[p]?.let { list.addAll(it) }
+                fun urlPage(p: Int) = "$cleanUrl$portalPath?type=itv&action=get_ordered_list&genre=$realCatId&force_ch_link_check=1&fav=0&sortby=number&hd=0&p=$p&from_ch_id=0$passParam&JsHttpRequest=1-xml"
+                list.addAll(lireToutesLesPages(cleanUrl, mac, ::urlPage) { obj -> parseLiveChannel(obj, cleanUrl, mac, categoryName ?: "Live") })
             } else if (type == "series") {
                 when {
                     catId.startsWith("cat_") -> {
                         val realCatId = catId.removePrefix("cat_")
-                        val firstUrl = "$cleanUrl$portalPath?type=series&action=get_ordered_list&category=$realCatId&p=1$passParam&JsHttpRequest=1-xml"
-                        val firstRes = fetchGet(firstUrl, mac, sessionToken)
-                        val firstData = extractJsonArray(firstRes)
-                        for (i in 0 until firstData.length()) list.add(parseSeriesFolder(firstData.getJSONObject(i), realCatId))
-                        val js = firstRes.optJSONObject("js") ?: firstRes
-                        val totalPages = (js.optInt("total_items", 0) + 13) / 14
-                        if (totalPages > 1) {
-                            val semaphore = Semaphore(3)
-                            coroutineScope {
-                                (2..totalPages.coerceAtMost(100)).map { p ->
-                                    async {
-                                        semaphore.withPermit {
-                                            val url = "$cleanUrl$portalPath?type=series&action=get_ordered_list&category=$realCatId&p=$p$passParam&JsHttpRequest=1-xml"
-                                            val res = fetchGet(url, mac, sessionToken)
-                                            val data = extractJsonArray(res)
-                                            for (i in 0 until data.length()) list.add(parseSeriesFolder(data.getJSONObject(i), realCatId))
-                                        }
-                                    }
-                                }
-                            }.forEach { it.await() }
-                        }
+                        fun urlPage(p: Int) = "$cleanUrl$portalPath?type=series&action=get_ordered_list&category=$realCatId&p=$p$passParam&JsHttpRequest=1-xml"
+                        list.addAll(lireToutesLesPages(cleanUrl, mac, ::urlPage) { obj -> parseSeriesFolder(obj, realCatId) })
                     }
                     catId.startsWith("info_") -> {
                         val lastUnderscore = catId.lastIndexOf("_")
@@ -386,29 +364,67 @@ class StalkerRepository @Inject constructor(
                 }
             } else {
                 val realCatId = catId.removePrefix("cat_").substringBefore(".0")
-                val firstRes = fetchGet("$cleanUrl$portalPath?type=$type&action=get_ordered_list&category=$realCatId&p=1$passParam&JsHttpRequest=1-xml", mac, sessionToken)
-                val firstData = extractJsonArray(firstRes)
-                for (i in 0 until firstData.length()) list.add(parseVodItem(firstData.getJSONObject(i), cleanUrl, mac, categoryName ?: ""))
-                val js = firstRes.optJSONObject("js") ?: firstRes
-                val totalPages = (js.optInt("total_items", 0) + 13) / 14
-                if (totalPages > 1) {
-                    val semaphore = Semaphore(3)
-                    (2..totalPages.coerceAtMost(100)).map { p ->
-                        async {
-                            semaphore.withPermit {
-                                val url = "$cleanUrl$portalPath?type=$type&action=get_ordered_list&category=$realCatId&p=$p$passParam&JsHttpRequest=1-xml"
-                                val res = fetchGet(url, mac, sessionToken)
-                                val data = extractJsonArray(res)
-                                for (i in 0 until data.length()) list.add(parseVodItem(data.getJSONObject(i), cleanUrl, mac, categoryName ?: ""))
-                            }
-                        }
-                    }.forEach { it.await() }
-                }
+                fun urlPage(p: Int) = "$cleanUrl$portalPath?type=$type&action=get_ordered_list&category=$realCatId&p=$p$passParam&JsHttpRequest=1-xml"
+                list.addAll(lireToutesLesPages(cleanUrl, mac, ::urlPage) { obj -> parseVodItem(obj, cleanUrl, mac, categoryName ?: "") })
             }
             val finalList = list.toList()
             cacheManager.saveCacheStream(cacheKey, finalList)
             Result.success(finalList)
         } catch (e: Exception) { Result.failure(e) }
+    }
+
+    /**
+     * Toutes les pages d'une liste du portail (util/PagesStalker, 07/12/2026) : la 1re dit combien de titres et de pages
+     * il y a, les suivantes sont lues 3 à la fois, chacune avec ses nouveaux essais. Une liste où il manque plus de
+     * 20 % des titres annoncés est refusée (exception) : l'ancienne reste. Un titre reçu deux fois (pages décalées
+     * par un ajout chez le portail pendant la lecture) n'est gardé qu'une fois.
+     */
+    private suspend fun lireToutesLesPages(
+        cleanUrl: String,
+        mac: String,
+        urlPage: (Int) -> String,
+        lire: (JSONObject) -> PlaylistItem
+    ): List<PlaylistItem> {
+        fun titres(res: JSONObject): List<PlaylistItem> {
+            val data = extractJsonArray(res)
+            return (0 until data.length()).map { lire(data.getJSONObject(it)) }
+        }
+        val premiere = lireReponseListe(cleanUrl, mac, urlPage(1))
+        val premiers = titres(premiere)
+        val js = premiere.optJSONObject("js") ?: premiere
+        val total = js.optInt("total_items", 0)
+        val regle = be.sebo.besoplayer.util.PagesStalker
+        val parPage = regle.parPage(js.optInt("max_page_items", 0), premiers.size)
+        val pages = regle.nombrePages(total, parPage)
+        val suivants = regle.pagesSuivantes(pages) { p -> titres(lireReponseListe(cleanUrl, mac, urlPage(p))) }
+        val tout = premiers + suivants
+        if (!regle.complete(tout.size, total)) throw java.io.IOException(regle.messageIncomplete(tout.size, total))
+        if (total > regle.TITRES_MAX) Log.w(TAG, "Liste coupée au plafond : ${regle.TITRES_MAX} titres sur $total")
+        if (pages > 100) Log.w(TAG, "Liste lue en entier : $pages pages de $parPage, ${tout.size} titres")
+        return tout.distinctBy { it.id to it.url }
+    }
+
+    /**
+     * Réponse d'une page de liste. Sans « js » ni « data », le portail ne reconnaît plus la session (sa réponse est
+     * alors un simple « Authorization failed. ») : nouvelle connexion au portail, une fois, puis la page est redemandée.
+     */
+    private suspend fun lireReponseListe(cleanUrl: String, mac: String, url: String): JSONObject {
+        val jeton = sessionToken
+        val res = fetchGet(url, mac, jeton)
+        if (res.has("js") || res.has("data")) return res
+        renouvelerSession(cleanUrl, mac, jeton)
+        return fetchGet(url, mac, sessionToken)
+    }
+
+    /** Oublie la session [ancien] (en mémoire et sur le disque), une seule fois même si plusieurs pages la voient expirer. */
+    private suspend fun renouvelerSession(cleanUrl: String, mac: String, ancien: String) {
+        authMutex.withLock {
+            if (sessionToken == ancien) {
+                sessionToken = ""
+                cacheManager.remove(getCacheKey(cleanUrl, mac, "auth_session"))
+            }
+        }
+        ensureAuthenticated(cleanUrl, mac)
     }
 
     private fun parseSeriesFolder(obj: JSONObject, categoryId: String): PlaylistItem {

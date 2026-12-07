@@ -299,7 +299,12 @@ class MainActivity : AppCompatActivity() {
             "RIGHT" -> android.view.KeyEvent.KEYCODE_DPAD_RIGHT
             "OK" -> android.view.KeyEvent.KEYCODE_DPAD_CENTER
             "BACK" -> android.view.KeyEvent.KEYCODE_BACK
-            "HOME" -> android.view.KeyEvent.KEYCODE_HOME
+            // Bouton maison du téléphone : l'Accueil de BesoPlayer (07/12/2026, util/AccueilTelecommande). Avant, la
+            // touche Accueil d'Android, qu'une appli n'a pas le droit de fabriquer : rien ne se passait.
+            "HOME" -> {
+                runOnUiThread { viewModel.accueilDepuisTelecommande() }
+                -1
+            }
             "MENU" -> android.view.KeyEvent.KEYCODE_MENU
             "VOL_UP" -> android.view.KeyEvent.KEYCODE_VOLUME_UP
             "VOL_DOWN" -> android.view.KeyEvent.KEYCODE_VOLUME_DOWN

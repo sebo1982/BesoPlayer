@@ -29,9 +29,9 @@ import kotlinx.coroutines.delay
 private const val PAS_HORLOGE_HEURES_MS = 30_000L
 
 /**
- * Heures de l'émission en cours autour d'une barre d'avancement fine : « 14h50 ▬▬── 16h10 ». Sert à la barre de
- * lecture discrète du téléphone (05/12/2026), où le titre de l'émission est déjà sur la ligne du nom de la chaîne.
- * La télé garde [EmissionEnCours], qui affiche aussi le titre.
+ * Heures de l'émission en cours autour d'une barre d'avancement fine : « 14h50 ▬▬── 16h10 ». Sert aux barres de
+ * lecture discrètes du téléphone (05/12/2026) et de la télé (07/12/2026), où le titre de l'émission est déjà sur la
+ * ligne du nom de la chaîne.
  */
 @Composable
 fun HeuresEmission(

@@ -26,10 +26,15 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,9 +56,18 @@ const val LIBELLE_OPTIONS_LECTURE = "Langue, sous-titres et image"
  * Barre de lecture de la télé.
  *
  * 27/11/2026 (Sébastien : « il m'est difficilement accessible le menu durant la lecture… le curseur n'est pas très
- * visible ») : la fenêtre des langues n'est plus dessinée DANS la barre, où elle disparaissait avec elle au bout de
- * 15 s ; l'écran télé l'ouvre par-dessus tout (onOpenOptions). Le bouton a une icône de sous-titres, et le nom du
- * bouton qui a le curseur s'affiche sous la barre.
+ * visible ») : la fenêtre des langues n'est plus dessinée DANS la barre, où elle disparaissait avec elle ; l'écran
+ * télé l'ouvre par-dessus tout (onOpenOptions). Le bouton a une icône de sous-titres, et le nom du bouton qui a le
+ * curseur s'affiche sous les boutons.
+ *
+ * 07/12/2026 (Sébastien : « rendre plus discrète la barre de lecture comme sur le téléphone ») : comme la barre du
+ * téléphone couché (util/BarreLecture, 05/12/2026). Plus de cadre noir à 85 % posé au-dessus du bas de l'écran : un
+ * dégradé qui monte du bord bas de l'image et s'efface vers le haut. Le nom et l'émission en cours sur UNE ligne,
+ * « TF1 HD · Grands reportages », à gauche ; dessous, les heures de l'émission (direct) ou la position (film,
+ * épisode) en trait fin ; les boutons plus petits, à droite, sans fond tant qu'ils n'ont pas le curseur. Les textes
+ * et boutons restent dans la zone sûre des télés (48 dp sur les côtés, 27 dp en bas) ; le dégradé, lui, va jusqu'au
+ * bord. Pas de défilement du titre (pas d'animation par-dessus la vidéo de la télé) : une ligne trop longue finit par
+ * « … ».
  */
 @Composable
 fun TvPlaybackControls(
@@ -82,85 +96,100 @@ fun TvPlaybackControls(
         }
     }
 
-    Surface(
+    val ligne = be.sebo.besoplayer.util.BarreLecture.ligne(title, programme?.title)
+    // Ombre légère sous les textes : lisibles même sur une image claire (comme sur le téléphone)
+    val styleOmbre = LocalTextStyle.current.merge(
+        TextStyle(shadow = Shadow(color = Color.Black.copy(alpha = 0.7f), blurRadius = 8f))
+    )
+
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 64.dp, vertical = 32.dp),
-        color = Color.Black.copy(alpha = 0.85f),
-        shape = RoundedCornerShape(24.dp)
+            .background(
+                Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    0.45f to Color.Black.copy(alpha = 0.5f),
+                    1f to Color.Black.copy(alpha = 0.8f)
+                )
+            )
+            .padding(start = 48.dp, end = 48.dp, top = 40.dp, bottom = 27.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            // Titre
-            if (!title.isNullOrBlank()) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.headlineMedium, // Plus grand
-                    color = Color.White,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 2, // Permettre 2 lignes
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center
-                )
-            }
-
-            // Émission en cours d'une chaîne en direct (Sébastien, 01/12/2026) : son titre sur deux lignes au plus,
-            // sans défilement (pas d'animation par-dessus la vidéo de la télé), puis ses heures autour d'une barre
-            // d'avancement, un direct n'ayant pas de barre de position
-            if (programme != null) {
-                Spacer(modifier = Modifier.height(10.dp))
-                EmissionEnCours(
-                    emission = programme,
-                    defilant = false,
-                    styleTitre = MaterialTheme.typography.titleLarge,
-                    taillePoliceHeures = 14.sp,
-                    hauteurBarre = 8.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                    maxLignesTitre = 2
-                )
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Barre de progression
-            if (duration > 0) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+            // ── À gauche : ce qui joue, puis l'émission ou la position ──────────────────────────────────────────
+            Column(modifier = Modifier.weight(1f).padding(end = 32.dp)) {
+                if (!ligne.vide) {
                     Text(
-                        text = formatTime(currentPosition),
-                        color = Color.White,
-                        fontSize = 14.sp
+                        text = buildAnnotatedString {
+                            withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.SemiBold)) { append(ligne.titre) }
+                            ligne.emission?.let { emission ->
+                                withStyle(SpanStyle(color = Color.White.copy(alpha = 0.75f))) {
+                                    append(be.sebo.besoplayer.util.BarreLecture.SEPARATEUR + emission)
+                                }
+                            }
+                        },
+                        style = styleOmbre,
+                        fontSize = 20.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                }
 
-                    LinearProgressIndicator(
-                        progress = { if (duration > 0) currentPosition.toFloat() / duration.toFloat() else 0f },
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 16.dp)
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(5.dp)),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = Color.White.copy(alpha = 0.2f)
+                // Émission en cours d'une chaîne en direct (01/12/2026) : ses heures autour d'un trait fin, son titre
+                // étant déjà sur la ligne du nom (un direct n'a pas de position)
+                if (programme != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    HeuresEmission(
+                        emission = programme,
+                        taillePolice = 14.sp,
+                        hauteurBarre = 3.dp,
+                        style = styleOmbre,
+                        modifier = Modifier.fillMaxWidth()
                     )
+                }
 
-                    Text(
-                        text = formatTime(duration),
-                        color = Color.White,
-                        fontSize = 14.sp
-                    )
+                // Film ou épisode : sa position, en trait fin (10 dp avant)
+                if (duration > 0) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = formatTime(currentPosition),
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 14.sp,
+                            style = styleOmbre
+                        )
+                        LinearProgressIndicator(
+                            progress = { (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 10.dp)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(1.5.dp)),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = Color.White.copy(alpha = 0.25f),
+                            gapSize = 0.dp,
+                            drawStopIndicator = {}
+                        )
+                        Text(
+                            text = formatTime(duration),
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 14.sp,
+                            style = styleOmbre
+                        )
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
-
-            // Boutons de contrôle (7 boutons)
+            // ── À droite : les boutons, et sous eux le nom de celui qui a le curseur ──────────────────────────
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(20.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 TvControlButton(
                     icon = Icons.Default.Subtitles,
@@ -215,16 +244,19 @@ fun TvPlaybackControls(
                 )
             }
 
-            // Nom du bouton qui a le curseur : sur la télé, les icônes seules ne disent pas où sont les langues
-            Spacer(modifier = Modifier.height(14.dp))
+            // Nom du bouton qui a le curseur : sur la télé, les icônes seules ne disent pas où sont les langues.
+            // Hauteur gardée même vide (minLines), pour que la barre ne bouge pas quand le curseur arrive.
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = boutonSousCurseur,
-                color = Color.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
+                color = Color.White.copy(alpha = 0.9f),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                style = styleOmbre,
                 maxLines = 1,
                 minLines = 1
             )
+            }
         }
     }
 }
@@ -515,6 +547,11 @@ fun TvSelectionItem(
 }
 
 
+/**
+ * Un bouton de la barre de lecture de la télé. Barre discrète (07/12/2026) : plus petit (40 dp, 52 dp pour
+ * lecture/pause, contre 56 et 72), sans fond tant qu'il n'a pas le curseur. Le curseur : rond BLANC plein, icône
+ * NOIRE, agrandi (Sébastien, 07/12/2026 22:09 : l'icône blanche sur le rond lavande clair ressortait peu de loin).
+ */
 @Composable
 fun TvControlButton(
     icon: ImageVector,
@@ -525,16 +562,16 @@ fun TvControlButton(
     onClick: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (isFocused) 1.25f else 1f)
+    val scale by animateFloatAsState(if (isFocused) 1.2f else 1f)
     val backgroundColor by animateColorAsState(
-        targetValue = if (isFocused) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.15f)
+        targetValue = if (isFocused) Color.White else Color.Transparent
     )
     val contentColor by animateColorAsState(
-        targetValue = if (isFocused) Color.White else Color.White.copy(alpha = 0.8f)
+        targetValue = if (isFocused) Color.Black else Color.White.copy(alpha = 0.9f)
     )
 
-    val size = if (isMainAction) 72.dp else 56.dp
-    val iconSize = if (isMainAction) 44.dp else 32.dp
+    val size = if (isMainAction) 52.dp else 40.dp
+    val iconSize = if (isMainAction) 36.dp else 26.dp
 
     Box(
         modifier = modifier
@@ -542,7 +579,6 @@ fun TvControlButton(
             .scale(scale)
             .clip(CircleShape)
             .background(backgroundColor)
-            .then(if (isFocused) Modifier.border(3.dp, Color.White, CircleShape) else Modifier)
             .onFocusChanged {
                 isFocused = it.isFocused
                 if (it.isFocused) onFocused(contentDescription)

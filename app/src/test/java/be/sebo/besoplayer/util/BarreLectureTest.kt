@@ -68,4 +68,25 @@ class BarreLectureTest {
         assertTrue(BarreLecture.ligne("  ", "").vide)
         assertEquals("", BarreLecture.ligne(null, null).texte)
     }
+
+    // 07/12/2026 : année vide du fournisseur, « le FR reste mais les parenthèses peuvent partir »
+    @Test
+    fun parenthesesVidesRetireesLePrefixeReste() {
+        assertEquals("|FR| Power : Nemesis S01 E08", BarreLecture.ligne("|FR| Power : Nemesis () S01 E08", null).texte)
+        assertEquals("|FR| Power : Nemesis S01 E08", BarreLecture.sansParenthesesVides("|FR| Power : Nemesis ( ) S01 E08"))
+        assertEquals("Power", BarreLecture.sansParenthesesVides("Power ()"))
+    }
+
+    @Test
+    fun parenthesesPleinesGardees() {
+        assertEquals("Matrix (1999)", BarreLecture.sansParenthesesVides("Matrix (1999)"))
+        assertEquals("MobLand (2025) S02 E09", BarreLecture.ligne("MobLand (2025) S02 E09", null).texte)
+    }
+
+    @Test
+    fun emissionSansParenthesesVides() {
+        val ligne = BarreLecture.ligne("TF1 HD", "Grands reportages ()")
+        assertEquals("TF1 HD · Grands reportages", ligne.texte)
+        assertNull(BarreLecture.ligne("TF1 HD", "()").emission)
+    }
 }

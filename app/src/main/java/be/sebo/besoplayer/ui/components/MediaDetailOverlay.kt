@@ -21,6 +21,8 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -203,14 +205,16 @@ private fun DetailContent(
     }
     menuSaison?.let { saison ->
         val episodesSaison = detail.episodes[saison].orEmpty()
+        // Nom en français pour l'affichage (« Season 1 » = « Saison 1 ») ; le nom reçu reste la clé des épisodes
+        val nomAffiche = be.sebo.besoplayer.util.InfosFiche.nomSaison(saison)
         MenuVuDialog(
-            titre = saison,
+            titre = nomAffiche,
             etat = MarquageVu.etat(episodesSaison, progressionDe),
             quoi = "la saison",
             feminin = true,
             enChargement = episodesSaison.isEmpty(),
-            onVu = { onMarquerVu(episodesSaison, true, saison, nomSerie); menuSaison = null },
-            onNonVu = { onMarquerVu(episodesSaison, false, saison, nomSerie); menuSaison = null },
+            onVu = { onMarquerVu(episodesSaison, true, nomAffiche, nomSerie); menuSaison = null },
+            onNonVu = { onMarquerVu(episodesSaison, false, nomAffiche, nomSerie); menuSaison = null },
             onDismiss = { menuSaison = null }
         )
     }
@@ -218,8 +222,9 @@ private fun DetailContent(
     // (sur Stalker, les épisodes arrivent après les saisons).
     var saisonTouchee by remember(detail.item.id) { mutableStateOf(false) }
     
+    // La plus récente d'abord, sans mélange quand les numéros sont à égalité (util/OrdreSaisons, 07/12/2026)
     val sortedSeasons = remember(detail.seasons) {
-        detail.seasons.sortedWith(compareByDescending<PlaylistItem> { TitresMedia.parseSeasonSortKey(it) }.thenByDescending { it.title })
+        detail.seasons.sortedWith(be.sebo.besoplayer.util.OrdreSaisons.plusRecenteDabord)
     }
 
     val nextEpisode = remember(detail, playbackProgressMap) {
@@ -377,33 +382,74 @@ private fun TvLayout(
                 .weight(0.65f)
                 .padding(horizontal = 48.dp, vertical = 32.dp)
         ) {
+            // Le titre reste fixe ; genre, saisons et épisodes sur UNE ligne, qui s'efface quand le curseur descend
+            // vers les saisons et les épisodes, et revient quand il remonte (demande de Sébastien, 07/12/2026).
+            // Suivi par le curseur, pas par le défilement : à l'ouverture, la liste glisse déjà au tiers (pivot de
+            // la télé) et une ligne posée dans la liste serait partie avant d'être lue.
+            var infosVisibles by remember(detail.item.id) { mutableStateOf(true) }
+            val montrerInfos = Modifier.onFocusChanged { if (it.hasFocus) infosVisibles = true }
+            val cacherInfos = Modifier.onFocusChanged { if (it.hasFocus) infosVisibles = false }
+
+            // Une série se dessine en série dès l'ouverture, même avant ses saisons, sur tous les comptes
+            // (07/12/2026, Sébastien : « j'ai d'abord l'ancienne affiche visible 1 seconde avec regarder, ajouter en
+            // favoris, rechercher d'autres sources »). Filmé : fiche d'un film 0,4 s, puis celle de la série.
+            val ficheSerie = be.sebo.besoplayer.util.InfosFiche.ficheDeSerie(
+                saisonsPresentes = detail.seasons.isNotEmpty(),
+                saisonsEnChargement = detail.isSeasonsLoading,
+                estSerie = be.sebo.besoplayer.util.InfosFiche.estSerie(detail.item)
+            )
+            // Saisons pas encore là : la ligne d'infos garde sa place, vide (pendant le chargement, le « genre » de
+            // l'aperçu est le nom du rayon, « Séries », et le nombre de saisons n'est pas connu)
+            val saisonsEnAttente = ficheSerie && detail.seasons.isEmpty()
+
             Text(
-                text = detail.item.title, 
-                style = MaterialTheme.typography.headlineLarge, 
-                color = Color.White, 
+                text = detail.item.title,
+                style = MaterialTheme.typography.headlineLarge,
+                color = Color.White,
                 fontWeight = FontWeight.Bold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            
-            if (detail.genre != null && detail.genre.isNotBlank()) {
-                Text(detail.genre, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = infosVisibles,
+                enter = androidx.compose.animation.expandVertically() + androidx.compose.animation.fadeIn(),
+                exit = androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut()
+            ) {
+                LigneInfosTv(detail, enChargement = saisonsEnAttente)
             }
 
-            if (detail.seasons.isNotEmpty()) {
-                val totalEpisodes = detail.episodes.values.sumOf { it.size }
-                Text(
-                    text = "${detail.seasons.size} Saisons • $totalEpisodes Épisodes",
-                    color = Color.Gray,
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
-            }
+            Spacer(modifier = Modifier.height(16.dp))
 
-            Spacer(modifier = Modifier.height(24.dp))
-            
             val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-            
+
+            // Glissement de la liste (demande de Sébastien, 07/12/2026 : « que le synopsis reste visible lorsque
+            // j'arrive sur la fiche et disparaisse lorsque je descends »). Sur une télé, Compose place TOUJOURS
+            // l'élément choisi au tiers de la liste (PivotBringIntoViewSpec) : à l'arrivée, le bouton « Visionner »
+            // montait au tiers et cachait le synopsis. Ici : tant que le curseur est en haut de la fiche (synopsis,
+            // « Plus d'infos », Visionner, cœur), la liste reste au plus près du haut, l'élément entier visible ;
+            // à partir des saisons et des épisodes, le glissement au tiers de la télé reprend.
+            // Appelée à chaque image du glissement : calcul sans mémoire, sur la position actuelle.
+            val specTele = androidx.compose.foundation.gestures.LocalBringIntoViewSpec.current
+            val ecartPx = with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.toPx() }
+            var hauteurHaut by remember { mutableIntStateOf(0) }
+            val specFiche = remember(detail.item.id, listState, specTele, ecartPx) {
+                object : androidx.compose.foundation.gestures.BringIntoViewSpec {
+                    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+                        if (!infosVisibles) return specTele.calculateScrollDistance(offset, size, containerSize)
+                        // Combien la liste a déjà glissé depuis son haut
+                        val glisse = when (listState.firstVisibleItemIndex) {
+                            0 -> listState.firstVisibleItemScrollOffset.toFloat()
+                            1 -> if (hauteurHaut > 0) hauteurHaut + ecartPx + listState.firstVisibleItemScrollOffset
+                                 else return specTele.calculateScrollDistance(offset, size, containerSize)
+                            else -> return specTele.calculateScrollDistance(offset, size, containerSize)
+                        }
+                        return be.sebo.besoplayer.util.GlissementFiche.auPlusPresDuHaut(offset, size, containerSize, glisse)
+                    }
+                }
+            }
+
+            CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides specFiche) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -413,62 +459,95 @@ private fun TvLayout(
                         up = if (listState.firstVisibleItemIndex > 0) FocusRequester.Default else FocusRequester.Cancel
                     },
                 state = listState,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                // 8 dp entre les éléments (16 avant) : les épisodes compacts se suivent de près ; les blocs du haut
+                // gardent leurs propres espaces (demande de Sébastien, 07/12/2026 : voir plus d'épisodes)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
-                    Description(
-                        detail.plot, 
-                        maxLines = if (isExpanded) 100 else 8, 
-                        isExpanded = isExpanded, 
-                        onToggleExpand = onToggleExpand
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    
-                    TvExpandableInfoSection(
-                        detail = detail,
-                        isExpanded = isExpanded,
-                        onToggle = onToggleExpand
-                    )
-                    
-                    Spacer(modifier = Modifier.height(24.dp))
+                    // Description et « Plus d'infos » : le curseur ici = en haut de la fiche, la ligne d'infos revient
+                    Column(modifier = Modifier.fillMaxWidth().onSizeChanged { hauteurHaut = it.height }.then(montrerInfos)) {
+                        Description(
+                            detail.plot,
+                            maxLines = if (isExpanded) 100 else 8,
+                            isExpanded = isExpanded,
+                            onToggleExpand = onToggleExpand
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        TvExpandableInfoSection(
+                            detail = detail,
+                            isExpanded = isExpanded,
+                            onToggle = onToggleExpand
+                        )
+
+                        Spacer(modifier = Modifier.height(24.dp))
+                    }
                 }
 
-                if (detail.seasons.isNotEmpty()) {
+                if (ficheSerie) {
                     item {
-                        // Bouton Visionner Rapide pour les séries
+                        // Bouton Visionner Rapide pour les séries, et le favori à côté, en cœur seul
+                        // (demande de Sébastien, 07/12/2026 : « redimensionné et à côté de visionner S1 E1 »)
                         val isTmdb = detail.item.url.startsWith("tmdb://")
-                        if (isTmdb) {
-                            TvActionButton(
-                                text = "VISIONNER (RECHERCHER DANS MON CATALOGUE)",
-                                icon = Icons.Default.Search,
-                                isPrimary = true,
-                                modifier = Modifier.focusRequester(firstItemFocusRequester),
-                                onClick = { onSearch(detail.item) }
-                            )
-                        } else if (nextEpisode != null) {
-                            TvActionButton(
-                                text = ProchainEpisode.libelle(nextEpisode, playbackProgressMap[getUniversalId(nextEpisode)] ?: playbackProgressMap[nextEpisode.id]),
-                                icon = Icons.Default.PlayArrow,
-                                isPrimary = true,
-                                modifier = Modifier.focusRequester(firstItemFocusRequester),
-                                onClick = { onPlay(nextEpisode) }
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().then(montrerInfos),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(20.dp)
+                        ) {
+                            if (isTmdb) {
+                                TvActionButton(
+                                    text = "VISIONNER (RECHERCHER DANS MON CATALOGUE)",
+                                    icon = Icons.Default.Search,
+                                    isPrimary = true,
+                                    modifier = Modifier.weight(1f).focusRequester(firstItemFocusRequester),
+                                    onClick = { onSearch(detail.item) }
+                                )
+                            } else if (nextEpisode != null) {
+                                TvActionButton(
+                                    // Numéro de saison pris dans la saison : « S1:É1 » sur tous les comptes (Stalker
+                                    // affichait le numéro de sa catégorie, « S110:É1 », 07/12/2026)
+                                    text = ProchainEpisode.libelle(
+                                        nextEpisode,
+                                        playbackProgressMap[getUniversalId(nextEpisode)] ?: playbackProgressMap[nextEpisode.id],
+                                        ProchainEpisode.saisonDe(nextEpisode, detail.seasons, detail.episodes)
+                                    ),
+                                    icon = Icons.Default.PlayArrow,
+                                    isPrimary = true,
+                                    modifier = Modifier.weight(1f).focusRequester(firstItemFocusRequester),
+                                    onClick = { onPlay(nextEpisode) }
+                                )
+                            } else if (detail.isSeasonsLoading) {
+                                // À la place de « Visionner » le temps que les épisodes arrivent, même taille :
+                                // rien ne bouge quand le vrai bouton le remplace
+                                TvBoutonChargement(Modifier.weight(1f))
+                            }
+
+                            // La série en favori, comme sur la fiche d'un film (demande de Sébastien, 22/11/2026)
+                            TvBoutonFavoriCompact(isFavorite, onToggleFavorite)
                         }
 
-                        // La série en favori, comme sur la fiche d'un film (demande de Sébastien, 22/11/2026)
-                        Spacer(modifier = Modifier.height(16.dp))
-                        TvBoutonFavori(isFavorite, onToggleFavorite)
-                        
-                        Spacer(modifier = Modifier.height(24.dp))
-                        Text("Saisons", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                        TvSeasonSelector(detail.seasons, selectedSeason, onSeasonSelect, seasonsFocusRequester, onSeasonLongClick)
-                        Spacer(modifier = Modifier.height(16.dp))
+                        if (detail.seasons.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(24.dp))
+                            Text("Saisons", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                            // Curseur sur les saisons = on descend : la ligne d'infos s'efface
+                            Box(modifier = cacherInfos) {
+                                // La rangée des saisons défile de côté : elle garde le glissement normal de la télé
+                                CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides specTele) {
+                                    TvSeasonSelector(detail.seasons, selectedSeason, onSeasonSelect, seasonsFocusRequester, onSeasonLongClick)
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(16.dp))
+                        }
                     }
-                    
+
                     if (detail.isSeasonsLoading && episodes.isEmpty()) {
-                        item {
-                            Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                        // Épisodes qui arrivent après les saisons (Stalker, Enigma) : la roue sous les saisons.
+                        // Sans saisons encore, le bouton « Chargement » suffit.
+                        if (detail.seasons.isNotEmpty()) {
+                            item {
+                                Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                                }
                             }
                         }
                     } else {
@@ -477,18 +556,20 @@ private fun TvLayout(
                                 TvActionButton(
                                     text = "RECHERCHER TOUTES LES SOURCES",
                                     icon = Icons.Default.Search,
+                                    modifier = cacherInfos,
                                     onClick = { onSearch(detail.item) }
                                 )
                                 Spacer(modifier = Modifier.height(16.dp))
                             }
                         }
-                        
+
                         items(episodes) { episode ->
                             val uId = getUniversalId(episode)
                             val watchStatus = getWatchStatus(playbackProgressMap[uId] ?: playbackProgressMap[episode.id])
                             TvEpisodeItemDetail(
                                 episode = episode,
                                 watchStatus = watchStatus,
+                                modifier = cacherInfos,
                                 onClick = { onPlay(episode) },
                                 onLongClick = { onEpisodeLongClick(episode) }
                             )
@@ -501,9 +582,13 @@ private fun TvLayout(
                     }
                 }
             }
+            } // CompositionLocalProvider du glissement de la fiche
         }
     }
 }
+
+/** Débord de la rangée des saisons de la télé de chaque côté, pour la case qui grossit sous le curseur. */
+private val DEBORD_SAISONS = 16.dp
 
 @Composable
 private fun TvSeasonSelector(
@@ -513,12 +598,26 @@ private fun TvSeasonSelector(
     firstItemFocusRequester: FocusRequester,
     onSeasonLongClick: (String) -> Unit = {}
 ) {
+    // La case qui a le curseur grossit de 10 % : avec 4 dp de marge, son bord gauche était coupé par la rangée
+    // (Sébastien, 07/12/2026). La rangée déborde maintenant de 16 dp de chaque côté (la liste de la fiche laisse
+    // dépasser jusqu'à 30 dp, ClipScrollableContainer de Compose) et ses marges intérieures passent à 20 dp :
+    // les cases restent exactement à la même place qu'avant, avec de la place pour grossir.
     androidx.compose.foundation.lazy.LazyRow(
         modifier = Modifier
             .fillMaxWidth()
+            .layout { measurable, constraints ->
+                if (!constraints.hasBoundedWidth) {
+                    val p = measurable.measure(constraints)
+                    return@layout layout(p.width, p.height) { p.place(0, 0) }
+                }
+                val debord = DEBORD_SAISONS.roundToPx()
+                val largeur = constraints.maxWidth + 2 * debord
+                val p = measurable.measure(constraints.copy(minWidth = largeur, maxWidth = largeur))
+                layout(constraints.maxWidth, p.height) { p.place(-debord, 0) }
+            }
             .padding(vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
-        contentPadding = PaddingValues(horizontal = 4.dp)
+        contentPadding = PaddingValues(horizontal = 4.dp + DEBORD_SAISONS)
     ) {
         items(seasons.size) { index ->
             val season = seasons[index]
@@ -544,7 +643,8 @@ private fun TvSeasonSelector(
                 tonalElevation = if (isFocused) 8.dp else 0.dp
             ) {
                 Text(
-                    text = season.title,
+                    // « Season 1 » des serveurs Xtream et Stalker écrit en français (07/12/2026)
+                    text = be.sebo.besoplayer.util.InfosFiche.nomSaison(season.title),
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
                     color = Color.White,
                     style = MaterialTheme.typography.titleMedium,
@@ -586,7 +686,137 @@ private fun TvActionButton(
     ) {
         Icon(icon, null, modifier = Modifier.size(28.dp), tint = Color.White)
         Spacer(Modifier.width(16.dp))
-        Text(text, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = Color.White)
+        // Une seule ligne : un texte trop long (bouton plus étroit à côté du cœur, 07/12/2026) finit par « … »
+        // et défile sous le curseur, comme les titres des listes
+        val defile = titreDefilantActif(isFocused)
+        Text(
+            text,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 18.sp,
+            color = Color.White,
+            maxLines = 1,
+            overflow = finDuTitre(defile),
+            modifier = Modifier.titreDefilant(defile)
+        )
+    }
+}
+
+/**
+ * Favori de la fiche d'une série sur la télé, en cœur seul à côté du bouton de lecture (demande de Sébastien,
+ * 07/12/2026). Cœur vide = pas en favori ; fond rouge et cœur plein = en favori ; OK bascule.
+ */
+@Composable
+private fun TvBoutonFavoriCompact(isFavorite: Boolean, onToggleFavorite: () -> Unit) {
+    var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (isFocused) 1.08f else 1f)
+
+    Button(
+        onClick = onToggleFavorite,
+        modifier = Modifier
+            .size(64.dp)
+            .scale(scale)
+            .onFocusChanged { isFocused = it.isFocused },
+        shape = RoundedCornerShape(16.dp),
+        contentPadding = PaddingValues(0.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (isFavorite) (if (isFocused) Color.Red else Color.Red.copy(alpha = 0.8f))
+                            else if (isFocused) MaterialTheme.colorScheme.primary
+                            else Color.White.copy(alpha = 0.15f)
+        ),
+        border = if (isFocused) BorderStroke(3.dp, Color.White) else null
+    ) {
+        Icon(
+            imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+            contentDescription = if (isFavorite) "Retirer des favoris" else "Ajouter aux favoris",
+            modifier = Modifier.size(30.dp),
+            tint = Color.White
+        )
+    }
+}
+
+/**
+ * À la place du bouton « Visionner » d'une série tant que ses épisodes ne sont pas là (télé, 07/12/2026) :
+ * même hauteur et même forme, grisé, sans curseur possible (rien à lancer encore).
+ */
+@Composable
+private fun TvBoutonChargement(modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier.fillMaxWidth().height(64.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = Color.White.copy(alpha = 0.08f)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Color.White.copy(alpha = 0.7f), strokeWidth = 3.dp)
+            Spacer(Modifier.width(16.dp))
+            Text(
+                "CHARGEMENT DES ÉPISODES…",
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 18.sp,
+                color = Color.White.copy(alpha = 0.7f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * Genre, saisons et épisodes sur une seule ligne, sous le titre de la fiche (télé, 07/12/2026).
+ * [enChargement] : série dont les saisons arrivent ; la ligne garde sa hauteur, vide, pour que le synopsis ne
+ * bouge pas quand elle se remplit.
+ */
+@Composable
+private fun LigneInfosTv(detail: MediaDetail, enChargement: Boolean = false) {
+    if (enChargement) {
+        RangeeInfosTv {}
+        return
+    }
+    val genre = detail.genre?.takeIf { it.isNotBlank() }
+    val compte = if (detail.seasons.isNotEmpty()) {
+        be.sebo.besoplayer.util.InfosFiche.saisonsEtEpisodes(detail.seasons.size, detail.episodes.values.sumOf { it.size })
+    } else null
+    if (genre == null && compte == null) return
+
+    RangeeInfosTv {
+        if (genre != null) {
+            // Un genre trop long se coupe ; le nombre de saisons et d'épisodes reste toujours entier
+            Text(
+                genre,
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+        }
+        if (genre != null && compte != null) {
+            Text("•", color = Color.Gray, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 12.dp))
+        }
+        if (compte != null) {
+            Text(compte, color = Color.Gray, style = MaterialTheme.typography.bodyLarge, maxLines = 1, softWrap = false)
+        }
+    }
+}
+
+/**
+ * Rangée de la ligne d'infos, TOUJOURS de la même hauteur : avec ou sans genre (les séries Stalker n'en ont pas),
+ * pleine ou vide pendant le chargement (07/12/2026). Mesuré sur la télé : la ligne vide du chargement (style du genre)
+ * dépassait de 6 dp la ligne « 2 saisons • 17 épisodes » d'une série Stalker, et le synopsis remontait à l'arrivée
+ * des épisodes. Deux textes invisibles de largeur nulle, un par style de la ligne, fixent la hauteur.
+ */
+@Composable
+private fun RangeeInfosTv(content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(" ", style = MaterialTheme.typography.titleMedium, maxLines = 1, color = Color.Transparent, modifier = Modifier.width(0.dp))
+        Text(" ", style = MaterialTheme.typography.bodyLarge, maxLines = 1, color = Color.Transparent, modifier = Modifier.width(0.dp))
+        content()
     }
 }
 
@@ -649,10 +879,17 @@ private fun TvMovieAction(
     }
 }
 
+/**
+ * Carte d'un épisode sur la télé, compacte (demande de Sébastien, 07/12/2026 : voir plus d'épisodes sur la fiche).
+ * Avant : vignette 160 x 90, marge 12, 16 dp entre les cartes = 130 dp par épisode, 2,8 visibles.
+ * Maintenant : vignette 96 x 54 (16:9), marge 6, 8 dp entre les cartes = 74 dp par épisode, près de 5 visibles.
+ * Le titre garde sa taille (lisible à distance) et ses deux lignes, qui tiennent dans les 54 dp de la vignette.
+ */
 @Composable
 private fun TvEpisodeItemDetail(
-    episode: PlaylistItem, 
+    episode: PlaylistItem,
     watchStatus: WatchStatus = WatchStatus.NONE,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null
 ) {
@@ -660,7 +897,7 @@ private fun TvEpisodeItemDetail(
     val scale by animateFloatAsState(if (isFocused) 1.03f else 1f)
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .scale(scale)
             .onFocusChanged { isFocused = it.isFocused }
@@ -668,18 +905,18 @@ private fun TvEpisodeItemDetail(
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         color = if (isFocused) MaterialTheme.colorScheme.primary
                 else Color.White.copy(alpha = 0.05f),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         border = if (isFocused) BorderStroke(3.dp, Color.White) else null,
         tonalElevation = if (isFocused) 4.dp else 0.dp
     ) {
-        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(modifier = Modifier.size(160.dp, 90.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF222222))) {
+        Row(modifier = Modifier.padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(modifier = Modifier.size(96.dp, 54.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF222222))) {
                 AsyncImage(model = episode.logo, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 if (watchStatus != WatchStatus.NONE) {
                     Box(
                         modifier = Modifier
-                            .padding(6.dp)
-                            .size(16.dp)
+                            .padding(4.dp)
+                            .size(12.dp)
                             .background(
                                 color = if (watchStatus == WatchStatus.FINISHED) Color.Green else Color.Red,
                                 shape = androidx.compose.foundation.shape.CircleShape
@@ -688,10 +925,10 @@ private fun TvEpisodeItemDetail(
                     )
                 }
                 Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.3f)), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(32.dp))
+                    Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(24.dp))
                 }
             }
-            Spacer(modifier = Modifier.width(24.dp))
+            Spacer(modifier = Modifier.width(16.dp))
             Text(
                 text = episode.title,
                 color = Color.White,
@@ -836,7 +1073,7 @@ private fun LandscapeLayout(
             if (detail.seasons.isNotEmpty()) {
                 val totalEpisodes = detail.episodes.values.sumOf { it.size }
                 Text(
-                    text = "${detail.seasons.size} Saisons • $totalEpisodes Épisodes",
+                    text = be.sebo.besoplayer.util.InfosFiche.saisonsEtEpisodes(detail.seasons.size, totalEpisodes),
                     color = Color.Gray,
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(top = 4.dp)
@@ -865,7 +1102,7 @@ private fun LandscapeLayout(
                 if (detail.seasons.isNotEmpty()) {
                     item {
                         if (nextEpisode != null && !detail.item.url.startsWith("tmdb://")) {
-                            BoutonProchainEpisode(nextEpisode, playbackProgressMap[getUniversalId(nextEpisode)] ?: playbackProgressMap[nextEpisode.id], onPlay)
+                            BoutonProchainEpisode(nextEpisode, playbackProgressMap[getUniversalId(nextEpisode)] ?: playbackProgressMap[nextEpisode.id], onPlay, ProchainEpisode.saisonDe(nextEpisode, detail.seasons, detail.episodes))
                         }
                         // La série en favori, comme sur la fiche d'un film (demande de Sébastien, 22/11/2026)
                         BoutonFavori(isFavorite, onToggleFavorite)
@@ -1000,7 +1237,7 @@ private fun PortraitLayout(
                     if (detail.seasons.isNotEmpty()) {
                         val totalEpisodes = detail.episodes.values.sumOf { it.size }
                         Text(
-                            text = "${detail.seasons.size} Saisons • $totalEpisodes Épisodes",
+                            text = be.sebo.besoplayer.util.InfosFiche.saisonsEtEpisodes(detail.seasons.size, totalEpisodes),
                             color = Color.Gray,
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier.padding(bottom = 8.dp)
@@ -1024,7 +1261,7 @@ private fun PortraitLayout(
                 if (detail.seasons.isNotEmpty()) {
                     item {
                         if (nextEpisode != null && !detail.item.url.startsWith("tmdb://")) {
-                            BoutonProchainEpisode(nextEpisode, playbackProgressMap[getUniversalId(nextEpisode)] ?: playbackProgressMap[nextEpisode.id], onPlay)
+                            BoutonProchainEpisode(nextEpisode, playbackProgressMap[getUniversalId(nextEpisode)] ?: playbackProgressMap[nextEpisode.id], onPlay, ProchainEpisode.saisonDe(nextEpisode, detail.seasons, detail.episodes))
                         }
                         // La série en favori, comme sur la fiche d'un film (demande de Sébastien, 22/11/2026)
                         BoutonFavori(isFavorite, onToggleFavorite)
@@ -1089,7 +1326,9 @@ private fun PortraitLayout(
 private fun BoutonProchainEpisode(
     episode: PlaylistItem,
     progression: PlaybackProgress?,
-    onPlay: (PlaylistItem) -> Unit
+    onPlay: (PlaylistItem) -> Unit,
+    // Saison de la fiche qui contient l'épisode : son numéro dans le texte, comme sur la télé (07/12/2026)
+    saison: PlaylistItem? = null
 ) {
     Button(
         onClick = { onPlay(episode) },
@@ -1099,7 +1338,7 @@ private fun BoutonProchainEpisode(
     ) {
         Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(8.dp))
-        Text(ProchainEpisode.libelle(episode, progression), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        Text(ProchainEpisode.libelle(episode, progression, saison), fontWeight = FontWeight.Bold, fontSize = 14.sp)
     }
     Spacer(modifier = Modifier.height(16.dp))
 }
@@ -1155,7 +1394,8 @@ private fun SeasonSelector(
                 shape = RoundedCornerShape(8.dp)
             ) {
                 Text(
-                    text = season.title,
+                    // « Season 1 » des serveurs Xtream et Stalker écrit en français (07/12/2026)
+                    text = be.sebo.besoplayer.util.InfosFiche.nomSaison(season.title),
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     color = if (isSelected) Color.White else Color.Gray,
                     style = MaterialTheme.typography.labelMedium

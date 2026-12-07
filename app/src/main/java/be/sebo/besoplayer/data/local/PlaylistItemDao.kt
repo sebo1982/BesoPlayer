@@ -57,6 +57,28 @@ interface PlaylistItemDao {
         clearAllItems()
     }
 
+    // --- Titres sans compte (07/12/2026) : rangés avant que l'index ne prenne le compte qui télécharge la liste
+    // (films et séries Stalker reçus d'un bloc, titres M3U), ou restés d'un compte supprimé. La recherche ne prend que
+    // les comptes actifs : elle ne les trouvait jamais. Leurs lignes plein texte s'étaient aussi accumulées, une
+    // série par mise à jour (l'effacement par compte ne les voyait pas).
+
+    @Query("DELETE FROM playlist_items_fts WHERE itemId IN (SELECT id FROM playlist_items WHERE accountId IS NULL OR accountId NOT IN (SELECT id FROM m3u_accounts))")
+    suspend fun deleteFtsSansCompte(): Int
+
+    @Query("DELETE FROM playlist_items WHERE accountId IS NULL OR accountId NOT IN (SELECT id FROM m3u_accounts)")
+    suspend fun deleteSansCompte(): Int
+
+    @Query("DELETE FROM playlist_items_fts WHERE itemId NOT IN (SELECT id FROM playlist_items)")
+    suspend fun deleteFtsOrphelins(): Int
+
+    @Transaction
+    suspend fun purgerSansCompte(): Int {
+        deleteFtsSansCompte()
+        val effaces = deleteSansCompte()
+        deleteFtsOrphelins()
+        return effaces
+    }
+
     @Query("SELECT COUNT(*) FROM playlist_items")
     suspend fun getItemCount(): Int
 
@@ -162,6 +184,30 @@ interface PlaylistItemDao {
         categoryTypes: List<String>,
         limit: Int = 300
     ): List<PlaylistItemEntity>
+
+    // Un titre par son numéro (dossier épinglé de l'accueil : sa série, son affiche, son résumé ; 07/12/2026)
+    @Query("SELECT * FROM playlist_items WHERE id = :id LIMIT 1")
+    suspend fun parId(id: String): PlaylistItemEntity?
+
+    // Un titre par le nom d'un dossier épinglé, dans un compte, ou dans tous les comptes si accountId est null (dossier
+    // dont le numéro ou le compte a changé, par exemple après l'import d'une sauvegarde qui recrée les comptes avec
+    // d'autres numéros ; 07/12/2026). La liste range ses titres avec le nom du compte devant (« [Prime] |FR| … ») et
+    // garde le nom d'origine dans seriesTitle ; un dossier épinglé, lui, porte le nom d'origine : les trois formes
+    // sont comparées. Avant (07/12 22:43) : « title = nom exact » seul, qui ne trouvait jamais un titre préfixé.
+    // Un titre avec une affiche en ligne passe en premier.
+    @Query("""
+        SELECT * FROM playlist_items
+        WHERE categoryType IN (:categoryTypes)
+        AND (:accountId IS NULL OR accountId = :accountId)
+        AND (
+            seriesTitle = :titre
+            OR title = :titre
+            OR (substr(title, 1, 1) = '[' AND substr(title, instr(title, '] ') + 2) = :titre)
+        )
+        ORDER BY CASE WHEN logo LIKE 'http%' THEN 0 ELSE 1 END
+        LIMIT 1
+    """)
+    suspend fun parNomDuDossier(titre: String, accountId: Long?, categoryTypes: List<String>): PlaylistItemEntity?
 
     @Query("SELECT COUNT(*) FROM playlist_items WHERE accountId = :accountId AND categoryType = :categoryType")
     suspend fun countByAccountAndType(accountId: Long, categoryType: String): Int

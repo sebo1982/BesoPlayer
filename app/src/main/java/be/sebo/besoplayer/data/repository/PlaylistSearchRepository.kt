@@ -22,7 +22,11 @@ class PlaylistSearchRepository @Inject constructor(
             try {
                 playlistItemDao.clearByAccountAndType(accountId, categoryType)
                 if (items.isNotEmpty()) {
-                    val entities = items.map { PlaylistItemEntity.fromPlaylistItem(it, categoryType) }
+                    // Rangé sous le compte qui a téléchargé la liste (07/12/2026). Avant, le compte venait du titre : les
+                    // films et séries Stalker reçus d'un bloc et les titres M3U n'en portent pas, ils étaient rangés sans
+                    // compte et la recherche (comptes actifs seulement) ne les trouvait jamais (boîte noire du 07/12 :
+                    // 6 097 films et 5 958 séries sans compte). Le titre rendu par la recherche s'ouvre aussi avec ce compte.
+                    val entities = items.map { PlaylistItemEntity.fromPlaylistItem(it, categoryType).copy(accountId = accountId) }
                     entities.chunked(1000).forEach { chunk ->
                         playlistItemDao.insertAllWithFts(chunk)
                     }
@@ -169,6 +173,32 @@ class PlaylistSearchRepository @Inject constructor(
         }
     }
 
+    /**
+     * Le titre d'un dossier épinglé de l'accueil (07/12/2026) : par son numéro, rangé sous le même compte quand on le
+     * connaît ; sinon par son nom (avec ou sans « [compte] » devant) dans ce compte, puis dans tous les comptes.
+     * [accountId] = null quand le compte du dossier n'existe plus (dossier épinglé avant l'import d'une sauvegarde).
+     * Null si rien n'est trouvé ou en cas d'erreur.
+     */
+    suspend fun titreDuDossier(
+        id: String,
+        titre: String,
+        accountId: Long?,
+        categoryTypes: List<String>
+    ): be.sebo.besoplayer.data.model.PlaylistItemEntity? = withContext(Dispatchers.IO) {
+        try {
+            val parNumero = playlistItemDao.parId(id)
+                ?.takeIf { accountId == null || it.accountId == null || it.accountId == accountId }
+            if (parNumero != null || titre.isBlank() || categoryTypes.isEmpty()) return@withContext parNumero
+            (if (accountId != null) playlistItemDao.parNomDuDossier(titre, accountId, categoryTypes) else null)
+                ?: playlistItemDao.parNomDuDossier(titre, null, categoryTypes)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Erreur de lecture du titre d'un dossier épinglé", e)
+            null
+        }
+    }
+
     /** Nombre de lignes de l'index pour un compte et un type (liste M3U inchangée : pas de réenregistrement). */
     suspend fun nombreIndexes(accountId: Long, categoryType: String): Int = withContext(Dispatchers.IO) {
         try { playlistItemDao.countByAccountAndType(accountId, categoryType) } catch (e: Exception) { -1 }
@@ -177,6 +207,21 @@ class PlaylistSearchRepository @Inject constructor(
     /** Comptage de l'index par compte et par type, avec la part des titres qui ont un numéro TheMovieDB. */
     suspend fun comptageNumeros(): List<be.sebo.besoplayer.data.local.ComptageIndex> = withContext(Dispatchers.IO) {
         try { playlistItemDao.comptageNumeros() } catch (e: Exception) { emptyList() }
+    }
+
+    /**
+     * Efface les titres rangés sans compte, ou sous un compte supprimé, et leurs lignes plein texte (07/12/2026) : la
+     * recherche ne les trouvait jamais. Rend le nombre de titres effacés, -1 en cas d'erreur.
+     */
+    suspend fun purgerSansCompte(): Int = withContext(Dispatchers.IO) {
+        try {
+            playlistItemDao.purgerSansCompte()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Erreur pendant l'effacement des titres sans compte", e)
+            -1
+        }
     }
 
     suspend fun clearAccount(accountId: Long) {

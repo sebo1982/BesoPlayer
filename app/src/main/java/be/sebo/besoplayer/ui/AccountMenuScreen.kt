@@ -113,6 +113,8 @@ fun AccountMenuScreen(
     // le curseur sur « + » une demi-seconde avant la liste. Pendant la lecture, l'entrée attend sur le menu (Cancel).
     val comptesLus by viewModel.allAccounts.collectAsState(initial = null)
     val accounts = comptesLus ?: emptyList()
+    // Listes refusées 2 fois de suite par compte (util/EchecsListes, 07/12/2026)
+    val listesEnErreur by playerViewModel.listesEnErreur.collectAsState()
 
     var showAddM3u by remember { mutableStateOf(false) }
     var showAddLocalM3u by remember { mutableStateOf(false) }
@@ -204,7 +206,8 @@ fun AccountMenuScreen(
                         onRefresh = { playerViewModel.refreshAccount(account) },
                         onEdit = { accountToEdit = account },
                         onDelete = { accountToDelete = account },
-                        onManageBouquets = { accountForBouquets = account }
+                        onManageBouquets = { accountForBouquets = account },
+                        erreur = listesEnErreur[account.id]
                     )
                 }
             }
@@ -402,7 +405,8 @@ fun AccountItem(
     onRefresh: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
-    onManageBouquets: () -> Unit
+    onManageBouquets: () -> Unit,
+    erreur: be.sebo.besoplayer.util.EchecsListes.Erreur? = null
 ) {
     // hasFocus est vrai si l'élément ou l'un de ses enfants a le focus
     var hasFocus by remember { mutableStateOf(false) }
@@ -464,6 +468,17 @@ fun AccountItem(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp)
             )
+
+            // Compte en erreur (util/EchecsListes, 07/12/2026) : liste refusée 2 fois de suite par le serveur, compte
+            // désactivé ; la carte dit depuis quand et pourquoi. Le réactiver, ou Actualiser (flèche ronde), réessaie.
+            if (erreur != null) {
+                Text(
+                    text = be.sebo.besoplayer.util.EchecsListes.messageCarte(erreur, account.isActive),
+                    color = Color(0xFFFFB74D),
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
 
             Spacer(Modifier.height(12.dp))
 
