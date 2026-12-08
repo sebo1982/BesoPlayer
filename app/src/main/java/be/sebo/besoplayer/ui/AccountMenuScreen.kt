@@ -32,6 +32,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,6 +41,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.media3.common.util.UnstableApi
 import be.sebo.besoplayer.data.model.M3UAccount
 import be.sebo.besoplayer.ui.components.*
+import be.sebo.besoplayer.util.DeviceUtils
 import be.sebo.besoplayer.viewmodel.AccountViewModel
 import be.sebo.besoplayer.viewmodel.AccountUiState
 import be.sebo.besoplayer.viewmodel.StepStatus
@@ -63,38 +65,19 @@ fun AccountMenuActions(
             Icon(Icons.Default.Add, "Ajouter un compte", tint = Color.White)
         }
 
+        // Lignes du menu : blanches à texte noir sous le curseur de la télé (ElementMenuDeroulant, 08/12/2026)
         DropdownMenu(
-            expanded = expanded, 
+            expanded = expanded,
             onDismissRequest = { expanded = false },
             modifier = Modifier.background(MaterialTheme.colorScheme.surface)
         ) {
-            DropdownMenuItem(
-                text = { Text("Compte M3U (URL)") }, 
-                onClick = { onShowAddM3u(); expanded = false },
-                leadingIcon = { Icon(Icons.Default.Link, null) }
-            )
-            DropdownMenuItem(
-                text = { Text("Fichier M3U Local") }, 
-                onClick = { onShowAddLocalM3u(); expanded = false },
-                leadingIcon = { Icon(Icons.Default.FileOpen, null) }
-            )
-            DropdownMenuItem(
-                text = { Text("Compte Xtream") },
-                onClick = { onShowAddXtream(); expanded = false },
-                leadingIcon = { Icon(Icons.Default.Dns, null) }
-            )
+            ElementMenuDeroulant("Compte M3U (URL)", Icons.Default.Link) { onShowAddM3u(); expanded = false }
+            ElementMenuDeroulant("Fichier M3U Local", Icons.Default.FileOpen) { onShowAddLocalM3u(); expanded = false }
+            ElementMenuDeroulant("Compte Xtream", Icons.Default.Dns) { onShowAddXtream(); expanded = false }
             // Enigma : seul le serveur du fournisseur est proposé (Sébastien, 22/11/2026 : « tu peux enlever
             // enigma décodeur »). Un décodeur déjà enregistré garde sa fenêtre de modification (EditEnigmaDialog).
-            DropdownMenuItem(
-                text = { Text("Serveur Enigma (fournisseur)") },
-                onClick = { onShowAddEnigma(); expanded = false },
-                leadingIcon = { Icon(Icons.Default.Cloud, null) }
-            )
-            DropdownMenuItem(
-                text = { Text("Compte Stalker") },
-                onClick = { onShowAddStalker(); expanded = false },
-                leadingIcon = { Icon(Icons.Default.Tv, null) }
-            )
+            ElementMenuDeroulant("Serveur Enigma (fournisseur)", Icons.Default.Cloud) { onShowAddEnigma(); expanded = false }
+            ElementMenuDeroulant("Compte Stalker", Icons.Default.Tv) { onShowAddStalker(); expanded = false }
         }
     }
 }
@@ -266,6 +249,8 @@ fun BouquetManagementDialog(
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     val uiState by viewModel.uiState.collectAsState()
+    val context = LocalContext.current
+    val estTele = remember { DeviceUtils.isTv(context) }
 
     LaunchedEffect(account) {
         viewModel.fetchCategorizedGroupsForAccount(account) { live, vod, series ->
@@ -294,17 +279,30 @@ fun BouquetManagementDialog(
                         CircularProgressIndicator()
                     }
                 } else {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                        placeholder = { Text("Rechercher un bouquet...") },
-                        leadingIcon = { Icon(Icons.Default.Search, null) },
-                        trailingIcon = if (searchQuery.isNotEmpty()) {
-                            { IconButton(onClick = { searchQuery = "" }) { Icon(Icons.Default.Close, null) } }
-                        } else null,
-                        singleLine = true
-                    )
+                    if (estTele) {
+                        // Télé : le champ commun (blanc sous le curseur), et le téléphone appairé peut y taper
+                        TvTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            label = "Rechercher un bouquet",
+                            modifier = Modifier.padding(bottom = 8.dp),
+                            trailingIcon = if (searchQuery.isNotEmpty()) {
+                                { ScaledIconButton(onClick = { searchQuery = "" }) { Icon(Icons.Default.Close, "Effacer") } }
+                            } else null
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                            placeholder = { Text("Rechercher un bouquet...") },
+                            leadingIcon = { Icon(Icons.Default.Search, null) },
+                            trailingIcon = if (searchQuery.isNotEmpty()) {
+                                { IconButton(onClick = { searchQuery = "" }) { Icon(Icons.Default.Close, null) } }
+                            } else null,
+                            singleLine = true
+                        )
+                    }
 
                     TabRow(
                         selectedTabIndex = selectedTab,
@@ -312,15 +310,9 @@ fun BouquetManagementDialog(
                         contentColor = MaterialTheme.colorScheme.primary,
                         divider = {}
                     ) {
-                        Tab(selected = selectedTab == 0, onClick = { selectedTab = 0; searchQuery = "" }) {
-                            Text("TV (${liveGroups.size})", modifier = Modifier.padding(8.dp))
-                        }
-                        Tab(selected = selectedTab == 1, onClick = { selectedTab = 1; searchQuery = "" }) {
-                            Text("Films (${vodGroups.size})", modifier = Modifier.padding(8.dp))
-                        }
-                        Tab(selected = selectedTab == 2, onClick = { selectedTab = 2; searchQuery = "" }) {
-                            Text("Séries (${seriesGroups.size})", modifier = Modifier.padding(8.dp))
-                        }
+                        OngletCurseur("TV (${liveGroups.size})", selectedTab == 0) { selectedTab = 0; searchQuery = "" }
+                        OngletCurseur("Films (${vodGroups.size})", selectedTab == 1) { selectedTab = 1; searchQuery = "" }
+                        OngletCurseur("Séries (${seriesGroups.size})", selectedTab == 2) { selectedTab = 2; searchQuery = "" }
                     }
 
                     val fullList = when(selectedTab) {
@@ -336,7 +328,8 @@ fun BouquetManagementDialog(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        TextButton(
+                        // ScaledTextButton : blanc à texte noir sous le curseur de la télé (avant : voile à peine visible)
+                        ScaledTextButton(
                             onClick = {
                                 val newHidden = hiddenGroups - filteredList.toSet()
                                 hiddenGroups = newHidden
@@ -346,7 +339,7 @@ fun BouquetManagementDialog(
                         ) {
                             Text("Tout cocher")
                         }
-                        TextButton(
+                        ScaledTextButton(
                             onClick = {
                                 val newHidden = hiddenGroups + filteredList.toSet()
                                 hiddenGroups = newHidden
@@ -361,40 +354,117 @@ fun BouquetManagementDialog(
                     LazyColumn(modifier = Modifier.weight(1f)) {
                         items(filteredList) { group ->
                             val isHidden = hiddenGroups.contains(group)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        val newHidden = if (isHidden) hiddenGroups - group else hiddenGroups + group
-                                        hiddenGroups = newHidden
-                                        viewModel.updateHiddenGroups(account, newHidden)
-                                    }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(
-                                    checked = !isHidden,
-                                    onCheckedChange = { 
-                                        val newHidden = if (!it) hiddenGroups + group else hiddenGroups - group
-                                        hiddenGroups = newHidden
-                                        viewModel.updateHiddenGroups(account, newHidden)
-                                    }
-                                )
-                                Text(
-                                    text = group,
-                                    color = if (isHidden) Color.Gray else Color.White,
-                                    modifier = Modifier.padding(start = 8.dp),
-                                    style = MaterialTheme.typography.bodyLarge
-                                )
-                            }
+                            LigneCase(
+                                coche = !isHidden,
+                                onBascule = { coche ->
+                                    val newHidden = if (!coche) hiddenGroups + group else hiddenGroups - group
+                                    hiddenGroups = newHidden
+                                    viewModel.updateHiddenGroups(account, newHidden)
+                                },
+                                texte = group,
+                                couleurTexte = if (isHidden) Color.Gray else Color.White,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 }
             }
         },
         confirmButton = {
-            Button(onClick = onDismiss) { Text("Terminer") }
+            ScaledButton(onClick = onDismiss) { Text("Terminer") }
         }
+    )
+}
+
+/**
+ * Onglet d'une fenêtre (TV / Films / Séries des bouquets). Sous le curseur de la télé : fond blanc, texte noir (avant :
+ * un voile clair à peine visible). Sans curseur, l'onglet Material d'avant, avec ses couleurs.
+ */
+@Composable
+private fun OngletCurseur(texte: String, selectionne: Boolean, onClick: () -> Unit) {
+    var choisi by remember { mutableStateOf(false) }
+    Tab(
+        selected = selectionne,
+        onClick = onClick,
+        modifier = Modifier
+            .onFocusChanged { choisi = it.isFocused }
+            .fondCurseur(choisi, RoundedCornerShape(12.dp))
+    ) {
+        Text(
+            text = texte,
+            color = if (choisi) CurseurTv.texte else Color.Unspecified,
+            fontWeight = if (choisi) FontWeight.Bold else null,
+            modifier = Modifier.padding(8.dp)
+        )
+    }
+}
+
+/**
+ * Ligne avec une case à cocher (bouquets, transcodage Enigma).
+ * Télé : un seul arrêt du curseur, la ligne ; elle devient blanche, texte et case noirs, et OK bascule la case. Avant,
+ * la ligne et la case prenaient chacune le curseur, sans que rien ne se voie sur la ligne.
+ * Téléphone : la ligne et la case restent cliquables, avec leur apparence d'avant.
+ */
+@Composable
+private fun LigneCase(
+    coche: Boolean,
+    onBascule: (Boolean) -> Unit,
+    texte: String,
+    couleurTexte: Color,
+    style: androidx.compose.ui.text.TextStyle,
+    modifier: Modifier = Modifier,
+    margeVerticale: androidx.compose.ui.unit.Dp = 4.dp,
+    margeTexte: androidx.compose.ui.unit.Dp = 8.dp
+) {
+    val context = LocalContext.current
+    val estTele = remember { DeviceUtils.isTv(context) }
+    var choisi by remember { mutableStateOf(false) }
+    val blanc = estTele && choisi
+    Row(
+        modifier = modifier
+            .onFocusChanged { choisi = it.isFocused }
+            .fondCurseur(blanc, RoundedCornerShape(8.dp))
+            .clickable { onBascule(!coche) }
+            .padding(vertical = margeVerticale)
+            .padding(end = if (estTele) 12.dp else 0.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(
+            checked = coche,
+            onCheckedChange = if (estTele) null else onBascule,
+            colors = if (blanc) couleursCaseCurseur() else CheckboxDefaults.colors()
+        )
+        Text(
+            text = texte,
+            color = if (blanc) CurseurTv.texte else couleurTexte,
+            fontWeight = if (blanc) FontWeight.Bold else null,
+            modifier = Modifier.padding(start = margeTexte),
+            style = style
+        )
+    }
+}
+
+/**
+ * Ligne « ▶ Options box MAG (facultatif) » qui déplie les champs avancés. Sous le curseur de la télé : fond blanc,
+ * texte noir (avant : rien ne changeait, on ne savait pas que le curseur y était).
+ */
+@Composable
+private fun LigneDepliable(texte: String, onClick: () -> Unit) {
+    val context = LocalContext.current
+    val estTele = remember { DeviceUtils.isTv(context) }
+    var choisi by remember { mutableStateOf(false) }
+    val blanc = estTele && choisi
+    Text(
+        text = texte,
+        color = if (blanc) CurseurTv.texte else Color(0xFF80CBC4),
+        fontWeight = if (blanc) FontWeight.Bold else null,
+        modifier = Modifier
+            .onFocusChanged { choisi = it.isFocused }
+            .fondCurseur(blanc, RoundedCornerShape(8.dp))
+            .clickable { onClick() }
+            .padding(vertical = 4.dp)
+            .padding(horizontal = if (estTele) 8.dp else 0.dp)
     )
 }
 
@@ -487,13 +557,15 @@ fun AccountItem(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // Curseur d'activation/désactivation à gauche
+                // 08/12/2026 : sous le curseur, pastille BLANCHE et interrupteur noir (allumé) ou gris (éteint) ;
+                // avant : voile blanc à 20 % et interrupteur blanc sur blanc, on lisait mal s'il était allumé.
                 Box(
                     modifier = Modifier
                         .padding(end = 12.dp)
                         .scale(if (isSwitchFocused) 1.15f else 1f)
                         .onFocusChanged { isSwitchFocused = it.isFocused }
                         .background(
-                            if (isSwitchFocused) Color.White.copy(alpha = 0.2f) else Color.Transparent,
+                            if (isSwitchFocused) CurseurTv.fond else Color.Transparent,
                             RoundedCornerShape(24.dp)
                         )
                         .padding(4.dp)
@@ -501,11 +573,11 @@ fun AccountItem(
                     Switch(
                         checked = account.isActive,
                         onCheckedChange = { onToggleActive(it) },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = if (isSwitchFocused) Color.White else Color.Green,
-                            checkedTrackColor = if (isSwitchFocused) Color.White.copy(0.5f) else Color.Green.copy(alpha = 0.3f),
-                            uncheckedThumbColor = if (isSwitchFocused) Color.White.copy(0.8f) else Color.Gray,
-                            uncheckedTrackColor = if (isSwitchFocused) Color.White.copy(0.3f) else Color.Gray.copy(alpha = 0.3f)
+                        colors = if (isSwitchFocused) couleursInterrupteurCurseur() else SwitchDefaults.colors(
+                            checkedThumbColor = Color.Green,
+                            checkedTrackColor = Color.Green.copy(alpha = 0.3f),
+                            uncheckedThumbColor = Color.Gray,
+                            uncheckedTrackColor = Color.Gray.copy(alpha = 0.3f)
                         )
                     )
                 }
@@ -710,12 +782,9 @@ fun EditStalkerDialog(account: M3UAccount, viewModel: AccountViewModel, onDismis
                 Spacer(Modifier.height(8.dp))
                 TvTextField(value = mac, onValueChange = { mac = it }, label = "Adresse MAC")
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    text = if (showAdv) "▼ Options box MAG (facultatif)" else "▶ Options box MAG (facultatif)",
-                    color = Color(0xFF80CBC4),
-                    modifier = Modifier
-                        .clickable { showAdv = !showAdv }
-                        .padding(vertical = 4.dp)
+                LigneDepliable(
+                    texte = if (showAdv) "▼ Options box MAG (facultatif)" else "▶ Options box MAG (facultatif)",
+                    onClick = { showAdv = !showAdv }
                 )
                 if (showAdv) {
                     Spacer(Modifier.height(8.dp))
@@ -912,12 +981,9 @@ fun AddStalkerDialog(viewModel: AccountViewModel, onDismiss: () -> Unit) {
                     Spacer(Modifier.height(8.dp))
                     TvTextField(value = mac, onValueChange = { mac = it }, label = "Adresse MAC")
                     Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = if (showAdv) "▼ Options box MAG (facultatif)" else "▶ Options box MAG (facultatif)",
-                        color = Color(0xFF80CBC4),
-                        modifier = Modifier
-                            .clickable { showAdv = !showAdv }
-                            .padding(vertical = 4.dp)
+                    LigneDepliable(
+                        texte = if (showAdv) "▼ Options box MAG (facultatif)" else "▶ Options box MAG (facultatif)",
+                        onClick = { showAdv = !showAdv }
                     )
                     if (showAdv) {
                         Spacer(Modifier.height(8.dp))
@@ -1080,7 +1146,7 @@ fun AddLocalM3uDialog(viewModel: AccountViewModel, onDismiss: () -> Unit) {
                                 modifier = Modifier.weight(1f),
                                 color = Color.White
                             )
-                            IconButton(onClick = { selectedUri = null }) {
+                            ScaledIconButton(onClick = { selectedUri = null }) {
                                 Icon(Icons.Default.Close, null, tint = Color.Gray)
                             }
                         }
@@ -1205,10 +1271,16 @@ fun EditEnigmaDialog(account: M3UAccount, viewModel: AccountViewModel, onDismiss
                     Spacer(Modifier.height(8.dp))
                     TvTextField(value = pass, onValueChange = { pass = it }, label = "Mot de passe (optionnel)")
 
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp).clickable { transcode = !transcode }) {
-                        Checkbox(checked = transcode, onCheckedChange = { transcode = it })
-                        Text("Utiliser le transcodage (Port 8002)", color = Color.White, style = MaterialTheme.typography.bodySmall)
-                    }
+                    LigneCase(
+                        coche = transcode,
+                        onBascule = { transcode = it },
+                        texte = "Utiliser le transcodage (Port 8002)",
+                        couleurTexte = Color.White,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 8.dp),
+                        margeVerticale = 0.dp,
+                        margeTexte = 0.dp
+                    )
 
                     erreur?.let {
                         Text(it, color = Color.Red, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))

@@ -4,16 +4,36 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+
+// Curseur de la télé (08/12/2026, voir CurseurTv) : sous le curseur, ces boutons passent en fond BLANC, contenu NOIR.
+// Avant : le bouton lavande clair gardait sa couleur avec un fin contour blanc (bouton plein), ou un voile blanc à 10 %
+// (bouton texte) : on voyait mal lequel avait le curseur. Le contenu est repeint en noir (teinteForcee) même quand
+// l'appelant impose un texte blanc ou une couleur de l'appli. Sur un écran tactile, rien ne prend le curseur : inchangé.
+
+/** Le contenu d'un bouton, repeint en noir sous le curseur, disposé comme le fait le bouton lui-même. */
+@Composable
+private fun RowScope.ContenuCurseur(isFocused: Boolean, content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier = Modifier.teinteForcee(if (isFocused) CurseurTv.texte else null),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+        content = content
+    )
+}
 
 @Composable
 fun ScaledButton(
@@ -26,18 +46,18 @@ fun ScaledButton(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (isFocused) 1.08f else 1f, label = "scale")
-    
+
     Button(
         onClick = onClick,
         modifier = modifier
             .scale(scale)
-            .onFocusChanged { isFocused = it.isFocused }
-            .then(if (isFocused) Modifier.border(2.dp, Color.White, shape) else Modifier),
+            .onFocusChanged { isFocused = it.isFocused },
         enabled = enabled,
-        colors = colors,
-        shape = shape,
-        content = content
-    )
+        colors = if (isFocused) ButtonDefaults.buttonColors(containerColor = CurseurTv.fond, contentColor = CurseurTv.texte) else colors,
+        shape = shape
+    ) {
+        ContenuCurseur(isFocused, content)
+    }
 }
 
 @Composable
@@ -52,19 +72,19 @@ fun ScaledOutlinedButton(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (isFocused) 1.08f else 1f, label = "scale")
-    
+
     OutlinedButton(
         onClick = onClick,
         modifier = modifier
             .scale(scale)
-            .onFocusChanged { isFocused = it.isFocused }
-            .then(if (isFocused) Modifier.border(2.dp, Color.White, shape) else Modifier),
+            .onFocusChanged { isFocused = it.isFocused },
         enabled = enabled,
-        colors = colors,
+        colors = if (isFocused) ButtonDefaults.outlinedButtonColors(containerColor = CurseurTv.fond, contentColor = CurseurTv.texte) else colors,
         shape = shape,
-        border = if (isFocused) BorderStroke(2.dp, Color.White) else border,
-        content = content
-    )
+        border = if (isFocused) BorderStroke(2.dp, CurseurTv.fond) else border
+    ) {
+        ContenuCurseur(isFocused, content)
+    }
 }
 
 @Composable
@@ -78,9 +98,9 @@ fun ScaledIconButton(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (isFocused) 1.25f else 1f, label = "scale")
-    
+
     CompositionLocalProvider(
-        LocalContentColor provides if (isFocused && autoHighlight) Color.White else LocalContentColor.current
+        LocalContentColor provides if (isFocused && autoHighlight) CurseurTv.texte else LocalContentColor.current
     ) {
         IconButton(
             onClick = onClick,
@@ -88,17 +108,20 @@ fun ScaledIconButton(
                 .scale(scale)
                 .onFocusChanged { isFocused = it.isFocused }
                 // 21/11/2026 : un voile blanc à 25 % ne se voyait presque pas sur la télé (curseur « perdu »).
-                // Même repère que les cartes et le menu : couleur principale et contour blanc.
+                // 08/12/2026 : rond BLANC et icône NOIRE (avant : lavande clair et icône blanche, peu lisible).
                 .then(
-                    if (isFocused) Modifier
-                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(50))
-                        .border(2.dp, Color.White, RoundedCornerShape(50))
+                    if (isFocused) Modifier.background(CurseurTv.fond, RoundedCornerShape(50))
                     else Modifier
                 ),
             enabled = enabled,
-            colors = colors,
-            content = content
-        )
+            colors = colors
+        ) {
+            // L'icône garde sa place exacte ; seule sa couleur change sous le curseur, même si l'appelant l'impose
+            Box(
+                modifier = Modifier.teinteForcee(if (isFocused && autoHighlight) CurseurTv.texte else null),
+                contentAlignment = Alignment.Center
+            ) { content() }
+        }
     }
 }
 
@@ -113,16 +136,16 @@ fun ScaledTextButton(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (isFocused) 1.1f else 1f, label = "scale")
-    
+
     TextButton(
         onClick = onClick,
         modifier = modifier
             .scale(scale)
-            .onFocusChanged { isFocused = it.isFocused }
-            .then(if (isFocused) Modifier.background(Color.White.copy(alpha = 0.1f), shape) else Modifier),
+            .onFocusChanged { isFocused = it.isFocused },
         enabled = enabled,
-        colors = colors,
-        shape = shape,
-        content = content
-    )
+        colors = if (isFocused) ButtonDefaults.textButtonColors(containerColor = CurseurTv.fond, contentColor = CurseurTv.texte) else colors,
+        shape = shape
+    ) {
+        ContenuCurseur(isFocused, content)
+    }
 }

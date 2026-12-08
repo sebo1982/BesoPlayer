@@ -170,6 +170,9 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
     val detailCurrentIndex by viewModel.detailCurrentIndex.collectAsStateWithLifecycle()
     val playbackProgressMap by viewModel.playbackProgressMap.collectAsStateWithLifecycle()
     val seriesProgressMap by viewModel.seriesProgressMap.collectAsStateWithLifecycle()
+    // Rappels d'émissions (08/12/2026, util/RappelsEmissions) : la carte en bas à droite et la fenêtre du choix de la chaîne
+    val rappelAffiche by viewModel.rappelAffiche.collectAsStateWithLifecycle()
+    val choixRappel by viewModel.choixRappel.collectAsStateWithLifecycle()
 
     val discoveredTvs by viewModel.discoveredTvs.collectAsStateWithLifecycle()
     var showBesoLinkDialog by remember { mutableStateOf(false) }
@@ -1048,6 +1051,32 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                     onClose = { viewModel.dismissMediaDetail(forPlayback = false) }
                 )
             }
+
+            // Carte d'un rappel d'émission (08/12/2026, util/RappelsEmissions) : au-dessus de la fiche et de la
+            // recherche, plus haut que les messages ; pas en image dans l'image (fenêtre trop petite)
+            if (!isInPip) {
+                rappelAffiche?.let { rappel ->
+                    be.sebo.besoplayer.ui.components.CarteRappel(
+                        rappel = rappel,
+                        tele = false,
+                        onAller = { viewModel.allerAuRappel() },
+                        onFermer = { viewModel.fermerRappel() },
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 16.dp, bottom = 150.dp)
+                            .zIndex(10f)
+                    )
+                }
+            }
+        }
+
+        // Choix de la chaîne qui diffuse l'émission, sur tous les comptes actifs (« Y aller » ou « Voir les chaînes »)
+        choixRappel?.let { choix ->
+            be.sebo.besoplayer.ui.components.FenetreChoixChaine(
+                choix = choix,
+                onChoisir = { viewModel.choisirChaineRappel(it) },
+                onFermer = { viewModel.fermerChoixRappel() }
+            )
         }
     }
 }

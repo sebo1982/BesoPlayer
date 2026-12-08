@@ -73,23 +73,26 @@ fun MenuVuDialog(
                 if (enChargement) {
                     Text("Les épisodes se chargent encore : réessayez dans un instant.")
                 } else {
+                    // Télé : lignes lisibles sous le curseur, curseur d'emblée sur la première (08/12/2026, OptionMenu)
                     if (etat.proposerVu) {
-                        Button(modifier = Modifier.fillMaxWidth(), onClick = onVu) {
-                            Icon(Icons.Default.CheckCircle, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Marquer ${sujet}comme vu$accord")
-                        }
+                        OptionMenu(
+                            texte = "Marquer ${sujet}comme vu$accord",
+                            icone = Icons.Default.CheckCircle,
+                            onClick = onVu,
+                            focusInitial = true
+                        )
                     }
                     if (etat.proposerNonVu) {
-                        Button(modifier = Modifier.fillMaxWidth(), onClick = onNonVu) {
-                            Icon(Icons.Default.Replay, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Marquer ${sujet}comme non vu$accord")
-                        }
+                        OptionMenu(
+                            texte = "Marquer ${sujet}comme non vu$accord",
+                            icone = Icons.Default.Replay,
+                            onClick = onNonVu,
+                            focusInitial = !etat.proposerVu
+                        )
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Fermer") } }
+        confirmButton = { BoutonFenetre("Fermer", onClick = onDismiss, focusInitial = enChargement) }
     )
 }

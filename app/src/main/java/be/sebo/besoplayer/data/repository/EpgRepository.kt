@@ -366,6 +366,26 @@ class EpgRepository @Inject constructor(
         channelNameMap.clear()
     }
 
+    /**
+     * Rappels d'émissions (08/12/2026, util/RappelsEmissions) : l'identifiant du guide d'une chaîne telle que
+     * [searchPrograms] l'affiche (nom simplifié en capitales, sinon identifiant du guide en capitales), et tous les
+     * noms simplifiés qui y mènent. C'est le chemin inverse de [resolveChannelId] : il sert à retrouver, sur tous les
+     * comptes, les chaînes qui diffusent une émission.
+     */
+    suspend fun nomsDuGuide(chaineAffichee: String): be.sebo.besoplayer.util.RappelsEmissions.Guide = withContext(Dispatchers.IO) {
+        if (channelNameMap.isEmpty()) loadMappingsIntoMemory()
+        val brut = chaineAffichee.trim()
+        val id = channelNameMap[brut.lowercase()]
+            ?: channelNameMap[normalizeName(brut)]
+            ?: channelNameMap.values.firstOrNull { it.equals(brut, ignoreCase = true) }
+            ?: brut
+        val noms = HashSet<String>()
+        for ((nom, cible) in channelNameMap) if (cible.equals(id, ignoreCase = true)) noms.add(nom)
+        noms.add(normalizeName(brut))
+        noms.add(normalizeName(id))
+        be.sebo.besoplayer.util.RappelsEmissions.Guide(id, noms.filter { it.isNotBlank() }.toSet())
+    }
+
     suspend fun searchPrograms(query: String, limit: Int = 50): List<EpgProgram> {
         return try {
             val programs = epgDao.searchEpgPrograms(query, limit = limit)

@@ -560,11 +560,13 @@ private fun FileBrowserItemRow(
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (isFocused) 1.02f else 1f, label = "scale")
 
+    // Curseur de la télé (08/12/2026, voir CurseurTv) : ligne BLANCHE, texte et icône NOIRS sous le curseur.
+    // Avant : gris un peu plus clair avec un fin contour lavande, peu visible de loin.
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(8.dp),
-        color = if (isFocused) Color(0xFF333333) else Color(0xFF1E1E1E),
-        border = if (isFocused) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+        color = if (isFocused) CurseurTv.fond else Color(0xFF1E1E1E),
+        border = null,
         modifier = Modifier
             .fillMaxWidth()
             .scale(scale)
@@ -579,7 +581,7 @@ private fun FileBrowserItemRow(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = iconColor,
+                tint = if (isFocused) CurseurTv.texte else iconColor,
                 modifier = Modifier.size(28.dp)
             )
             Spacer(modifier = Modifier.width(14.dp))
@@ -587,15 +589,15 @@ private fun FileBrowserItemRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
+                    fontWeight = if (isFocused) FontWeight.Bold else FontWeight.SemiBold,
+                    color = if (isFocused) CurseurTv.texte else Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.Gray,
+                    color = if (isFocused) CurseurTv.texteDiscret else Color.Gray,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

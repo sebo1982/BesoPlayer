@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import androidx.lifecycle.repeatOnLifecycle
 
+@OptIn(ExperimentalLayoutApi::class)
 @androidx.media3.common.util.UnstableApi
 @Composable
 fun RemoteControlScreen(
@@ -266,11 +267,22 @@ fun RemoteControlScreen(
         }
     }
 
+    // Saisie sur le téléphone (Sébastien, 08/12/2026 10:48 : « il y a un chevauchement entre le clavier et la
+    // télécommande du tel quand on écrit sur l'écran du téléphone »).
+    // Cause : l'appli dessine tout l'écran elle-même (enableEdgeToEdge) ; Android ne remonte donc plus rien quand le
+    // clavier s'ouvre, et le clavier se posait par-dessus la croix de direction et les boutons.
+    // Maintenant : l'écran s'arrête au bord du clavier (imePadding), et tant que le clavier est ouvert, la télécommande
+    // se replie : le champ en haut, puis une rangée Retour / flèches / OK posée juste au-dessus du clavier, pour aller
+    // aux résultats sans fermer le clavier. Clavier fermé : la télécommande complète revient, à sa place de défilement.
+    // Le champ reste au même endroit du code : il garde le curseur (et le clavier) quand l'écran se replie.
+    val saisieEnCours = WindowInsets.isImeVisible && selectedTv != null
+    val defilement = rememberScrollState()
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF0F0F0F))
-            .verticalScroll(rememberScrollState())
+            .imePadding()
+            .then(if (saisieEnCours) Modifier else Modifier.verticalScroll(defilement))
             .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -387,8 +399,8 @@ fun RemoteControlScreen(
                 )
             }
 
-            // Bouton de récupération de lecture (PULL)
-            if (tvPlaybackState != null && viewModel != null) {
+            // Bouton de récupération de lecture (PULL) ; masqué pendant la saisie, pour laisser la place au clavier
+            if (tvPlaybackState != null && viewModel != null && !saisieEnCours) {
                 Button(
                     onClick = { 
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -459,6 +471,12 @@ fun RemoteControlScreen(
                         }
                     }
 
+            if (saisieEnCours) {
+                // Clavier ouvert : la rangée de touches se pose en bas, juste au-dessus du clavier
+                Spacer(modifier = Modifier.weight(1f))
+                BarreSaisie(onTouche = { touche -> sendCommand(touche) })
+            } else {
+            // Clavier fermé : la télécommande complète (le bloc garde son retrait d'avant)
             Spacer(modifier = Modifier.height(24.dp))
 
             // Haut de la télécommande (Power / Mute)
@@ -649,6 +667,39 @@ fun RemoteControlScreen(
             }
 
             Spacer(modifier = Modifier.height(32.dp))
+            }
+        }
+    }
+}
+
+/**
+ * Rangée de touches de la télécommande pendant la saisie au clavier du téléphone : Retour, les 4 flèches et OK, pour
+ * aller aux résultats ou fermer le clavier de la télé sans fermer celui du téléphone. Toucher un bouton ne prend pas
+ * le curseur du champ : le clavier reste ouvert.
+ */
+@Composable
+private fun BarreSaisie(onTouche: (String) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF1E1E1E), RoundedCornerShape(32.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RemoteCircleButton(Icons.AutoMirrored.Filled.ArrowBack, "BACK", size = 48.dp, onClick = { onTouche("BACK") })
+        RemoteCircleButton(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "LEFT", size = 48.dp, onClick = { onTouche("LEFT") })
+        RemoteCircleButton(Icons.Default.KeyboardArrowUp, "UP", size = 48.dp, onClick = { onTouche("UP") })
+        RemoteCircleButton(Icons.Default.KeyboardArrowDown, "DOWN", size = 48.dp, onClick = { onTouche("DOWN") })
+        RemoteCircleButton(Icons.AutoMirrored.Filled.KeyboardArrowRight, "RIGHT", size = 48.dp, onClick = { onTouche("RIGHT") })
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .background(MaterialTheme.colorScheme.primary, CircleShape)
+                .clickable { onTouche("OK") },
+            contentAlignment = Alignment.Center
+        ) {
+            Text("OK", color = Color.White, fontWeight = FontWeight.Black, fontSize = 16.sp)
         }
     }
 }

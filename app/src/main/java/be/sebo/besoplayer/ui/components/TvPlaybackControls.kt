@@ -490,11 +490,11 @@ fun TvSelectionItem(
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (isFocused) 1.03f else 1f, label = "taille")
     val backgroundColor by animateColorAsState(
-        targetValue = if (isFocused) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.06f),
+        targetValue = if (isFocused) CurseurTv.fond else Color.White.copy(alpha = 0.06f), // blanc sous le curseur (08/12/2026)
         label = "fond"
     )
     val couleurTexte = when {
-        isFocused -> Color.White
+        isFocused -> CurseurTv.texte
         isSelected -> MaterialTheme.colorScheme.primary
         else -> Color.White
     }
@@ -507,7 +507,7 @@ fun TvSelectionItem(
             .clickable { onClick() },
         color = backgroundColor,
         shape = RoundedCornerShape(10.dp),
-        border = if (isFocused) BorderStroke(3.dp, Color.White) else null
+        border = null
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -519,8 +519,8 @@ fun TvSelectionItem(
                     selected = isSelected,
                     onClick = null,
                     colors = RadioButtonDefaults.colors(
-                        selectedColor = if (isFocused) Color.White else MaterialTheme.colorScheme.primary,
-                        unselectedColor = Color.White.copy(alpha = 0.7f)
+                        selectedColor = if (isFocused) CurseurTv.texte else MaterialTheme.colorScheme.primary,
+                        unselectedColor = if (isFocused) CurseurTv.texteDiscret else Color.White.copy(alpha = 0.7f)
                     )
                 )
                 Spacer(Modifier.width(12.dp))
@@ -539,7 +539,7 @@ fun TvSelectionItem(
                 Icon(
                     imageVector = Icons.Default.Check,
                     contentDescription = "Choisi",
-                    tint = if (isFocused) Color.White else MaterialTheme.colorScheme.primary
+                    tint = if (isFocused) CurseurTv.texte else MaterialTheme.colorScheme.primary
                 )
             }
         }

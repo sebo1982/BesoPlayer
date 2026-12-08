@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.widget.Toast
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -56,13 +57,14 @@ fun CrashReportDialog(report: String, onDismiss: () -> Unit) {
                 }
             }
         },
+        // Télé : boutons lisibles sous le curseur, curseur sur « Fermer » (08/12/2026, BoutonFenetre)
         confirmButton = {
-            TextButton(onClick = { copierRapport(context, report) }) { Text("Copier le rapport") }
+            BoutonFenetre("Copier le rapport", onClick = { copierRapport(context, report) })
         },
         dismissButton = {
-            Row {
-                TextButton(onClick = { partagerRapport(context, report) }) { Text("Partager") }
-                TextButton(onClick = onDismiss) { Text("Fermer") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                BoutonFenetre("Partager", onClick = { partagerRapport(context, report) })
+                BoutonFenetre("Fermer", onClick = onDismiss, focusInitial = true)
             }
         }
     )

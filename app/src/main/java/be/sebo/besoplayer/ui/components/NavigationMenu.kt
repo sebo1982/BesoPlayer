@@ -145,13 +145,13 @@ private fun MenuButton(
     val themeColor = profileColor ?: MaterialTheme.colorScheme.primary
 
     val contentColor = when {
-        isFocused -> Color.White
+        isFocused -> CurseurTv.texte // noir sur le fond blanc du curseur (08/12/2026, CurseurTv)
         selected -> themeColor
         else -> Color.White.copy(alpha = 0.6f)
     }
 
     val backgroundColor = if (isFocused) {
-        themeColor
+        CurseurTv.fond // avant : couleur du profil ou lavande clair, avec le texte blanc
     } else {
         Color.Transparent
     }
@@ -254,13 +254,13 @@ private fun MenuButton(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 LinearProgressIndicator(
                     modifier = Modifier.width(30.dp).height(2.dp).padding(top = 2.dp),
-                    color = if (isFocused) Color.White else themeColor,
+                    color = if (isFocused) CurseurTv.texte else themeColor,
                     trackColor = Color.Transparent
                 )
                 Text(
                     text = "Sync...",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
-                    color = if (isFocused) Color.White else themeColor
+                    color = if (isFocused) CurseurTv.texte else themeColor
                 )
             }
         }

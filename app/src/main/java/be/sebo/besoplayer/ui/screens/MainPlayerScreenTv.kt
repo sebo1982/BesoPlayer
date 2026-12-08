@@ -80,6 +80,9 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()
     // Film ou épisode gardé en pause sous les menus (touche retour, RetourEnPause, 22/11/2026)
     val menusSurVideoEnPause by viewModel.menusSurVideoEnPause.collectAsStateWithLifecycle()
+    // Rappels d'émissions (08/12/2026, util/RappelsEmissions) : la carte en bas à droite et la fenêtre du choix de la chaîne
+    val rappelAffiche by viewModel.rappelAffiche.collectAsStateWithLifecycle()
+    val choixRappel by viewModel.choixRappel.collectAsStateWithLifecycle()
 
     val isLoading = playerState is PlayerUIState.Loading
 
@@ -230,7 +233,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
     var fenetreEcran by remember { mutableStateOf(false) }
     val fenetreOuverte = fenetreEcran || itemWithOptions != null || showAddRadioDialog || radioToEdit != null ||
         groupToDelete != null || pendingLockedItem != null || resumeRequest != null || showExitConfirmation ||
-        showTrackSettingsGlobal || selectedMediaDetail != null || isGlobalSearchOpen
+        showTrackSettingsGlobal || selectedMediaDetail != null || isGlobalSearchOpen || choixRappel != null
     val menusEffacables = be.sebo.besoplayer.util.ListeSurVideo.effacableTele(isSplitMode, currentScreen, videoDerriere)
     // Chaîne en direct, menus discrets : 10 s sans touche (toute touche passe par la racine : activiteBarre), ils
     // s'effacent et la chaîne passe en plein écran, comme au 2e appui sur OK ; Retour les rouvre au même endroit.
@@ -382,14 +385,18 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
             onDismissRequest = { showExitConfirmation = false },
             title = { Text("Quitter l'application") },
             text = { Text("Voulez-vous vraiment quitter BesoPlayer ?") },
+            containerColor = Color(0xFF1A1A1A),
+            titleContentColor = Color.White,
+            textContentColor = Color.White,
+            // Boutons lisibles sous le curseur (08/12/2026) ; le curseur arrive sur « Annuler »
             confirmButton = {
-                TextButton(onClick = { 
+                be.sebo.besoplayer.ui.components.BoutonChoixTv("Quitter", onClick = {
                     showExitConfirmation = false
-                    (context as? Activity)?.finish() 
-                }) { Text("Quitter") }
+                    (context as? Activity)?.finish()
+                })
             },
             dismissButton = {
-                TextButton(onClick = { showExitConfirmation = false }) { Text("Annuler") }
+                be.sebo.besoplayer.ui.components.BoutonChoixTv("Annuler", onClick = { showExitConfirmation = false }, focusInitial = true)
             }
         )
     }
@@ -410,10 +417,31 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
             }
             .focusRequester(rootFocusRequester)
             .focusable()
-            // Toute touche repousse le masquage de la barre de lecture (27/11/2026) ; rien n'est gardé ici
-            .onPreviewKeyEvent {
+            // Toute touche repousse le masquage de la barre de lecture (27/11/2026)
+            .onPreviewKeyEvent { event ->
                 activiteBarre.derniere = android.os.SystemClock.elapsedRealtime()
-                false
+                // Carte d'un rappel d'émission affichée (08/12/2026, util/RappelsEmissions) : OK = y aller, Retour =
+                // fermer, où que soit le curseur (la carte ne le prend pas : on garde sa place dans les menus). Gardé
+                // ici, avant l'élément qui a le curseur ; appui gardé aussi, geste au relâchement. Pas pendant une saisie.
+                // Les fenêtres (choix de la chaîne, options) sont d'autres fenêtres Android : leurs touches n'arrivent pas ici.
+                val toucheRappel = when (event.key) {
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> be.sebo.besoplayer.util.RappelsEmissions.Touche.OK
+                    Key.Back -> be.sebo.besoplayer.util.RappelsEmissions.Touche.RETOUR
+                    else -> be.sebo.besoplayer.util.RappelsEmissions.Touche.AUTRE
+                }
+                val gesteRappel = be.sebo.besoplayer.util.RappelsEmissions.geste(
+                    toucheRappel,
+                    carteAffichee = rappelAffiche != null,
+                    saisie = isImeActive,
+                    fenetreOuverte = choixRappel != null
+                )
+                if (gesteRappel == be.sebo.besoplayer.util.RappelsEmissions.Geste.AUCUN) return@onPreviewKeyEvent false
+                if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
+                    Log.w("TV", "Carte de rappel : $gesteRappel")
+                    if (gesteRappel == be.sebo.besoplayer.util.RappelsEmissions.Geste.Y_ALLER) viewModel.allerAuRappel()
+                    else viewModel.fermerRappel()
+                }
+                true
             }
             .onKeyEvent { event ->
                 // Fenêtre « Langue, sous-titres et image » ouverte (27/11/2026) : Retour la ferme ; flèches et OK restent
@@ -1091,33 +1119,61 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                 titleContentColor = Color.White,
                 textContentColor = Color.White,
                 text = {
+                    // Lignes lisibles sous le curseur : fond blanc, texte et icône noirs (08/12/2026, OptionMenu) ;
+                    // le curseur arrive sur la première ligne
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.toggleFavorite(item); itemWithOptions = null }) {
-                            Text(if (favorites.contains(item.id)) "Retirer des favoris" else "Ajouter aux favoris")
-                        }
+                        val estFavori = favorites.contains(item.id)
+                        be.sebo.besoplayer.ui.components.OptionMenu(
+                            texte = if (estFavori) "Retirer des favoris" else "Ajouter aux favoris",
+                            icone = if (estFavori) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            onClick = { viewModel.toggleFavorite(item); itemWithOptions = null },
+                            focusInitial = true
+                        )
                         // Un film sur l'accueil, avec son affiche et sa bulle (Sébastien, 07/12/2026) ; une radio aussi,
                         // avec son logo (07/12/2026 23:46)
                         if (viewModel.isMovieItem(item) || be.sebo.besoplayer.util.FichesDossiers.estRadio(item)) {
                             val epingles by viewModel.pinnedHomeFolders.collectAsStateWithLifecycle()
                             val dejaEpingle = epingles.any { it.element != null && it.id == item.id }
-                            Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.basculerFilmAccueil(item); itemWithOptions = null }) {
-                                Text(if (dejaEpingle) "Retirer de l'écran d'accueil" else "Ajouter à l'écran d'accueil")
-                            }
+                            be.sebo.besoplayer.ui.components.OptionMenu(
+                                texte = if (dejaEpingle) "Retirer de l'écran d'accueil" else "Ajouter à l'écran d'accueil",
+                                icone = Icons.Default.Home,
+                                onClick = { viewModel.basculerFilmAccueil(item); itemWithOptions = null }
+                            )
                         }
-                        if (etatVu?.proposerVu == true) Button(modifier = Modifier.fillMaxWidth(), onClick = {
-                            if (porteeVu == be.sebo.besoplayer.util.MarquageVu.Portee.TITRE) viewModel.marquerVu(listOf(item), true) else viewModel.marquerSerieVue(item, true)
-                            itemWithOptions = null
-                        }) { Text("Marquer ${nomVu}comme vu$accordVu") }
-                        if (etatVu?.proposerNonVu == true) Button(modifier = Modifier.fillMaxWidth(), onClick = {
-                            if (porteeVu == be.sebo.besoplayer.util.MarquageVu.Portee.TITRE) viewModel.marquerVu(listOf(item), false) else viewModel.marquerSerieVue(item, false)
-                            itemWithOptions = null
-                        }) { Text("Marquer ${nomVu}comme non vu$accordVu") }
-                        Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.playWithExternalPlayer(item); itemWithOptions = null }) { Text("Lire avec VLC") }
-                        if (inHistory) Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.removeFromHistory(item); itemWithOptions = null }) { Text("Supprimer l'historique") }
-                        if (viewModel.isMovieItem(item) || viewModel.isSeriesItem(item)) Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.downloadItem(item); itemWithOptions = null }) { Text("Télécharger") }
+                        if (etatVu?.proposerVu == true) be.sebo.besoplayer.ui.components.OptionMenu(
+                            texte = "Marquer ${nomVu}comme vu$accordVu",
+                            icone = Icons.Default.CheckCircle,
+                            onClick = {
+                                if (porteeVu == be.sebo.besoplayer.util.MarquageVu.Portee.TITRE) viewModel.marquerVu(listOf(item), true) else viewModel.marquerSerieVue(item, true)
+                                itemWithOptions = null
+                            }
+                        )
+                        if (etatVu?.proposerNonVu == true) be.sebo.besoplayer.ui.components.OptionMenu(
+                            texte = "Marquer ${nomVu}comme non vu$accordVu",
+                            icone = Icons.Default.Replay,
+                            onClick = {
+                                if (porteeVu == be.sebo.besoplayer.util.MarquageVu.Portee.TITRE) viewModel.marquerVu(listOf(item), false) else viewModel.marquerSerieVue(item, false)
+                                itemWithOptions = null
+                            }
+                        )
+                        be.sebo.besoplayer.ui.components.OptionMenu(
+                            texte = "Lire avec VLC",
+                            icone = Icons.Default.PlayArrow,
+                            onClick = { viewModel.playWithExternalPlayer(item); itemWithOptions = null }
+                        )
+                        if (inHistory) be.sebo.besoplayer.ui.components.OptionMenu(
+                            texte = "Supprimer l'historique",
+                            icone = Icons.Default.History,
+                            onClick = { viewModel.removeFromHistory(item); itemWithOptions = null }
+                        )
+                        if (viewModel.isMovieItem(item) || viewModel.isSeriesItem(item)) be.sebo.besoplayer.ui.components.OptionMenu(
+                            texte = "Télécharger",
+                            icone = Icons.Default.Download,
+                            onClick = { viewModel.downloadItem(item); itemWithOptions = null }
+                        )
                     }
                 },
-                confirmButton = { TextButton(onClick = { itemWithOptions = null }) { Text("Fermer") } }
+                confirmButton = { be.sebo.besoplayer.ui.components.BoutonFenetre("Fermer", onClick = { itemWithOptions = null }) }
             )
         }
 
@@ -1129,17 +1185,15 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                 containerColor = Color(0xFF1A1A1A),
                 titleContentColor = Color.White,
                 textContentColor = Color.White,
+                // Boutons lisibles sous le curseur (08/12/2026) ; le curseur arrive sur « Annuler »
                 confirmButton = {
-                    Button(
-                        onClick = { 
-                            viewModel.deleteRadioGroup(groupName)
-                            groupToDelete = null 
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                    ) { Text("Tout supprimer") }
+                    be.sebo.besoplayer.ui.components.BoutonChoixTv("Tout supprimer", onClick = {
+                        viewModel.deleteRadioGroup(groupName)
+                        groupToDelete = null
+                    })
                 },
                 dismissButton = {
-                    TextButton(onClick = { groupToDelete = null }) { Text("Annuler") }
+                    be.sebo.besoplayer.ui.components.BoutonChoixTv("Annuler", onClick = { groupToDelete = null }, focusInitial = true)
                 }
             )
         }
@@ -1208,6 +1262,31 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                     }
                 }
             }
+        }
+
+        // Carte d'un rappel d'émission (08/12/2026, util/RappelsEmissions) : au-dessus de tout, même en plein écran, un
+        // peu plus haut que les messages pour ne pas les cacher. OK et Retour lui sont donnés par la racine (plus haut).
+        rappelAffiche?.let { rappel ->
+            Box(
+                modifier = Modifier.fillMaxSize().padding(end = 32.dp, bottom = 100.dp).zIndex(10_000f),
+                contentAlignment = Alignment.BottomEnd
+            ) {
+                be.sebo.besoplayer.ui.components.CarteRappel(
+                    rappel = rappel,
+                    tele = true,
+                    onAller = { viewModel.allerAuRappel() },
+                    onFermer = { viewModel.fermerRappel() }
+                )
+            }
+        }
+
+        // Choix de la chaîne qui diffuse l'émission, sur tous les comptes actifs (« Y aller » ou « Voir les chaînes »)
+        choixRappel?.let { choix ->
+            be.sebo.besoplayer.ui.components.FenetreChoixChaine(
+                choix = choix,
+                onChoisir = { viewModel.choisirChaineRappel(it) },
+                onFermer = { viewModel.fermerChoixRappel() }
+            )
         }
     }
 }

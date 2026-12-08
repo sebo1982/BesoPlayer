@@ -93,6 +93,7 @@ import be.sebo.besoplayer.util.FileSaison
 import be.sebo.besoplayer.util.FenetresLecture
 import be.sebo.besoplayer.util.RechercheComptes
 import be.sebo.besoplayer.util.ProgrammeEnCours
+import be.sebo.besoplayer.util.RappelsEmissions
 import java.net.URLEncoder
 import java.util.Collections
 import java.util.LinkedHashMap
@@ -1437,6 +1438,143 @@ class PlayerViewModel @Inject constructor(
                 )
             }
         }
+    }
+
+    // ── RAPPELS D'ÉMISSIONS (08/12/2026, util/RappelsEmissions) ─────────────────────────────────────────────────────
+    // Une émission à venir de la recherche générale peut recevoir un rappel. La carte s'affiche 2 minutes avant le
+    // début, en bas à droite, si BesoPlayer est ouvert ; « Y aller » propose les chaînes de tous les comptes actifs qui
+    // la diffusent. Rappels propres à cet appareil (choix de Sébastien, 08/12/2026 11:05).
+    private val prefsRappels = context.getSharedPreferences("besoplayer_rappels", Context.MODE_PRIVATE)
+
+    private val _rappels = MutableStateFlow(
+        try { RappelsEmissions.depuisTexte(prefsRappels.getString("rappels", null)) } catch (e: Exception) { emptyList() }
+    )
+    val rappels: StateFlow<List<RappelsEmissions.Rappel>> = _rappels.asStateFlow()
+
+    private val _rappelAffiche = MutableStateFlow<RappelsEmissions.Rappel?>(null)
+    val rappelAffiche: StateFlow<RappelsEmissions.Rappel?> = _rappelAffiche.asStateFlow()
+
+    private val _choixRappel = MutableStateFlow<RappelsEmissions.Choix?>(null)
+    val choixRappel: StateFlow<RappelsEmissions.Choix?> = _choixRappel.asStateFlow()
+
+    private var choixRappelJob: kotlinx.coroutines.Job? = null
+
+    init {
+        // Commence par attendre : aucun autre état n'est lu avant que l'écran soit posé
+        viewModelScope.launch {
+            while (isActive) {
+                kotlinx.coroutines.delay(RappelsEmissions.VERIFICATION_MS)
+                try { verifierRappels() } catch (e: Exception) { Log.e("Rappels", "Vérification impossible", e) }
+            }
+        }
+    }
+
+    private fun enregistrerRappels(liste: List<RappelsEmissions.Rappel>) {
+        prefsRappels.edit().putString("rappels", RappelsEmissions.enTexte(liste)).apply()
+    }
+
+    /** Pose le rappel d'une émission à venir, ou le retire s'il existe déjà. */
+    fun basculerRappel(programme: be.sebo.besoplayer.data.model.EpgProgram) {
+        val maintenant = System.currentTimeMillis()
+        val dejaPose = _rappels.value.any { it.cle == RappelsEmissions.cle(programme) }
+        if (!dejaPose && !RappelsEmissions.peutRappeler(programme, maintenant)) {
+            viewModelScope.launch { _statusMessage.emit("Cette émission a déjà commencé 📺") }
+            return
+        }
+        val (liste, pose) = RappelsEmissions.basculer(_rappels.value, programme, maintenant)
+        _rappels.value = liste
+        enregistrerRappels(liste)
+        Log.w("Rappels", "${if (pose) "Posé" else "Retiré"} : « ${programme.title} » ${programme.channelId} ${programme.startTime} (${liste.size} rappels)")
+        viewModelScope.launch { _statusMessage.emit(RappelsEmissions.messageBascule(programme, pose, maintenant)) }
+    }
+
+    /** Toutes les 10 s : la carte du rappel le plus proche, 2 minutes avant le début ; les rappels passés sont oubliés. */
+    private fun verifierRappels() {
+        val maintenant = System.currentTimeMillis()
+        _rappelAffiche.value?.let { affiche ->
+            if (!RappelsEmissions.estPasse(affiche, maintenant)) return
+            Log.w("Rappels", "Carte retirée sans réponse : « ${affiche.titre} »")
+            _rappelAffiche.value = null
+        }
+        val avant = _rappels.value
+        if (avant.isEmpty()) return
+        val tri = RappelsEmissions.prochain(avant, maintenant)
+        if (tri.restants.size != avant.size) {
+            _rappels.value = tri.restants
+            enregistrerRappels(tri.restants)
+        }
+        tri.aAfficher?.let { rappel ->
+            _rappelAffiche.value = rappel
+            Log.w("Rappels", "Carte : « ${rappel.titre} » sur ${rappel.chaine}")
+            be.sebo.besoplayer.util.BoiteNoire.evenement("Rappel affiché : « ${rappel.titre} » sur ${rappel.chaine}")
+        }
+    }
+
+    /** Retour (télé) ou « Fermer » (téléphone) : la carte disparaît, le rappel est fini. */
+    fun fermerRappel() {
+        _rappelAffiche.value?.let { Log.w("Rappels", "Carte fermée : « ${it.titre} »") }
+        _rappelAffiche.value = null
+    }
+
+    /** OK (télé) ou « Y aller » (téléphone) : les chaînes qui diffusent l'émission, sur tous les comptes actifs. */
+    fun allerAuRappel() {
+        val rappel = _rappelAffiche.value ?: return
+        _rappelAffiche.value = null
+        proposerChaines(rappel.chaine, rappel.titre)
+    }
+
+    /**
+     * Cherche les chaînes [chaine] (nom affiché par le guide) sur tous les comptes actifs, sans charger de liste :
+     * aucune = recherche générale du nom ; une seule = elle joue ; plusieurs = fenêtre du choix, une ligne par chaîne.
+     */
+    fun proposerChaines(chaine: String, titre: String) {
+        if (chaine.isBlank()) return
+        choixRappelJob?.cancel()
+        _choixRappel.value = RappelsEmissions.Choix(titre, chaine, chargement = true)
+        choixRappelJob = viewModelScope.launch {
+            val debut = System.currentTimeMillis()
+            val comptes = _activeAccounts.value
+            val trouvees = withContext(Dispatchers.IO) {
+                val guide = epgRepository.nomsDuGuide(chaine)
+                playlistSearchRepository.chainesDuGuide(guide, comptes.map { it.id }, RappelsEmissions.TYPES_CHAINES)
+                    .filter { !isMovieItem(it) && !isSeriesItem(it) && !it.isRadio && !it.isFolder && !it.id.startsWith("folder_") }
+            }
+            val rang = comptes.withIndex().associate { (i, c) -> c.id to i }
+            val noms = comptes.associate { it.id to it.name }
+            val proposees = RappelsEmissions.ranger(trouvees, { rang[it.accountId] ?: Int.MAX_VALUE }, { it.title })
+                .take(RappelsEmissions.MAX_CHAINES)
+                .map { RappelsEmissions.ChaineProposee(it, RappelsEmissions.libelle(it.title, noms[it.accountId])) }
+            be.sebo.besoplayer.util.BoiteNoire.evenement(
+                "Rappel « $titre » : ${proposees.size} chaînes « $chaine » (${trouvees.size} trouvées), ${comptes.size} comptes, " +
+                    be.sebo.besoplayer.util.BoiteNoireTexte.secondes(System.currentTimeMillis() - debut)
+            )
+            when (proposees.size) {
+                0 -> {
+                    _choixRappel.value = null
+                    _statusMessage.emit("Aucune chaîne « $chaine » reliée au guide : recherche du nom")
+                    openGlobalSearch()
+                    setGlobalSearchQuery(chaine)
+                }
+                1 -> choisirChaineRappel(proposees[0].item)
+                else -> _choixRappel.value = RappelsEmissions.Choix(titre, chaine, chargement = false, chaines = proposees)
+            }
+        }
+    }
+
+    /** Une chaîne du choix : la recherche et la fiche se ferment, la chaîne joue. */
+    fun choisirChaineRappel(item: PlaylistItem) {
+        choixRappelJob = null
+        _choixRappel.value = null
+        Log.w("Rappels", "Chaîne choisie : ${item.title} (compte ${item.accountId})")
+        if (_isGlobalSearchOpen.value) closeGlobalSearch()
+        if (_selectedMediaDetail.value != null) dismissMediaDetail(forPlayback = true)
+        playChannel(item)
+    }
+
+    fun fermerChoixRappel() {
+        choixRappelJob?.cancel()
+        choixRappelJob = null
+        _choixRappel.value = null
     }
 
     @OptIn(kotlinx.coroutines.FlowPreview::class)

@@ -184,20 +184,31 @@ fun SettingsScreen(
                         val date = remember(file) { 
                             SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(java.util.Date(file.lastModified()))
                         }
-                        ListItem(
-                            headlineContent = { Text(file.name, color = Color.White) },
-                            supportingContent = { Text(date, color = Color.Gray) },
-                            leadingContent = { Icon(Icons.Default.Backup, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                            modifier = Modifier.clickable { viewModel.importLocalFile(file) },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                        )
+                        if (isTv) {
+                            // Télé : une ligne lisible sous le curseur (fond blanc, texte noir, 08/12/2026)
+                            OptionMenu(
+                                texte = "${file.name} · $date",
+                                icone = Icons.Default.Backup,
+                                onClick = { viewModel.importLocalFile(file) },
+                                modifier = Modifier.padding(vertical = 4.dp),
+                                focusInitial = file == availableLocalBackups.first()
+                            )
+                        } else {
+                            ListItem(
+                                headlineContent = { Text(file.name, color = Color.White) },
+                                supportingContent = { Text(date, color = Color.Gray) },
+                                leadingContent = { Icon(Icons.Default.Backup, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                modifier = Modifier.clickable { viewModel.importLocalFile(file) },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                            )
+                        }
                     }
                 }
             },
             containerColor = Color(0xFF1A1A1A),
             titleContentColor = Color.White,
             confirmButton = {
-                TextButton(onClick = { viewModel.dismissLocalBackups() }) { Text("Annuler") }
+                BoutonFenetre("Annuler", onClick = { viewModel.dismissLocalBackups() })
             }
         )
     }
@@ -210,11 +221,12 @@ fun SettingsScreen(
             containerColor = Color(0xFF1A1A1A),
             titleContentColor = Color.White,
             textContentColor = Color.White,
-            confirmButton = { 
-                Button(onClick = { (context as? Activity)?.finish() }) { Text("Oui") } 
+            // Télé : boutons lisibles sous le curseur, curseur sur « Non » (08/12/2026)
+            confirmButton = {
+                BoutonFenetre("Oui", onClick = { (context as? Activity)?.finish() }, principal = true)
             },
-            dismissButton = { 
-                TextButton(onClick = { showExitDialog = false }) { Text("Non") } 
+            dismissButton = {
+                BoutonFenetre("Non", onClick = { showExitDialog = false }, focusInitial = true)
             }
         )
     }
@@ -227,17 +239,25 @@ fun SettingsScreen(
             containerColor = Color(0xFF1A1A1A),
             titleContentColor = Color.White,
             textContentColor = Color.White,
-            confirmButton = { 
-                Button(
-                    onClick = { 
+            // Télé : boutons lisibles sous le curseur, curseur sur « Annuler » (08/12/2026) ; téléphone : comme avant
+            confirmButton = {
+                if (isTv) {
+                    BoutonChoixTv("Tout supprimer", onClick = {
                         viewModel.resetApp()
-                        showResetDialog = false 
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.Red)
-                ) { Text("Tout supprimer") } 
+                        showResetDialog = false
+                    })
+                } else {
+                    Button(
+                        onClick = {
+                            viewModel.resetApp()
+                            showResetDialog = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.Red)
+                    ) { Text("Tout supprimer") }
+                }
             },
-            dismissButton = { 
-                TextButton(onClick = { showResetDialog = false }) { Text("Annuler") } 
+            dismissButton = {
+                BoutonFenetre("Annuler", onClick = { showResetDialog = false }, focusInitial = true)
             }
         )
     }
@@ -1548,23 +1568,21 @@ private fun SettingsSubSection(
                 .scale(scale)
                 .clickable { onToggle() }
                 .background(
-                    if (isFocused) MaterialTheme.colorScheme.secondary.copy(alpha = 0.8f) else Color.Transparent,
+                    // Sous le curseur : fond blanc, texte et icônes noirs (08/12/2026, CurseurTv ; avant gris lavande
+                    // clair et texte blanc, peu lisible)
+                    if (isFocused) CurseurTv.fond else Color.Transparent,
                     RoundedCornerShape(8.dp)
-                )
-                .then(
-                    if (isFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(8.dp))
-                    else Modifier
                 )
                 .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, null, tint = if (isFocused) Color.White else MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+            Icon(icon, null, tint = if (isFocused) CurseurTv.texte else MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(12.dp))
-            Text(title, style = MaterialTheme.typography.titleSmall, color = Color.White, fontWeight = if (isFocused) FontWeight.ExtraBold else FontWeight.Normal, modifier = Modifier.weight(1f))
+            Text(title, style = MaterialTheme.typography.titleSmall, color = if (isFocused) CurseurTv.texte else Color.White, fontWeight = if (isFocused) FontWeight.ExtraBold else FontWeight.Normal, modifier = Modifier.weight(1f))
             Icon(
                 imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
-                tint = if (isFocused) Color.White else Color.Gray,
+                tint = if (isFocused) CurseurTv.texte else Color.Gray,
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -1598,23 +1616,20 @@ private fun SettingsNestedItem(
                 .scale(scale)
                 .clickable { onToggle() }
                 .background(
-                    if (isFocused) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f) else Color.Transparent,
+                    // Sous le curseur : fond blanc, texte et icônes noirs (08/12/2026, CurseurTv ; avant rose à 60 %)
+                    if (isFocused) CurseurTv.fond else Color.Transparent,
                     RoundedCornerShape(8.dp)
-                )
-                .then(
-                    if (isFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(8.dp))
-                    else Modifier
                 )
                 .padding(vertical = 12.dp, horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, null, tint = if (isFocused) Color.White else MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
+            Icon(icon, null, tint = if (isFocused) CurseurTv.texte else MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(12.dp))
-            Text(title, style = MaterialTheme.typography.bodyMedium, color = Color.White, fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f))
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = if (isFocused) CurseurTv.texte else Color.White, fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f))
             Icon(
                 imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                 contentDescription = null,
-                tint = if (isFocused) Color.White else Color.Gray,
+                tint = if (isFocused) CurseurTv.texte else Color.Gray,
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -2033,12 +2048,10 @@ private fun SettingsFolder(
                     .onFocusChanged { isFocused = it.isFocused }
                     .clickable { onClick() }
                     .background(
-                        if (isFocused) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        // Sous le curseur : fond blanc, texte et icônes noirs (08/12/2026, CurseurTv ; avant lavande
+                        // clair et texte blanc : « Profils Utilisateurs » presque illisible, photo du 21/11)
+                        if (isFocused) CurseurTv.fond else Color.Transparent,
                         RoundedCornerShape(12.dp)
-                    )
-                    .then(
-                        if (isFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(12.dp))
-                        else Modifier
                     )
                     .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -2046,20 +2059,20 @@ private fun SettingsFolder(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = if (isFocused) Color.White else if (isExpanded) MaterialTheme.colorScheme.primary else Color.White
+                    tint = if (isFocused) CurseurTv.texte else if (isExpanded) MaterialTheme.colorScheme.primary else Color.White
                 )
                 Spacer(modifier = Modifier.width(16.dp))
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = if (isFocused) FontWeight.ExtraBold else FontWeight.Bold,
-                    color = if (isFocused) Color.White else if (isExpanded) MaterialTheme.colorScheme.primary else Color.White,
+                    color = if (isFocused) CurseurTv.texte else if (isExpanded) MaterialTheme.colorScheme.primary else Color.White,
                     modifier = Modifier.weight(1f)
                 )
                 Icon(
                     imageVector = if (isExpanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
-                    tint = if (isFocused) Color.White else Color.Gray
+                    tint = if (isFocused) CurseurTv.texte else Color.Gray
                 )
             }
             

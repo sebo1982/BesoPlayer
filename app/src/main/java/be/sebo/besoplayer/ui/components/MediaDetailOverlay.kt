@@ -590,6 +590,9 @@ private fun TvLayout(
 /** Débord de la rangée des saisons de la télé de chaque côté, pour la case qui grossit sous le curseur. */
 private val DEBORD_SAISONS = 16.dp
 
+/** Temps du curseur sur une saison avant qu'elle s'affiche (08/12/2026) : un balayage rapide ne s'y arrête pas. */
+private const val SAISON_AU_CURSEUR_MS = 200L
+
 @Composable
 private fun TvSeasonSelector(
     seasons: List<PlaylistItem>,
@@ -602,9 +605,23 @@ private fun TvSeasonSelector(
     // (Sébastien, 07/12/2026). La rangée déborde maintenant de 16 dp de chaque côté (la liste de la fiche laisse
     // dépasser jusqu'à 30 dp, ClipScrollableContainer de Compose) et ses marges intérieures passent à 20 dp :
     // les cases restent exactement à la même place qu'avant, avec de la place pour grossir.
+    //
+    // Saison suivie par le curseur (Sébastien, 08/12/2026 : « le curseur se trouve sur la saison 3, les épisodes de
+    // cette saison seront affichés, sans devoir faire un clic ») : la case qui garde le curseur 0,2 s devient la saison
+    // affichée (un balayage rapide ne recharge pas chaque saison au passage). En arrivant sur la rangée (depuis
+    // Visionner ou les épisodes), le curseur se pose sur la saison affichée, pas sur la première : sinon l'arrivée
+    // changerait de saison toute seule.
+    val caseAffichee = remember { FocusRequester() }
     androidx.compose.foundation.lazy.LazyRow(
         modifier = Modifier
             .fillMaxWidth()
+            .focusProperties {
+                onEnter = {
+                    // Case pas encore dessinée (hors de l'écran) : Compose choisit, comme avant
+                    runCatching { caseAffichee.requestFocus() }
+                }
+            }
+            .focusGroup()
             .layout { measurable, constraints ->
                 if (!constraints.hasBoundedWidth) {
                     val p = measurable.measure(constraints)
@@ -624,10 +641,18 @@ private fun TvSeasonSelector(
             val isSelected = selectedSeason == season.title
             var isFocused by remember { mutableStateOf(false) }
             val scale by animateFloatAsState(if (isFocused) 1.1f else 1f)
-            
+            // Curseur posé 0,2 s sur une autre saison : elle s'affiche (08/12/2026)
+            LaunchedEffect(isFocused) {
+                if (isFocused && !isSelected) {
+                    kotlinx.coroutines.delay(SAISON_AU_CURSEUR_MS)
+                    onSeasonSelect(season.title)
+                }
+            }
+
             Surface(
                 modifier = Modifier
                     .then(if (index == 0) Modifier.focusRequester(firstItemFocusRequester) else Modifier)
+                    .then(if (isSelected) Modifier.focusRequester(caseAffichee) else Modifier)
                     .onFocusChanged { isFocused = it.isFocused }
                     .scale(scale)
                     // Appui long sur OK : menu vu / non vu de la saison (01/12/2026)
@@ -635,18 +660,18 @@ private fun TvSeasonSelector(
                         onClick = { onSeasonSelect(season.title) },
                         onLongClick = { onSeasonLongClick(season.title) }
                     ),
-                color = if (isFocused) MaterialTheme.colorScheme.primary 
+                // Sous le curseur : fond blanc, texte noir (08/12/2026, CurseurTv) ; saison affichée : lavande à 40 %
+                color = if (isFocused) CurseurTv.fond
                         else if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
                         else Color.White.copy(alpha = 0.08f),
                 shape = RoundedCornerShape(12.dp),
-                border = if (isFocused) BorderStroke(3.dp, Color.White) else null,
                 tonalElevation = if (isFocused) 8.dp else 0.dp
             ) {
                 Text(
                     // « Season 1 » des serveurs Xtream et Stalker écrit en français (07/12/2026)
                     text = be.sebo.besoplayer.util.InfosFiche.nomSaison(season.title),
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
-                    color = Color.White,
+                    color = if (isFocused) CurseurTv.texte else Color.White,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = if (isFocused) FontWeight.ExtraBold else if (isSelected) FontWeight.Bold else FontWeight.Normal
                 )
@@ -676,15 +701,18 @@ private fun TvActionButton(
             .scale(scale)
             .onFocusChanged { isFocused = it.isFocused },
         shape = RoundedCornerShape(16.dp),
+        // Sous le curseur : fond blanc, texte et icône noirs (08/12/2026, CurseurTv ; avant lavande clair et texte
+        // blanc). Un bouton à couleur propre (rouge du favori ajouté) la garde, avec le contour blanc.
         colors = ButtonDefaults.buttonColors(
             containerColor = if (couleur != null) (if (isFocused) couleur else couleur.copy(alpha = 0.8f))
-                            else if (isFocused) MaterialTheme.colorScheme.primary
+                            else if (isFocused) CurseurTv.fond
                             else if (isPrimary) MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
                             else Color.White.copy(alpha = 0.15f)
         ),
-        border = if (isFocused) BorderStroke(3.dp, Color.White) else null
+        border = if (isFocused && couleur != null) BorderStroke(3.dp, Color.White) else null
     ) {
-        Icon(icon, null, modifier = Modifier.size(28.dp), tint = Color.White)
+        val teinte = if (isFocused && couleur == null) CurseurTv.texte else Color.White
+        Icon(icon, null, modifier = Modifier.size(28.dp), tint = teinte)
         Spacer(Modifier.width(16.dp))
         // Une seule ligne : un texte trop long (bouton plus étroit à côté du cœur, 07/12/2026) finit par « … »
         // et défile sous le curseur, comme les titres des listes
@@ -693,7 +721,7 @@ private fun TvActionButton(
             text,
             fontWeight = FontWeight.ExtraBold,
             fontSize = 18.sp,
-            color = Color.White,
+            color = teinte,
             maxLines = 1,
             overflow = finDuTitre(defile),
             modifier = Modifier.titreDefilant(defile)
@@ -718,18 +746,20 @@ private fun TvBoutonFavoriCompact(isFavorite: Boolean, onToggleFavorite: () -> U
             .onFocusChanged { isFocused = it.isFocused },
         shape = RoundedCornerShape(16.dp),
         contentPadding = PaddingValues(0.dp),
+        // Sous le curseur : fond blanc et cœur noir (08/12/2026, CurseurTv) ; en favori, il reste rouge avec le
+        // contour blanc
         colors = ButtonDefaults.buttonColors(
             containerColor = if (isFavorite) (if (isFocused) Color.Red else Color.Red.copy(alpha = 0.8f))
-                            else if (isFocused) MaterialTheme.colorScheme.primary
+                            else if (isFocused) CurseurTv.fond
                             else Color.White.copy(alpha = 0.15f)
         ),
-        border = if (isFocused) BorderStroke(3.dp, Color.White) else null
+        border = if (isFocused && isFavorite) BorderStroke(3.dp, Color.White) else null
     ) {
         Icon(
             imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
             contentDescription = if (isFavorite) "Retirer des favoris" else "Ajouter aux favoris",
             modifier = Modifier.size(30.dp),
-            tint = Color.White
+            tint = if (isFocused && !isFavorite) CurseurTv.texte else Color.White
         )
     }
 }
@@ -903,10 +933,10 @@ private fun TvEpisodeItemDetail(
             .onFocusChanged { isFocused = it.isFocused }
             // Appui long sur OK : menu vu / non vu de l'épisode (01/12/2026)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
-        color = if (isFocused) MaterialTheme.colorScheme.primary
+        // Sous le curseur : fond blanc, titre noir (08/12/2026, CurseurTv ; avant lavande clair et titre blanc)
+        color = if (isFocused) CurseurTv.fond
                 else Color.White.copy(alpha = 0.05f),
         shape = RoundedCornerShape(12.dp),
-        border = if (isFocused) BorderStroke(3.dp, Color.White) else null,
         tonalElevation = if (isFocused) 4.dp else 0.dp
     ) {
         Row(modifier = Modifier.padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -931,7 +961,7 @@ private fun TvEpisodeItemDetail(
             Spacer(modifier = Modifier.width(16.dp))
             Text(
                 text = episode.title,
-                color = Color.White,
+                color = if (isFocused) CurseurTv.texte else Color.White,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -958,11 +988,10 @@ private fun TvExpandableInfoSection(
                 .onFocusChanged { isFocused = it.isFocused }
                 .clickable { onToggle() }
                 .background(
-                    if (isFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                    if (isFocused) CurseurTv.fond // Sous le curseur : fond blanc, texte noir (08/12/2026, CurseurTv)
                     else Color.White.copy(alpha = 0.05f), 
                     RoundedCornerShape(12.dp)
                 )
-                .border(if (isFocused) 1.dp else 0.dp, if (isFocused) Color.White else Color.Transparent, RoundedCornerShape(12.dp))
                 .padding(12.dp)
         ) {
             Row(
@@ -973,13 +1002,13 @@ private fun TvExpandableInfoSection(
                 Text(
                     text = if (isExpanded) "MOINS D'INFOS" else "PLUS D'INFOS (CASTING...)",
                     style = MaterialTheme.typography.titleMedium,
-                    color = if (isFocused) Color.White else MaterialTheme.colorScheme.primary,
+                    color = if (isFocused) CurseurTv.texte else MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold
                 )
                 Icon(
                     imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                     contentDescription = null,
-                    tint = if (isFocused) Color.White else MaterialTheme.colorScheme.primary,
+                    tint = if (isFocused) CurseurTv.texte else MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(24.dp)
                 )
             }

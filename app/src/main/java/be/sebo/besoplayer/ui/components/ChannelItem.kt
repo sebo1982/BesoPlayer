@@ -80,7 +80,7 @@ fun ChannelItem(
     
     val backgroundColor by animateColorAsState(
         targetValue = when {
-            isFocused -> MaterialTheme.colorScheme.primary // Solide pour contraste maximal
+            isFocused -> CurseurTv.fond // Blanc, texte noir : lisible de loin (08/12/2026, CurseurTv ; avant lavande clair et texte blanc)
             isPlaying -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f)
             else -> Color.Black.copy(alpha = 0.2f)
         },
@@ -116,7 +116,7 @@ fun ChannelItem(
         } else BorderStroke(1.dp, Color.White.copy(alpha = 0.15f)),
         colors = CardDefaults.cardColors(
             containerColor = backgroundColor,
-            contentColor = if (isFocused) Color.White else MaterialTheme.colorScheme.onSurface
+            contentColor = if (isFocused) CurseurTv.texte else MaterialTheme.colorScheme.onSurface
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = if (isFocused) 12.dp else 0.dp)
     ) {
@@ -174,7 +174,7 @@ fun ChannelItem(
                         maxLines = 1,
                         overflow = finDuTitre(titreDefile),
                         modifier = Modifier.weight(1f, fill = false).titreDefilant(titreDefile),
-                        color = if (isFocused) Color.White else if (isPlaying) MaterialTheme.colorScheme.secondary else Color.White
+                        color = if (isFocused) CurseurTv.texte else if (isPlaying) MaterialTheme.colorScheme.secondary else Color.White
                     )
                     if (channel.isLocked) {
                         Spacer(Modifier.width(4.dp))
@@ -187,14 +187,14 @@ fun ChannelItem(
                             modifier = Modifier
                                 .size(18.dp)
                                 .background(
-                                    color = if (isFocused) Color.White else MaterialTheme.colorScheme.secondary,
+                                    color = if (isFocused) CurseurTv.texte else MaterialTheme.colorScheme.secondary,
                                     shape = androidx.compose.foundation.shape.CircleShape
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "R",
-                                color = if (isFocused) MaterialTheme.colorScheme.primary else Color.Black,
+                                color = if (isFocused) CurseurTv.fond else Color.Black,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
@@ -208,7 +208,7 @@ fun ChannelItem(
                     Text(
                         text = "$start - \"${epgProgram.title}\" - $stop",
                         style = MaterialTheme.typography.bodySmall, // Un peu plus grand que labelSmall
-                        color = if (isFocused) Color.White else Color.White.copy(alpha = 0.8f),
+                        color = if (isFocused) CurseurTv.texteDiscret else Color.White.copy(alpha = 0.8f),
                         maxLines = 1,
                         // Le programme défile comme le titre (23/11/2026, Sébastien : « il manque juste le défilement
                         // des chaînes ») : sous le curseur à la télé, toujours sur un écran tactile. C'est presque
@@ -225,7 +225,7 @@ fun ChannelItem(
                     Icon(
                         imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                         contentDescription = "Favori",
-                        tint = if (isFavorite) Color.Red else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        tint = if (isFavorite) Color.Red else if (isFocused) CurseurTv.texteDiscret else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                     )
                 }
             }
@@ -236,7 +236,7 @@ fun ChannelItem(
                     Icon(
                         imageVector = Icons.Default.Edit,
                         contentDescription = "Modifier",
-                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                        tint = if (isFocused) CurseurTv.texte else MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
                     )
                 }
             }

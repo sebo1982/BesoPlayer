@@ -49,6 +49,9 @@ import be.sebo.besoplayer.data.model.EpgProgram
 import be.sebo.besoplayer.data.model.PlaybackProgress
 import be.sebo.besoplayer.ui.components.ChannelItem
 import be.sebo.besoplayer.ui.components.ScaledIconButton
+import be.sebo.besoplayer.ui.components.OptionMenu
+import be.sebo.besoplayer.ui.components.BoutonFenetre
+import be.sebo.besoplayer.ui.components.CurseurTv
 import be.sebo.besoplayer.ui.components.memoireCurseur
 import be.sebo.besoplayer.ui.components.finDuTitre
 import be.sebo.besoplayer.ui.components.titreDefilant
@@ -170,7 +173,19 @@ fun ChannelListScreen(
     var showSearchHistory by remember { mutableStateOf(false) }
     val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
 
-    BackHandler(enabled = isSearchExpanded && isTv) {
+    // Télé : une fiche ou la recherche globale ouverte par-dessus la liste garde le Retour, la recherche reste
+    // (Sébastien, 08/12/2026 : la fiche d'un résultat refermée, il retrouvait la liste sans sa recherche).
+    // Règle : util/RetourRecherche.
+    val ficheParDessus by viewModel.selectedMediaDetail.collectAsStateWithLifecycle()
+    val rechercheGlobaleParDessus by viewModel.isGlobalSearchOpen.collectAsStateWithLifecycle()
+    BackHandler(
+        enabled = be.sebo.besoplayer.util.RetourRecherche.fermeLaRecherche(
+            estTele = isTv,
+            rechercheOuverte = isSearchExpanded,
+            ficheOuverte = ficheParDessus != null,
+            rechercheGlobaleOuverte = rechercheGlobaleParDessus
+        )
+    ) {
         isSearchExpanded = false
         onSearchQueryChange("")
     }
@@ -318,71 +333,64 @@ fun ChannelListScreen(
                     },
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
+                    // Télé : lignes lisibles sous le curseur (fond blanc, texte noir), curseur d'emblée sur la première
+                    // (08/12/2026, OptionMenu) ; téléphone : les boutons d'avant
+                    OptionMenu(
+                        texte = if (isFav) "Retirer des favoris" else "Ajouter aux favoris",
+                        icone = if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                         onClick = {
                             if (canInteract) {
                                 onToggleFavorite(f)
                                 selectedFolderForMenu = null
                             }
                         },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder, null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (isFav) "Retirer des favoris" else "Ajouter aux favoris")
-                    }
-                    Button(
+                        focusInitial = true
+                    )
+                    OptionMenu(
+                        texte = "Ajouter à l'écran d'accueil",
+                        icone = Icons.Default.Home,
                         onClick = {
                             if (canInteract) {
                                 onPinFolder?.invoke(f.title, f.id, f.group, f)
                                 selectedFolderForMenu = null
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.Home, null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Ajouter à l'écran d'accueil")
-                    }
+                        }
+                    )
                     // Dossier d'une série ou d'une saison : vu / non vu de tous ses épisodes (01/12/2026, util/MarquageVu)
                     val porteeVu = remember(f.id) { viewModel.porteeMarquageVu(f) }
                     if (porteeVu == MarquageVu.Portee.SERIE || porteeVu == MarquageVu.Portee.SAISON) {
                         val nomVu = if (porteeVu == MarquageVu.Portee.SAISON) "la saison" else "la série"
                         val etatVu = remember(f.id, seriesProgressMap) { viewModel.etatVuSerie(f) }
-                        Button(
+                        OptionMenu(
+                            texte = "Marquer $nomVu comme vue",
+                            icone = Icons.Default.CheckCircle,
                             onClick = {
                                 if (canInteract) {
                                     viewModel.marquerSerieVue(f, true)
                                     selectedFolderForMenu = null
                                 }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.CheckCircle, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Marquer $nomVu comme vue")
-                        }
+                            }
+                        )
                         if (etatVu.proposerNonVu) {
-                            Button(
+                            OptionMenu(
+                                texte = "Marquer $nomVu comme non vue",
+                                icone = Icons.Default.Replay,
                                 onClick = {
                                     if (canInteract) {
                                         viewModel.marquerSerieVue(f, false)
                                         selectedFolderForMenu = null
                                     }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Default.Replay, null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Marquer $nomVu comme non vue")
-                            }
+                                }
+                            )
                         }
                     }
                 }
             },
+            containerColor = if (isTv) Color(0xFF1A1A1A) else AlertDialogDefaults.containerColor,
+            titleContentColor = if (isTv) Color.White else AlertDialogDefaults.titleContentColor,
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { if (canInteract) selectedFolderForMenu = null }) { Text("Annuler") }
+                BoutonFenetre("Annuler", onClick = { if (canInteract) selectedFolderForMenu = null })
             }
         )
     }
@@ -405,24 +413,24 @@ fun ChannelListScreen(
                     },
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
+                    OptionMenu(
+                        texte = "Ajouter à l'écran d'accueil",
+                        icone = Icons.Default.Home,
                         onClick = {
                             if (canInteract) {
                                 onPinFolder?.invoke(g, "group_$g", g, null)
                                 selectedGroupForMenu = null
                             }
                         },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.Home, null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Ajouter à l'écran d'accueil")
-                    }
+                        focusInitial = true
+                    )
                 }
             },
+            containerColor = if (isTv) Color(0xFF1A1A1A) else AlertDialogDefaults.containerColor,
+            titleContentColor = if (isTv) Color.White else AlertDialogDefaults.titleContentColor,
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { if (canInteract) selectedGroupForMenu = null }) { Text("Annuler") }
+                BoutonFenetre("Annuler", onClick = { if (canInteract) selectedGroupForMenu = null })
             }
         )
     }
@@ -1293,12 +1301,13 @@ fun FolderItem(
                 if (isFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(8.dp))
                 else Modifier
             ),
-        color = if (isFocused) MaterialTheme.colorScheme.primary else Color.White.copy(0.05f),
+        // Sous le curseur : fond blanc, texte et icônes noirs (08/12/2026, CurseurTv ; avant lavande clair et texte blanc)
+        color = if (isFocused) CurseurTv.fond else Color.White.copy(0.05f),
         shape = RoundedCornerShape(8.dp),
         tonalElevation = if (isFocused) 8.dp else 0.dp
     ) {
         Row(modifier = Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Folder, null, tint = if (isFocused) Color.White else MaterialTheme.colorScheme.primary)
+            Icon(Icons.Default.Folder, null, tint = if (isFocused) CurseurTv.texte else MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(12.dp))
                     if (watchStatus != WatchStatus.NONE) {
                 Surface(
@@ -1323,7 +1332,7 @@ fun FolderItem(
             val titreDefile = titreDefilantActif(isFocused)
             Text(
                 folder.title,
-                color = Color.White,
+                color = if (isFocused) CurseurTv.texte else Color.White,
                 modifier = Modifier.weight(1f).titreDefilant(titreDefile),
                 maxLines = 1,
                 overflow = finDuTitre(titreDefile),
@@ -1331,10 +1340,10 @@ fun FolderItem(
             )
             if (onToggleFavorite != null) {
                 IconButton(onClick = onToggleFavorite, modifier = Modifier.size(32.dp)) {
-                    Icon(if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, null, tint = if (isFavorite) Color.Red else if (isFocused) Color.White.copy(alpha = 0.7f) else Color.Gray, modifier = Modifier.size(18.dp))
+                    Icon(if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, null, tint = if (isFavorite) Color.Red else if (isFocused) CurseurTv.texteDiscret else Color.Gray, modifier = Modifier.size(18.dp))
                 }
             }
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = if (isFocused) Color.White else Color.Gray, modifier = Modifier.size(18.dp))
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = if (isFocused) CurseurTv.texte else Color.Gray, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -1372,18 +1381,19 @@ private fun FolderHeader(
                 if (isFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(8.dp))
                 else Modifier
             ),
-        color = if (isFocused) MaterialTheme.colorScheme.primary else Color.White.copy(0.05f),
+        // Sous le curseur : fond blanc, texte et icônes noirs (08/12/2026, CurseurTv)
+        color = if (isFocused) CurseurTv.fond else Color.White.copy(0.05f),
         shape = RoundedCornerShape(8.dp),
         tonalElevation = if (isFocused) 8.dp else 0.dp
     ) {
         Row(modifier = Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(if (isExpanded) Icons.Default.FolderOpen else Icons.Default.Folder, null, tint = if (isFocused) Color.White else Color.Gray)
+            Icon(if (isExpanded) Icons.Default.FolderOpen else Icons.Default.Folder, null, tint = if (isFocused) CurseurTv.texte else Color.Gray)
             Spacer(Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, color = Color.White, style = MaterialTheme.typography.bodyMedium, fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Normal)
-                Text("$count éléments", style = MaterialTheme.typography.labelSmall, color = if (isFocused) Color.White.copy(alpha = 0.8f) else Color.Gray)
+                Text(title, color = if (isFocused) CurseurTv.texte else Color.White, style = MaterialTheme.typography.bodyMedium, fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Normal)
+                Text("$count éléments", style = MaterialTheme.typography.labelSmall, color = if (isFocused) CurseurTv.texteDiscret else Color.Gray)
             }
-            Icon(if (isExpanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = if (isFocused) Color.White else Color.Gray)
+            Icon(if (isExpanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = if (isFocused) CurseurTv.texte else Color.Gray)
         }
     }
 }

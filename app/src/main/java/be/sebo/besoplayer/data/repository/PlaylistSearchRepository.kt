@@ -17,6 +17,44 @@ class PlaylistSearchRepository @Inject constructor(
         private const val TAG = "PlaylistSearchRepository"
     }
 
+    /**
+     * Chaînes de plusieurs comptes qui mènent au guide [guide] (rappels d'émissions, 08/12/2026, util/RappelsEmissions) :
+     * tri grossier dans l'index par les lettres de chaque nom du guide (les plus courts seulement), puis tri exact par
+     * [be.sebo.besoplayer.util.RappelsEmissions.correspond]. Aucune liste complète n'est chargée.
+     */
+    suspend fun chainesDuGuide(
+        guide: be.sebo.besoplayer.util.RappelsEmissions.Guide,
+        accountIds: List<Long>,
+        categoryTypes: List<String>
+    ): List<PlaylistItem> {
+        if (accountIds.isEmpty() || categoryTypes.isEmpty()) return emptyList()
+        return withContext(Dispatchers.IO) {
+            try {
+                val noms = be.sebo.besoplayer.util.RappelsEmissions.nomsAChercher(
+                    guide.noms + be.sebo.besoplayer.util.NomChaine.normaliserPourGuide(guide.id)
+                )
+                val vus = HashSet<String>()
+                val trouvees = ArrayList<PlaylistItem>()
+                for (nom in noms) {
+                    val motif = be.sebo.besoplayer.util.RappelsEmissions.motif(nom) ?: continue
+                    val candidats = playlistItemDao.chainesParMotif(
+                        motif, accountIds, categoryTypes, be.sebo.besoplayer.util.RappelsEmissions.MAX_CANDIDATS
+                    )
+                    for (e in candidats) {
+                        if (!vus.add(e.id)) continue
+                        if (be.sebo.besoplayer.util.RappelsEmissions.correspond(e.title, e.tvgId, guide)) trouvees.add(e.toPlaylistItem())
+                    }
+                }
+                trouvees
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Erreur de recherche des chaînes d'une émission", e)
+                emptyList()
+            }
+        }
+    }
+
     suspend fun indexItems(accountId: Long, categoryType: String, items: List<PlaylistItem>) {
         withContext(Dispatchers.IO) {
             try {

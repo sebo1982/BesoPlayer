@@ -150,11 +150,13 @@ private fun CodeAffiche(d: BesoLinkManager.DemandeAffichee, onRefuser: () -> Uni
                 Text((if (d.reussi == true) "✅ " else "⛔ ") + (d.resultat ?: ""))
             }
         },
+        // Télé : bouton de choix blanc à texte noir sous le curseur (BoutonFenetre, 08/12/2026) ; avant, bouton texte
+        // lavande dont le curseur ne se voyait presque pas. Téléphone : le bouton texte d'avant.
         confirmButton = {
             if (enCours) {
-                TextButton(onClick = onRefuser, modifier = Modifier.focusRequester(focus)) { Text("Refuser") }
+                BoutonFenetre(texte = "Refuser", onClick = onRefuser, modifier = Modifier.focusRequester(focus))
             } else {
-                TextButton(onClick = onFermer, modifier = Modifier.focusRequester(focus)) { Text("OK") }
+                BoutonFenetre(texte = "OK", onClick = onFermer, modifier = Modifier.focusRequester(focus))
             }
         }
     )
@@ -299,11 +301,12 @@ fun SauvegardeRecue(de: String?, onImporter: () -> Unit, onRefuser: () -> Unit) 
                     "Les réglages reçus remplaceront ceux de cet appareil."
             )
         },
+        // Télé : boutons de choix blancs sous le curseur (BoutonFenetre, 08/12/2026) ; téléphone : comme avant
         confirmButton = {
-            TextButton(onClick = onImporter, modifier = Modifier.focusRequester(focus)) { Text("Importer") }
+            BoutonFenetre(texte = "Importer", onClick = onImporter, modifier = Modifier.focusRequester(focus))
         },
         dismissButton = {
-            TextButton(onClick = onRefuser) { Text("Refuser") }
+            BoutonFenetre(texte = "Refuser", onClick = onRefuser)
         }
     )
     LaunchedEffect(Unit) {

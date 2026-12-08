@@ -185,6 +185,23 @@ interface PlaylistItemDao {
         limit: Int = 300
     ): List<PlaylistItemEntity>
 
+    // Rappels d'émissions (08/12/2026, util/RappelsEmissions) : chaînes dont le nom ou l'identifiant tvg-id contient les
+    // lettres d'un nom du guide, dans l'ordre (motif « %t%f%1% »), dans plusieurs comptes. Tri grossier : le tri exact
+    // (RappelsEmissions.correspond) suit. Aucun changement de la base.
+    @Query("""
+        SELECT * FROM playlist_items
+        WHERE accountId IN (:accountIds)
+        AND categoryType IN (:categoryTypes)
+        AND (title LIKE :motif OR tvgId LIKE :motif)
+        LIMIT :limit
+    """)
+    suspend fun chainesParMotif(
+        motif: String,
+        accountIds: List<Long>,
+        categoryTypes: List<String>,
+        limit: Int = 5000
+    ): List<PlaylistItemEntity>
+
     // Un titre par son numéro (dossier épinglé de l'accueil : sa série, son affiche, son résumé ; 07/12/2026)
     @Query("SELECT * FROM playlist_items WHERE id = :id LIMIT 1")
     suspend fun parId(id: String): PlaylistItemEntity?
