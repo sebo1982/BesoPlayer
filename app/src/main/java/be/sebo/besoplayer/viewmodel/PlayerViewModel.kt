@@ -135,10 +135,13 @@ data class GlobalSearchResults(
     val movies: List<PlaylistItem> = emptyList(),
     val series: List<PlaylistItem> = emptyList(),
     val epgPrograms: List<be.sebo.besoplayer.data.model.EpgProgram> = emptyList(),
-    val isLoading: Boolean = false
+    val isLoading: Boolean = false,
+    // Acteurs et réalisateurs (10/12/2026, util/RechercheActeur) : l'onglet « Acteurs », et la carte « Avec … » en tête
+    val personnes: List<be.sebo.besoplayer.util.RechercheActeur.Personne> = emptyList(),
+    val personneEnTete: be.sebo.besoplayer.util.RechercheActeur.Personne? = null
 ) {
-    val isEmpty: Boolean get() = channels.isEmpty() && movies.isEmpty() && series.isEmpty() && epgPrograms.isEmpty()
-    val totalCount: Int get() = channels.size + movies.size + series.size + epgPrograms.size
+    val isEmpty: Boolean get() = channels.isEmpty() && movies.isEmpty() && series.isEmpty() && epgPrograms.isEmpty() && personnes.isEmpty()
+    val totalCount: Int get() = channels.size + movies.size + series.size + epgPrograms.size + personnes.size
 }
 
 enum class AspectRatioMode(val keyName: String, val label: String) {
@@ -1375,6 +1378,12 @@ class PlayerViewModel @Inject constructor(
             // cherché dans la mémoire (3 comptes au plus sur la télé) et sans distinguer films et séries.
             val comptes = _activeAccounts.value.map { it.id }
 
+            // 0. Acteurs et réalisateurs (10/12/2026, util/RechercheActeur) : demandés à TheMovieDB en même temps que
+            // les numéros des titres, sans les retarder
+            val personnesAttendues = if (RechercheComptes.interrogerTmdb(trimmed)) {
+                async { tmdbRepository.chercherPersonnes(trimmed) }
+            } else null
+
             // 1. Numéros TheMovieDB : films et séries à part (un même numéro désigne un film ET une série différente)
             val numeroTape = RechercheComptes.numeroTape(trimmed)
             val (numerosFilms, numerosSeries) = when {
@@ -1414,9 +1423,12 @@ class PlayerViewModel @Inject constructor(
             val channels = combinedMatches.filter { !isMovieItem(it) && !isSeriesItem(it) && !it.isRadio && !it.id.startsWith("folder_") }.take(100)
             val movies = RechercheComptes.fusionner(filmsParNumero, combinedMatches.filter { isMovieItem(it) }, 100)
             val series = RechercheComptes.fusionner(seriesParNumero, combinedMatches.filter { isSeriesItem(it) }, 100)
+            val personnes = be.sebo.besoplayer.util.RechercheActeur.pourOnglet(trimmed, personnesAttendues?.await().orEmpty())
+            val personneEnTete = be.sebo.besoplayer.util.RechercheActeur.enTete(trimmed, personnes)
             be.sebo.besoplayer.util.BoiteNoire.evenement(
                 "Recherche générale : ${channels.size} chaînes, ${movies.size} films (${filmsParNumero.size} par TheMovieDB), " +
-                    "${series.size} séries (${seriesParNumero.size} par TheMovieDB), ${comptes.size} comptes, " +
+                    "${series.size} séries (${seriesParNumero.size} par TheMovieDB), ${personnes.size} personnes" +
+                    (personneEnTete?.let { " (en tête : ${it.nom})" } ?: "") + ", ${comptes.size} comptes, " +
                     be.sebo.besoplayer.util.BoiteNoireTexte.secondes(System.currentTimeMillis() - debut)
             )
 
@@ -1424,7 +1436,9 @@ class PlayerViewModel @Inject constructor(
                 it.copy(
                     channels = channels,
                     movies = movies,
-                    series = series
+                    series = series,
+                    personnes = personnes,
+                    personneEnTete = personneEnTete
                 )
             }
 
@@ -1438,6 +1452,123 @@ class PlayerViewModel @Inject constructor(
                 )
             }
         }
+    }
+
+    // ── RECHERCHE PAR ACTEUR (10/12/2026, util/RechercheActeur) ─────────────────────────────────────────────────────
+    // La page d'un acteur ou d'un réalisateur s'ouvre depuis un visage de la fiche, la carte « Avec … » ou l'onglet
+    // « Acteurs » de la recherche générale. Elle se dessine par-dessus tout. Un titre choisi ouvre sa fiche : la page
+    // est alors cachée dessous, Retour sur la fiche la rend ; Retour sur la page la ferme et rouvre la fiche d'où elle
+    // venait, si un titre l'avait remplacée. Une vidéo qui démarre ferme tout.
+    private val _pageActeur = MutableStateFlow<be.sebo.besoplayer.util.RechercheActeur.Page?>(null)
+    val pageActeur: StateFlow<be.sebo.besoplayer.util.RechercheActeur.Page?> = _pageActeur.asStateFlow()
+
+    private val _pageActeurMasquee = MutableStateFlow(false)
+    val pageActeurMasquee: StateFlow<Boolean> = _pageActeurMasquee.asStateFlow()
+
+    // Titre de la page dont la fiche a été ouverte : le curseur y revient quand la page réapparaît
+    private val _retourActeur = MutableStateFlow<String?>(null)
+    val retourActeur: StateFlow<String?> = _retourActeur.asStateFlow()
+
+    private data class FicheAvantActeur(val item: PlaylistItem, val liste: List<PlaylistItem>, val depliee: Boolean)
+    private var ficheAvantActeur: FicheAvantActeur? = null
+    private var pageActeurJob: kotlinx.coroutines.Job? = null
+
+    /** Film (faux), série (vrai) ou ni l'un ni l'autre (null) : mêmes règles que la recherche générale. */
+    private fun natureTitre(typeIndex: String, item: PlaylistItem): Boolean? = when {
+        RechercheComptes.garderPourSection(typeIndex, "series", isMovieItem(item), isSeriesItem(item), item.isRadio) -> true
+        RechercheComptes.garderPourSection(typeIndex, "vod", isMovieItem(item), isSeriesItem(item), item.isRadio) -> false
+        else -> null
+    }
+
+    /** Ouvre la page d'une personne : sa filmographie chez TheMovieDB, puis ce que les comptes actifs en proposent. */
+    fun ouvrirActeur(personne: be.sebo.besoplayer.util.RechercheActeur.Personne) {
+        pageActeurJob?.cancel()
+        ficheAvantActeur = _selectedMediaDetail.value?.let { FicheAvantActeur(it.item, _detailPlaylist.value, _isDetailsExpanded.value) }
+        _retourActeur.value = null
+        _pageActeurMasquee.value = false
+        _pageActeur.value = be.sebo.besoplayer.util.RechercheActeur.Page(personne)
+        Log.w("Acteurs", "Page : « ${personne.nom} » (${personne.id})")
+        pageActeurJob = viewModelScope.launch(Dispatchers.IO) {
+            val debut = System.currentTimeMillis()
+            val credits = tmdbRepository.filmographie(personne.id)
+            if (credits == null) {
+                _pageActeur.update { p ->
+                    if (p != null && p.personne.id == personne.id) p.copy(chargement = false, erreur = "TheMovieDB ne répond pas : réessayez dans un moment") else p
+                }
+                return@launch
+            }
+            val oeuvres = be.sebo.besoplayer.util.RechercheActeur.oeuvres(credits.cast, credits.crew)
+            val comptes = _activeAccounts.value
+            val noms = comptes.associate { it.id to it.name }
+            val rang = comptes.withIndex().associate { (i, c) -> c.id to i }
+            val trouves = playlistSearchRepository.titresDesOeuvres(oeuvres, comptes.map { it.id }) { type, item -> natureTitre(type, item) }
+            val page = be.sebo.besoplayer.util.RechercheActeur.page(
+                personne, oeuvres, trouves.paires,
+                { id -> id?.let { noms[it] } },
+                { id -> id?.let { rang[it] } ?: Int.MAX_VALUE }
+            )
+            _pageActeur.update { p -> if (p?.personne?.id == personne.id) page else p }
+            be.sebo.besoplayer.util.BoiteNoire.evenement(
+                "Acteur « ${personne.nom} » : ${oeuvres.size} œuvres, ${page.films.size} films et ${page.series.size} séries " +
+                    "dans les comptes (${trouves.parNumero} par numéro, ${trouves.parTitre} par titre), ${comptes.size} comptes, " +
+                    be.sebo.besoplayer.util.BoiteNoireTexte.secondes(System.currentTimeMillis() - debut)
+            )
+        }
+    }
+
+    /** Un visage de la fiche : sa page ; un nom donné par le serveur seulement est d'abord cherché chez TheMovieDB. */
+    fun ouvrirVisage(visage: be.sebo.besoplayer.util.RechercheActeur.Visage) {
+        be.sebo.besoplayer.util.RechercheActeur.depuisVisage(visage)?.let { ouvrirActeur(it); return }
+        viewModelScope.launch {
+            val trouvee = withContext(Dispatchers.IO) {
+                be.sebo.besoplayer.util.RechercheActeur.pourOnglet(visage.nom, tmdbRepository.chercherPersonnes(visage.nom)).firstOrNull()
+            }
+            if (trouvee == null) _statusMessage.emit("« ${visage.nom} » introuvable chez TheMovieDB 🎭")
+            else ouvrirActeur(trouvee)
+        }
+    }
+
+    /** Un titre de la page : sa fiche, la page cachée dessous (Retour la rend). [liste] = sa rangée, pour passer d'un titre à l'autre. */
+    fun ouvrirTitreActeur(item: PlaylistItem, liste: List<PlaylistItem>) {
+        if (_pageActeur.value == null) return
+        _retourActeur.value = item.id
+        _pageActeurMasquee.value = true
+        showMediaDetail(item, liste)
+    }
+
+    /**
+     * Une œuvre grisée de la page (absente des comptes actifs) : sa fiche TheMovieDB, comme une tendance (résumé,
+     * visages, « Rechercher dans mon catalogue »). Vu sur le banc le 10/12/2026 : un petit message ne s'affichait pas
+     * par-dessus la page sur la télé.
+     */
+    fun ouvrirAbsenteActeur(
+        oeuvre: be.sebo.besoplayer.util.RechercheActeur.Oeuvre,
+        rangee: List<be.sebo.besoplayer.util.RechercheActeur.Oeuvre>
+    ) {
+        ouvrirTitreActeur(
+            be.sebo.besoplayer.util.RechercheActeur.elementTmdb(oeuvre),
+            rangee.map { be.sebo.besoplayer.util.RechercheActeur.elementTmdb(it) }
+        )
+    }
+
+    /** Ferme la page ; [rouvrirFiche] : la fiche d'où elle venait revient si un titre de la page l'avait remplacée. */
+    fun fermerPageActeur(rouvrirFiche: Boolean = true) {
+        if (_pageActeur.value == null) return
+        pageActeurJob?.cancel()
+        _pageActeur.value = null
+        _pageActeurMasquee.value = false
+        _retourActeur.value = null
+        val avant = ficheAvantActeur
+        ficheAvantActeur = null
+        if (rouvrirFiche && avant != null && _selectedMediaDetail.value?.item?.id != avant.item.id) {
+            showMediaDetail(avant.item, avant.liste)
+            if (avant.depliee) _isDetailsExpanded.value = true
+        }
+    }
+
+    /** Statut affiché en bas (dictée indisponible…), depuis l'écran. */
+    fun signalerRecherche(message: String) {
+        viewModelScope.launch { _statusMessage.emit(message) }
     }
 
     // ── RAPPELS D'ÉMISSIONS (08/12/2026, util/RappelsEmissions) ─────────────────────────────────────────────────────
@@ -1566,6 +1697,7 @@ class PlayerViewModel @Inject constructor(
         choixRappelJob = null
         _choixRappel.value = null
         Log.w("Rappels", "Chaîne choisie : ${item.title} (compte ${item.accountId})")
+        fermerPageActeur(rouvrirFiche = false)
         if (_isGlobalSearchOpen.value) closeGlobalSearch()
         if (_selectedMediaDetail.value != null) dismissMediaDetail(forPlayback = true)
         playChannel(item)
@@ -3133,7 +3265,10 @@ class PlayerViewModel @Inject constructor(
                     .groupBy { it.accountId }
                     .forEach { (id, lignes) ->
                         val detail = lignes.sortedBy { it.categoryType }.joinToString(" ; ") {
-                            "${it.categoryType} ${it.total} dont ${RechercheComptes.part(it.avecNumero, it.total)} numérotés"
+                            // Part des titres avec acteurs (10/12/2026) : décide si un index des acteurs vaut un
+                            // changement de la base (étage 2 de la recherche par acteur, util/RechercheActeur)
+                            "${it.categoryType} ${it.total} dont ${RechercheComptes.part(it.avecNumero, it.total)} numérotés, " +
+                                "${RechercheComptes.part(it.avecActeurs, it.total)} avec acteurs"
                         }
                         be.sebo.besoplayer.util.BoiteNoire.evenement("Index de recherche, ${id?.let { noms[it] } ?: "compte $id"} : $detail")
                     }
@@ -3868,13 +4003,21 @@ class PlayerViewModel @Inject constructor(
      * seul l'écran de la télé le sait et le passe (MainPlayerScreenTv). Les autres appels gardent leur effet habituel.
      */
     fun handleBack(curseurDansLaListe: Boolean = false): Boolean {
+        // 0. La page d'un acteur, dessinée par-dessus tout, se ferme d'abord (10/12/2026). Elle a son propre retour
+        // (BackHandler) ; ceci est le filet si un autre retour passait avant.
+        if (_pageActeur.value != null && (!_pageActeurMasquee.value || _selectedMediaDetail.value == null)) {
+            fermerPageActeur()
+            return true
+        }
         // 1. Une fiche ouverte se ferme d'abord : elle est dessinée par-dessus tout, lecteur compris. Avant, sur la
         // télé, le retour arrêtait d'abord la vidéo (écran scindé, ou accueil) et laissait la fiche à l'écran ;
         // il fallait un deuxième appui pour la quitter (21/11/2026).
         if (selectedMediaDetail.value != null) {
             val wasInEpisodes = _isDetailsExpanded.value
+            // Fiche ouverte depuis la page d'un acteur : la page revient, le curseur y retrouve son titre
+            val versPageActeur = _pageActeur.value != null
             dismissMediaDetail()
-            if (!wasInEpisodes) {
+            if (!wasInEpisodes && !versPageActeur) {
                 poserConsigneCurseur(getFocusForContext(_currentScreen.value.name))
             }
             return true
@@ -4229,7 +4372,8 @@ class PlayerViewModel @Inject constructor(
     fun searchForItem(item: PlaylistItem) {
         val targetScreen = if (isSeriesItem(item)) Screen.SERIES else Screen.MOVIES
 
-        // Fermer les détails si ouverts
+        // Fermer les détails si ouverts, et la page d'un acteur cachée dessous (10/12/2026)
+        fermerPageActeur(rouvrirFiche = false)
         _selectedMediaDetail.value = null
         _isDetailsExpanded.value = false
 
@@ -4304,6 +4448,7 @@ class PlayerViewModel @Inject constructor(
      * fiche : la vidéo du téléphone remplace ce qu'elle faisait.
      */
     private fun libererEcranPourEnvoi() {
+        fermerPageActeur(rouvrirFiche = false)
         if (_isGlobalSearchOpen.value) closeGlobalSearch()
         if (_selectedMediaDetail.value != null) dismissMediaDetail(forPlayback = false)
         _lastMediaDetailItemBeforePlayback = null
@@ -4500,6 +4645,10 @@ class PlayerViewModel @Inject constructor(
     private var _lastMediaDetailItemBeforePlayback: PlaylistItem? = null
 
     fun dismissMediaDetail(forPlayback: Boolean = false) {
+        // Page d'un acteur cachée sous cette fiche (10/12/2026) : Retour la rend ; une vidéo lancée la ferme
+        if (_pageActeur.value != null) {
+            if (forPlayback) fermerPageActeur(rouvrirFiche = false) else _pageActeurMasquee.value = false
+        }
         if (forPlayback) {
             _lastMediaDetailItemBeforePlayback = _selectedMediaDetail.value?.item
         } else {
@@ -4556,6 +4705,8 @@ class PlayerViewModel @Inject constructor(
             val fullDetail = fetchMediaDetailInternal(item)
             _selectedMediaDetail.value = fullDetail
             _mediaDetailCache[item.id] = fullDetail
+            // Visages de TheMovieDB pas encore demandés pour cette fiche (serveur complet) : à part (10/12/2026)
+            if (!fullDetail.visagesCherches && fullDetail.visages.none { it.id != null }) chargerVisages(item)
         }
     }
 
@@ -4932,9 +5083,11 @@ class PlayerViewModel @Inject constructor(
         // TMDB FALLBACK & ENRICHMENT (Fetch missing details like Cast/Director)
         // Numéro TheMovieDB : celui de l'élément, sinon celui qu'un serveur Enigma donne pour ses films (23/11/2026)
         val tmdbIdFiche = item.tmdbId?.takeIf { it.isNotBlank() && it != "0" } ?: tmdbFilmsEnigma[item.id]
+        var visagesCherches = false
         if (detail.plot.isNullOrBlank() || detail.plot == "N/A" ||
             detail.cast.isNullOrBlank() || detail.director.isNullOrBlank() ||
             (tmdbIdFiche != null && isSeries)) {
+            visagesCherches = true
             val tmdbRes = when {
                 tmdbIdFiche != null -> {
                     if (isSeries) tmdbRepository.getTvDetails(tmdbIdFiche)
@@ -4963,13 +5116,53 @@ class PlayerViewModel @Inject constructor(
                         releaseDate = if (detail.releaseDate.isNullOrBlank() || detail.releaseDate == "N/A") (it.releaseDate ?: it.firstAirDate) else detail.releaseDate,
                         genre = if (detail.genre.isNullOrBlank()) "VOD" else detail.genre,
                         cast = actors ?: detail.cast,
-                        director = director ?: detail.director
+                        director = director ?: detail.director,
+                        visages = be.sebo.besoplayer.util.RechercheActeur.visagesTmdb(it.credits, it.createdBy).ifEmpty { detail.visages }
                     )
                 }
             }
         }
 
-        return detail.copy(isSeasonsLoading = episodesEnigmaAVenir)
+        // Visages du casting (10/12/2026) : sans ceux de TheMovieDB, les noms donnés par le serveur, sans photo
+        if (detail.visages.none { it.id != null }) {
+            detail = detail.copy(visages = be.sebo.besoplayer.util.RechercheActeur.visagesTexte(detail.cast, detail.director))
+        }
+
+        return detail.copy(isSeasonsLoading = episodesEnigmaAVenir, visagesCherches = visagesCherches || detail.visagesCherches)
+    }
+
+    private var visagesJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * Visages de TheMovieDB pour une fiche dont le serveur a déjà donné résumé, acteurs et réalisateur (10/12/2026) :
+     * la fiche ne les demandait pas. Demandés à part, une fois la fiche affichée, pour ne pas la retarder ; ils
+     * remplacent les noms sans photo quand ils arrivent. Rien pour une vidéo du téléphone (rien de plus n'en part).
+     */
+    private fun chargerVisages(item: PlaylistItem) {
+        val local = item.id.startsWith("local_") || item.url.startsWith("content://") || item.url.startsWith("file://") || item.url.startsWith("/")
+        if (local || item.url.startsWith("tmdb://")) return
+        visagesJob?.cancel()
+        visagesJob = viewModelScope.launch(Dispatchers.IO) {
+            val estSerie = be.sebo.besoplayer.util.InfosFiche.estSerie(item)
+            val numero = item.tmdbId?.trim()?.removeSuffix(".0")?.takeIf { it.isNotBlank() && it != "0" } ?: tmdbFilmsEnigma[item.id]
+            val res = when {
+                numero != null ->
+                    if (estSerie) tmdbRepository.getTvDetails(numero)
+                    else if (isMovieItem(item)) tmdbRepository.getMovieDetails(numero)
+                    else tmdbRepository.getTvDetails(numero)
+                else -> {
+                    val serie = estSerie || isEpisode(item)
+                    val titre = if (serie && !item.seriesTitle.isNullOrBlank()) item.seriesTitle!! else cleanTitle(item.title)
+                    tmdbRepository.chercherFiche(RechercheTmdb.requete(titre), serie = serie)
+                }
+            }
+            val tmdb = res.getOrNull() ?: return@launch
+            val visages = be.sebo.besoplayer.util.RechercheActeur.visagesTmdb(tmdb.credits, tmdb.createdBy)
+            if (visages.isEmpty()) return@launch
+            _selectedMediaDetail.update { d -> if (d != null && d.item.id == item.id) d.copy(visages = visages, visagesCherches = true) else d }
+            _mediaDetailCache[item.id]?.let { d -> _mediaDetailCache[item.id] = d.copy(visages = visages, visagesCherches = true) }
+            Log.w("Acteurs", "Visages de la fiche : ${visages.size} (${item.title})")
+        }
     }
 
     private fun startPlayback(item: PlaylistItem, startPositionMs: Long = 0, isRetry: Boolean = false, forceFullscreen: Boolean = false) {
@@ -6550,6 +6743,7 @@ class PlayerViewModel @Inject constructor(
      * en pause derrière les menus, radio qui continue). Avant, la touche Accueil d'Android, refusée par le système.
      */
     fun accueilDepuisTelecommande() {
+        fermerPageActeur(rouvrirFiche = false)
         if (_isGlobalSearchOpen.value) closeGlobalSearch()
         if (_selectedMediaDetail.value != null) dismissMediaDetail(forPlayback = false)
         val enCours = _currentChannel.value
@@ -6611,6 +6805,7 @@ class PlayerViewModel @Inject constructor(
     /** La vidéo en pause reprend (touche lecture, téléphone, fiche) : fiche, recherche et menus s'effacent devant elle. */
     private fun quitterMenusPourLaVideo() {
         val fiche = ficheVideoEnPause
+        fermerPageActeur(rouvrirFiche = false)
         if (_isGlobalSearchOpen.value) closeGlobalSearch()
         if (_selectedMediaDetail.value != null) dismissMediaDetail(forPlayback = false)
         ficheVideoEnPause = fiche
@@ -8735,7 +8930,11 @@ data class MediaDetail(
     val releaseDate: String? = null,
     val seasons: List<PlaylistItem> = emptyList(),
     val episodes: Map<String, List<PlaylistItem>> = emptyMap(), // Season ID -> Episodes
-    val isSeasonsLoading: Boolean = false
+    val isSeasonsLoading: Boolean = false,
+    // Visages du casting (10/12/2026, util/RechercheActeur) : ceux de TheMovieDB (numéro, photo, rôle), sinon les noms
+    // donnés par le serveur. [visagesCherches] : TheMovieDB a déjà été interrogé pour cette fiche.
+    val visages: List<be.sebo.besoplayer.util.RechercheActeur.Visage> = emptyList(),
+    val visagesCherches: Boolean = false
 )
 
 data class PlayerAppInfo(

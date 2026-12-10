@@ -229,20 +229,24 @@ interface PlaylistItemDao {
     @Query("SELECT COUNT(*) FROM playlist_items WHERE accountId = :accountId AND categoryType = :categoryType")
     suspend fun countByAccountAndType(accountId: Long, categoryType: String): Int
 
-    // Comptage pour la boîte noire : titres de chaque compte et de chaque type, et combien ont un numéro TheMovieDB
+    // Comptage pour la boîte noire : titres de chaque compte et de chaque type, combien ont un numéro TheMovieDB, et
+    // combien ont des acteurs donnés par le serveur (10/12/2026 : mesure qui décide si un index des acteurs vaut un
+    // changement de la base, util/RechercheActeur). « cast » est un mot de SQL : entre accents graves.
     @Query("""
         SELECT accountId, categoryType, COUNT(*) AS total,
-        SUM(CASE WHEN tmdbId IS NOT NULL AND tmdbId != '' AND tmdbId != '0' AND tmdbId != '0.0' THEN 1 ELSE 0 END) AS avecNumero
+        SUM(CASE WHEN tmdbId IS NOT NULL AND tmdbId != '' AND tmdbId != '0' AND tmdbId != '0.0' THEN 1 ELSE 0 END) AS avecNumero,
+        SUM(CASE WHEN `cast` IS NOT NULL AND TRIM(`cast`) != '' AND `cast` != 'N/A' THEN 1 ELSE 0 END) AS avecActeurs
         FROM playlist_items
         GROUP BY accountId, categoryType
     """)
     suspend fun comptageNumeros(): List<ComptageIndex>
 }
 
-/** Une ligne du comptage de l'index : un compte, un type, ses titres et ceux qui ont un numéro TheMovieDB. */
+/** Une ligne du comptage de l'index : un compte, un type, ses titres, ceux qui ont un numéro TheMovieDB et des acteurs. */
 data class ComptageIndex(
     val accountId: Long?,
     val categoryType: String,
     val total: Int,
-    val avecNumero: Int
+    val avecNumero: Int,
+    val avecActeurs: Int
 )

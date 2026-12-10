@@ -211,6 +211,80 @@ class PlaylistSearchRepository @Inject constructor(
         }
     }
 
+    /** Titres des comptes trouvés pour une filmographie : chaque paire (œuvre, titre), et comment ils ont été trouvés. */
+    data class TitresActeur(
+        val paires: List<Pair<be.sebo.besoplayer.util.RechercheActeur.Oeuvre, PlaylistItem>>,
+        val parNumero: Int,
+        val parTitre: Int
+    )
+
+    /**
+     * Les œuvres d'une filmographie présentes dans les comptes (10/12/2026, util/RechercheActeur) : par leur numéro
+     * TheMovieDB d'abord, puis par leur titre français ou d'origine dans l'index plein texte, pour les comptes qui ne
+     * numérotent pas leurs titres. [nature] dit si un titre de l'index est une série (vrai), un film (faux) ou ni l'un
+     * ni l'autre (null) ; un numéro de film ne se cherche que dans les films, celui d'une série dans les séries.
+     * Aucune liste complète n'est chargée.
+     */
+    suspend fun titresDesOeuvres(
+        oeuvres: List<be.sebo.besoplayer.util.RechercheActeur.Oeuvre>,
+        accountIds: List<Long>,
+        nature: (String, PlaylistItem) -> Boolean?
+    ): TitresActeur {
+        if (oeuvres.isEmpty() || accountIds.isEmpty()) return TitresActeur(emptyList(), 0, 0)
+        return withContext(Dispatchers.IO) {
+            val paires = ArrayList<Pair<be.sebo.besoplayer.util.RechercheActeur.Oeuvre, PlaylistItem>>()
+            val vus = HashSet<String>()
+            var parNumero = 0
+            try {
+                // 1. Par numéro TheMovieDB
+                for (serie in listOf(false, true)) {
+                    val parId = oeuvres.filter { it.serie == serie }.associateBy { it.tmdbId.toString() }
+                    if (parId.isEmpty()) continue
+                    val types = be.sebo.besoplayer.util.RechercheComptes.typesIndex(if (serie) "series" else "vod")
+                    val numeros = be.sebo.besoplayer.util.RechercheComptes.numerosPourIndex(parId.keys.toList())
+                    for (paquet in numeros.chunked(400)) {
+                        for (e in playlistItemDao.parNumerosTmdb(paquet, accountIds, types, 2000)) {
+                            val item = e.toPlaylistItem()
+                            if (nature(e.categoryType, item) != serie) continue
+                            val o = parId[e.tmdbId.orEmpty().trim().removeSuffix(".0")] ?: continue
+                            if (vus.add(e.id)) {
+                                paires.add(o to item)
+                                parNumero++
+                            }
+                        }
+                    }
+                }
+                // 2. Par le titre, dans l'index plein texte
+                val index = be.sebo.besoplayer.util.RechercheActeur.indexDesTitres(oeuvres)
+                val types = (be.sebo.besoplayer.util.RechercheComptes.typesIndex("vod") +
+                    be.sebo.besoplayer.util.RechercheComptes.typesIndex("series")).distinct()
+                for (question in be.sebo.besoplayer.util.RechercheActeur.questionsFts(oeuvres)) {
+                    val entites = try {
+                        playlistItemDao.searchFtsComptes(question, accountIds, types, 500)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Question plein texte refusée (${question.take(60)}) : ${e.javaClass.simpleName}")
+                        continue
+                    }
+                    for (e in entites) {
+                        if (e.id in vus) continue
+                        val item = e.toPlaylistItem()
+                        val serie = nature(e.categoryType, item) ?: continue
+                        val o = be.sebo.besoplayer.util.RechercheActeur.oeuvreDuTitre(item, serie, index) ?: continue
+                        vus.add(e.id)
+                        paires.add(o to item)
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Erreur de recherche des titres d'une filmographie", e)
+            }
+            TitresActeur(paires, parNumero, paires.size - parNumero)
+        }
+    }
+
     /**
      * Le titre d'un dossier épinglé de l'accueil (07/12/2026) : par son numéro, rangé sous le même compte quand on le
      * connaît ; sinon par son nom (avec ou sans « [compte] » devant) dans ce compte, puis dans tous les comptes.

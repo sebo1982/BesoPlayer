@@ -83,6 +83,15 @@
          Bannière (accueil des télés Android TV et Google TV) : banner_tv, 16:9, logo + nom, 160x90 à 640x360
          selon la densité (règles Google : texte dans l'image, logo entier dans la zone sûre). Avant le 22/11/2026,
          la télé recevait le logo carré, mal adapté à sa case rectangulaire. -->
+    <!-- Dictée de la recherche générale (10/12/2026) : depuis Android 11, une appli ne voit un service de dictée que
+         s'il est déclaré ici ; sans cela, le micro ne s'affichait pas sur le téléphone. Télé (Android 9) : inutile
+         mais sans effet. Vu le 10/12 : recherche Google sur la Bravia, services vocaux de Google sur le S25. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+    </queries>
+
     <application
         android:name=".VideoStreamerApp"
         android:allowBackup="true"

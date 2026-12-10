@@ -166,6 +166,11 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
     val isDetailsExpanded by viewModel.isDetailsExpanded.collectAsStateWithLifecycle()
     val isGlobalSearchOpen by viewModel.isGlobalSearchOpen.collectAsStateWithLifecycle()
     val selectedMediaDetail by viewModel.selectedMediaDetail.collectAsStateWithLifecycle()
+    // Page d'un acteur (10/12/2026, util/RechercheActeur) : par-dessus tout ; cachée sous une fiche ouverte depuis elle
+    val pageActeur by viewModel.pageActeur.collectAsStateWithLifecycle()
+    val pageActeurMasquee by viewModel.pageActeurMasquee.collectAsStateWithLifecycle()
+    val retourActeur by viewModel.retourActeur.collectAsStateWithLifecycle()
+    val acteurVisible = pageActeur != null && (!pageActeurMasquee || selectedMediaDetail == null)
     val detailPlaylist by viewModel.detailPlaylist.collectAsStateWithLifecycle()
     val detailCurrentIndex by viewModel.detailCurrentIndex.collectAsStateWithLifecycle()
     val playbackProgressMap by viewModel.playbackProgressMap.collectAsStateWithLifecycle()
@@ -287,7 +292,8 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
     var fenetreDeLaListe by remember { mutableStateOf(false) }
     val fenetreOuverte = fenetreDeLaListe || itemWithOptions != null || showAddRadioDialog || radioToEdit != null ||
         groupToDelete != null || itemToDownload != null || pendingLockedItem != null || resumeRequest != null ||
-        showBesoLinkDialog || showExitDialog || showProfileSelectionOverlay || selectedMediaDetail != null || isGlobalSearchOpen
+        showBesoLinkDialog || showExitDialog || showProfileSelectionOverlay || selectedMediaDetail != null || isGlobalSearchOpen ||
+        pageActeur != null
 
     LaunchedEffect(lastInteraction, isMenuVisible, isMenuContentVisible, listeDiscrete, fenetreOuverte, isImeActive, playerState) {
         if (!isMenuVisible || !isMenuContentVisible || !listeDiscrete || fenetreOuverte || isImeActive ||
@@ -708,7 +714,7 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
             Box(modifier = Modifier
                 .fillMaxSize()
                 .padding(top = topPadding, start = 16.dp, end = 16.dp, bottom = 16.dp)
-                .focusProperties { canFocus = !isGlobalSearchOpen && selectedMediaDetail == null }
+                .focusProperties { canFocus = !isGlobalSearchOpen && selectedMediaDetail == null && pageActeur == null }
             ) {
                 if (isMenuContentVisible) {
                     when (currentScreen) {
@@ -1034,12 +1040,15 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                     onSelectItemDetail = { item, list ->
                         viewModel.closeGlobalSearch()
                         viewModel.showMediaDetail(item, list)
-                    }
+                    },
+                    recouverte = acteurVisible || selectedMediaDetail != null
                 )
             }
 
             selectedMediaDetail?.let { detail ->
                 MediaDetailOverlay(
+                    recouverte = acteurVisible,
+                    onVisage = { viewModel.ouvrirVisage(it) },
                     items = detailPlaylist, initialIndex = detailCurrentIndex, currentDetail = detail, playbackProgressMap = playbackProgressMap,
                     getUniversalId = { viewModel.getUniversalId(it) }, isDetailsExpanded = isDetailsExpanded, onToggleDetailsExpanded = { viewModel.toggleDetailsExpanded() },
                     onItemChange = { viewModel.switchDetailItem(it) }, showSearchButton = currentScreen == Screen.HOME,
@@ -1049,6 +1058,18 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                     onDownload = { viewModel.downloadItem(it) },
                     onMarquerVu = { titres, vu, libelle, nomSerie -> viewModel.marquerVu(titres, vu, libelle, nomSerie) },
                     onClose = { viewModel.dismissMediaDetail(forPlayback = false) }
+                )
+            }
+
+            // Page d'un acteur ou d'un réalisateur (10/12/2026, util/RechercheActeur), par-dessus la recherche et la fiche
+            pageActeur?.takeIf { acteurVisible }?.let { page ->
+                be.sebo.besoplayer.ui.components.PageActeurOverlay(
+                    page = page,
+                    estTele = false,
+                    retourVers = retourActeur,
+                    onFermer = { viewModel.fermerPageActeur() },
+                    onTitre = { choisi, rangee -> viewModel.ouvrirTitreActeur(choisi.item, rangee.map { it.item }) },
+                    onAbsente = { oeuvre, rangee -> viewModel.ouvrirAbsenteActeur(oeuvre, rangee) }
                 )
             }
 

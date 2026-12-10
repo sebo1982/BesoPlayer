@@ -69,6 +69,10 @@ fun MediaDetailOverlay(
     onDownload: (PlaylistItem) -> Unit = {},
     // Appui long sur un épisode ou une saison : vu / non vu (titres, vu, libellé de l'ensemble, nom de la série), 01/12/2026
     onMarquerVu: (List<PlaylistItem>, Boolean, String?, String?) -> Unit = { _, _, _, _ -> },
+    // Recherche par acteur (10/12/2026, util/RechercheActeur) : un visage ouvre la page de la personne ; [recouverte] :
+    // cette page est par-dessus la fiche, qui ne prend plus le curseur
+    recouverte: Boolean = false,
+    onVisage: (be.sebo.besoplayer.util.RechercheActeur.Visage) -> Unit = {},
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -84,10 +88,24 @@ fun MediaDetailOverlay(
         onItemChange(pagerState.currentPage)
     }
 
+    // Ce que la rangée des visages reçoit (10/12/2026) ; le glissement de la télé est lu ici, avant que la fiche
+    // impose le sien à sa liste
+    val surVisage by rememberUpdatedState(onVisage)
+    val specRangees = androidx.compose.foundation.gestures.LocalBringIntoViewSpec.current
+    val visagesFiche = remember(recouverte, specRangees) { VisagesFiche({ surVisage(it) }, recouverte, specRangees) }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.85f))
+            // Page d'un acteur par-dessus (10/12/2026) : aucune demande de curseur n'entre dans la fiche
+            .focusProperties {
+                if (recouverte) {
+                    canFocus = false
+                    onEnter = { cancelFocusChange() }
+                }
+            }
+            .focusGroup()
             .onKeyEvent { event ->
                 if (isTv && event.type == KeyEventType.KeyUp) {
                     when (event.key) {
@@ -111,7 +129,8 @@ fun MediaDetailOverlay(
         contentAlignment = Alignment.Center
     ) {
         val topPadding = if (isTv) 0.dp else if (isLandscape) 56.dp else 80.dp
-        
+
+        CompositionLocalProvider(LocalVisagesFiche provides visagesFiche) {
         HorizontalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize().padding(top = topPadding),
@@ -155,6 +174,7 @@ fun MediaDetailOverlay(
                 }
             }
         }
+        } // CompositionLocalProvider des visages
     }
 }
 
@@ -978,26 +998,31 @@ private fun TvExpandableInfoSection(
     isExpanded: Boolean,
     onToggle: () -> Unit
 ) {
-    val hasExtraInfo = !detail.director.isNullOrBlank() || !detail.cast.isNullOrBlank()
+    val hasExtraInfo = !detail.director.isNullOrBlank() || !detail.cast.isNullOrBlank() || detail.visages.isNotEmpty()
     var isFocused by remember { mutableStateOf(false) }
-    
+
     if (hasExtraInfo) {
+        // L'en-tête seul prend le curseur (10/12/2026) : avant, tout le cadre devenait blanc sous le curseur, y compris
+        // le texte déplié, resté blanc (illisible). Le contenu déplié est maintenant à côté, et ses visages prennent
+        // le curseur chacun leur tour.
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .onFocusChanged { isFocused = it.isFocused }
-                .clickable { onToggle() }
-                .background(
-                    if (isFocused) CurseurTv.fond // Sous le curseur : fond blanc, texte noir (08/12/2026, CurseurTv)
-                    else Color.White.copy(alpha = 0.05f), 
-                    RoundedCornerShape(12.dp)
-                )
-                .padding(12.dp)
+                .background(Color.White.copy(alpha = 0.05f), RoundedCornerShape(12.dp))
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { isFocused = it.isFocused }
+                    .clickable { onToggle() }
+                    .background(
+                        if (isFocused) CurseurTv.fond // Sous le curseur : fond blanc, texte noir (08/12/2026, CurseurTv)
+                        else Color.Transparent,
+                        RoundedCornerShape(12.dp)
+                    )
+                    .padding(12.dp)
             ) {
                 Text(
                     text = if (isExpanded) "MOINS D'INFOS" else "PLUS D'INFOS (CASTING...)",
@@ -1018,16 +1043,22 @@ private fun TvExpandableInfoSection(
                 enter = androidx.compose.animation.expandVertically() + androidx.compose.animation.fadeIn(),
                 exit = androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut()
             ) {
-                Column(modifier = Modifier.padding(top = 16.dp)) {
-                    if (!detail.director.isNullOrBlank()) {
-                        Text("Réalisateur", color = Color.Gray, style = MaterialTheme.typography.labelMedium)
-                        Text(detail.director, color = Color.White, style = MaterialTheme.typography.bodyLarge)
-                        Spacer(Modifier.height(12.dp))
-                    }
+                Column(modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp)) {
+                    if (detail.visages.isNotEmpty() && LocalVisagesFiche.current != null) {
+                        // Visages : OK ouvre les films et séries de la personne dans les comptes (util/RechercheActeur)
+                        Text("Réalisation et casting", color = Color.Gray, style = MaterialTheme.typography.labelMedium)
+                        RangeeVisages(detail.visages, estTele = true)
+                    } else {
+                        if (!detail.director.isNullOrBlank()) {
+                            Text("Réalisateur", color = Color.Gray, style = MaterialTheme.typography.labelMedium)
+                            Text(detail.director, color = Color.White, style = MaterialTheme.typography.bodyLarge)
+                            Spacer(Modifier.height(12.dp))
+                        }
 
-                    if (!detail.cast.isNullOrBlank()) {
-                        Text("Casting", color = Color.Gray, style = MaterialTheme.typography.labelMedium)
-                        Text(detail.cast, color = Color.White, style = MaterialTheme.typography.bodyLarge)
+                        if (!detail.cast.isNullOrBlank()) {
+                            Text("Casting", color = Color.Gray, style = MaterialTheme.typography.labelMedium)
+                            Text(detail.cast, color = Color.White, style = MaterialTheme.typography.bodyLarge)
+                        }
                     }
                 }
             }
@@ -1589,8 +1620,8 @@ private fun ExpandableInfoSection(
     isExpanded: Boolean,
     onToggle: () -> Unit
 ) {
-    val hasExtraInfo = !detail.director.isNullOrBlank() || !detail.cast.isNullOrBlank()
-    
+    val hasExtraInfo = !detail.director.isNullOrBlank() || !detail.cast.isNullOrBlank() || detail.visages.isNotEmpty()
+
     if (hasExtraInfo) {
         Column(
             modifier = Modifier
@@ -1624,15 +1655,21 @@ private fun ExpandableInfoSection(
                 exit = androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut()
             ) {
                 Column(modifier = Modifier.padding(top = 12.dp)) {
-                    if (!detail.director.isNullOrBlank()) {
-                        Text("Réalisateur", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
-                        Text(detail.director, color = Color.White, style = MaterialTheme.typography.bodySmall)
-                        Spacer(Modifier.height(8.dp))
-                    }
+                    if (detail.visages.isNotEmpty() && LocalVisagesFiche.current != null) {
+                        // Visages (10/12/2026, util/RechercheActeur) : un toucher ouvre les films et séries de la personne
+                        Text("Réalisation et casting", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                        RangeeVisages(detail.visages, estTele = false)
+                    } else {
+                        if (!detail.director.isNullOrBlank()) {
+                            Text("Réalisateur", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                            Text(detail.director, color = Color.White, style = MaterialTheme.typography.bodySmall)
+                            Spacer(Modifier.height(8.dp))
+                        }
 
-                    if (!detail.cast.isNullOrBlank()) {
-                        Text("Casting", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
-                        Text(detail.cast, color = Color.White, style = MaterialTheme.typography.bodySmall)
+                        if (!detail.cast.isNullOrBlank()) {
+                            Text("Casting", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                            Text(detail.cast, color = Color.White, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
             }

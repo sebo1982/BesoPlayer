@@ -1,6 +1,14 @@
 package be.sebo.besoplayer.ui.components
 
+import android.content.Intent
+import android.speech.RecognizerIntent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.platform.LocalContext
+import be.sebo.besoplayer.util.DeviceUtils
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -58,6 +66,8 @@ enum class GlobalSearchCategoryFilter(val label: String) {
     CHANNELS("Chaînes"),
     MOVIES("Films"),
     SERIES("Séries"),
+    // Acteurs et réalisateurs (10/12/2026, util/RechercheActeur)
+    ACTORS("Acteurs"),
     EPG("Guide TV")
 }
 
@@ -69,10 +79,44 @@ fun GlobalSearchOverlay(
     onClose: () -> Unit,
     onPlayItem: (PlaylistItem) -> Unit,
     onSelectItemDetail: (PlaylistItem, List<PlaylistItem>) -> Unit = { _, _ -> },
+    // Page d'un acteur ou fiche par-dessus (10/12/2026) : la recherche reste ouverte dessous, sans curseur ni Retour
+    recouverte: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    BackHandler {
+    BackHandler(enabled = !recouverte) {
         onClose()
+    }
+
+    // Dictée (10/12/2026) : le micro de la télécommande sur la télé (recherche Google de la Bravia, vue le 10/12),
+    // les services vocaux de Google sur le téléphone. Bouton seulement si l'appareil sait dicter pour une appli.
+    val context = LocalContext.current
+    val estTele = remember { DeviceUtils.isTv(context) }
+    val dicteePossible = remember {
+        runCatching {
+            context.packageManager.queryIntentActivities(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), 0).isNotEmpty()
+        }.getOrDefault(false)
+    }
+    val lanceurDictee = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { resultat ->
+        val dit = resultat.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+        if (!dit.isNullOrEmpty()) {
+            android.util.Log.w("Recherche", "Dictée : « $dit »")
+            viewModel.setGlobalSearchQuery(dit)
+            viewModel.addToSearchHistory(dit)
+        }
+    }
+    fun lancerDictee() {
+        val demande = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Un titre, une chaîne, un acteur…")
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        try {
+            lanceurDictee.launch(demande)
+        } catch (e: Exception) {
+            android.util.Log.w("Recherche", "Dictée impossible : ${e.javaClass.simpleName}")
+            viewModel.signalerRecherche("La dictée n'est pas disponible sur cet appareil")
+        }
     }
 
     val query by viewModel.globalSearchQuery.collectAsStateWithLifecycle()
@@ -96,10 +140,30 @@ fun GlobalSearchOverlay(
     val moviesSectionFocusRequester = remember { FocusRequester() }
     val seriesSectionFocusRequester = remember { FocusRequester() }
     val epgSectionFocusRequester = remember { FocusRequester() }
+    // Acteurs (10/12/2026) : la carte « Avec … » dans « Tous », la rangée des personnes dans « Acteurs »
+    val acteursSectionFocusRequester = remember { FocusRequester() }
+    val micFocusRequester = remember { FocusRequester() }
+    // Personne dont la page a été ouverte : le curseur y revient quand la page se ferme
+    var personneOuverte by remember { mutableStateOf<Int?>(null) }
+    val retourPersonneFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(recouverte) {
+        if (!recouverte && personneOuverte != null) {
+            kotlinx.coroutines.delay(150)
+            try { retourPersonneFocusRequester.requestFocus() } catch (_: Exception) {}
+        }
+    }
+    fun ouvrirPersonne(p: be.sebo.besoplayer.util.RechercheActeur.Personne) {
+        personneOuverte = p.id
+        viewModel.ouvrirActeur(p)
+    }
 
     val activeSearchSections = remember(searchResults, selectedFilter) {
         val list = mutableListOf<FocusRequester>()
-        
+
+        val showActeurs = (selectedFilter == GlobalSearchCategoryFilter.ALL && searchResults.personneEnTete != null) ||
+            (selectedFilter == GlobalSearchCategoryFilter.ACTORS && searchResults.personnes.isNotEmpty())
+        if (showActeurs) list.add(acteursSectionFocusRequester)
+
         val showChannels = (selectedFilter == GlobalSearchCategoryFilter.ALL || selectedFilter == GlobalSearchCategoryFilter.CHANNELS) && searchResults.channels.isNotEmpty()
         if (showChannels) list.add(channelsSectionFocusRequester)
 
@@ -145,8 +209,15 @@ fun GlobalSearchOverlay(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .zIndex(9999f)
+            // Recouverte (10/12/2026) : dessinée sous la fiche ou la page de l'acteur, et fermée au curseur
+            .zIndex(if (recouverte) 0f else 9999f)
             .background(Color(0xFF0F0F14))
+            .focusProperties {
+                if (recouverte) {
+                    canFocus = false
+                    onEnter = { cancelFocusChange() }
+                }
+            }
             .focusGroup()
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -214,7 +285,8 @@ fun GlobalSearchOverlay(
                                     }
                                     Key.DirectionRight -> {
                                         try {
-                                            closeButtonFocusRequester.requestFocus()
+                                            if (dicteePossible) micFocusRequester.requestFocus()
+                                            else closeButtonFocusRequester.requestFocus()
                                             true
                                         } catch (_: Exception) { false }
                                     }
@@ -223,6 +295,37 @@ fun GlobalSearchOverlay(
                             } else false
                         }
                 )
+
+                // Micro (10/12/2026) : un titre, une chaîne ou un acteur dicté, plutôt que tapé aux flèches
+                if (dicteePossible) {
+                    Spacer(Modifier.width(12.dp))
+                    ScaledIconButton(
+                        onClick = { lancerDictee() },
+                        modifier = Modifier
+                            .focusRequester(micFocusRequester)
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (keyEvent.type == KeyEventType.KeyDown) {
+                                    when (keyEvent.key) {
+                                        Key.DirectionLeft -> {
+                                            try { searchFocusRequester.requestFocus(); true } catch (_: Exception) { false }
+                                        }
+                                        Key.DirectionRight -> {
+                                            try { closeButtonFocusRequester.requestFocus(); true } catch (_: Exception) { false }
+                                        }
+                                        Key.DirectionDown -> {
+                                            if (query.isNotBlank()) {
+                                                try { tabsFocusRequester.requestFocus(); true } catch (_: Exception) { false }
+                                            } else false
+                                        }
+                                        else -> false
+                                    }
+                                } else false
+                            }
+                            .background(Color.White.copy(alpha = 0.1f), RoundedCornerShape(8.dp))
+                    ) {
+                        Icon(Icons.Default.Mic, contentDescription = "Dicter", tint = Color.White)
+                    }
+                }
 
                 Spacer(Modifier.width(12.dp))
 
@@ -236,7 +339,8 @@ fun GlobalSearchOverlay(
                                 when (keyEvent.key) {
                                     Key.DirectionLeft -> {
                                         try {
-                                            searchFocusRequester.requestFocus()
+                                            if (dicteePossible) micFocusRequester.requestFocus()
+                                            else searchFocusRequester.requestFocus()
                                             true
                                         } catch (_: Exception) { false }
                                     }
@@ -330,6 +434,7 @@ fun GlobalSearchOverlay(
                             GlobalSearchCategoryFilter.CHANNELS -> searchResults.channels.size
                             GlobalSearchCategoryFilter.MOVIES -> searchResults.movies.size
                             GlobalSearchCategoryFilter.SERIES -> searchResults.series.size
+                            GlobalSearchCategoryFilter.ACTORS -> searchResults.personnes.size
                             GlobalSearchCategoryFilter.EPG -> searchResults.epgPrograms.size
                         }
                         var isTabFocused by remember { mutableStateOf(false) }
@@ -413,6 +518,63 @@ fun GlobalSearchOverlay(
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                     contentPadding = PaddingValues(vertical = 12.dp)
                 ) {
+                    // 0. ACTEURS ET RÉALISATEURS (10/12/2026, util/RechercheActeur) : dans « Tous », la carte « Avec … » de
+                    // la personne que la recherche désigne clairement ; dans « Acteurs », toutes les personnes du nom
+                    val toucheActeurs = Modifier.onPreviewKeyEvent { keyEvent ->
+                        if (keyEvent.type == KeyEventType.KeyDown) {
+                            when (keyEvent.key) {
+                                Key.DirectionDown -> {
+                                    val next = getNextSearchSectionRequester(acteursSectionFocusRequester)
+                                    if (next != FocusRequester.Default) {
+                                        try { next.requestFocus(); true } catch (_: Exception) { false }
+                                    } else false
+                                }
+                                Key.DirectionUp -> {
+                                    try { tabsFocusRequester.requestFocus(); true } catch (_: Exception) { false }
+                                }
+                                else -> false
+                            }
+                        } else false
+                    }
+                    val enTete = searchResults.personneEnTete
+                    if (selectedFilter == GlobalSearchCategoryFilter.ALL && enTete != null) {
+                        item {
+                            GlobalSearchSection(title = "🎭 Acteur ou réalisateur") {
+                                CarteAvecPersonne(
+                                    personne = enTete,
+                                    estTele = estTele,
+                                    onClick = { ouvrirPersonne(enTete) },
+                                    modifier = toucheActeurs
+                                        .focusRequester(acteursSectionFocusRequester)
+                                        .then(if (enTete.id == personneOuverte) Modifier.focusRequester(retourPersonneFocusRequester) else Modifier)
+                                )
+                            }
+                        }
+                    }
+                    if (selectedFilter == GlobalSearchCategoryFilter.ACTORS && searchResults.personnes.isNotEmpty()) {
+                        item {
+                            GlobalSearchSection(
+                                title = "🎭 Acteurs et réalisateurs (${searchResults.personnes.size})"
+                            ) {
+                                LazyRow(
+                                    modifier = Modifier.focusGroup().then(toucheActeurs),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    itemsIndexed(searchResults.personnes, key = { _, p -> p.id }) { index, personne ->
+                                        CartePersonne(
+                                            personne = personne,
+                                            estTele = estTele,
+                                            onClick = { ouvrirPersonne(personne) },
+                                            modifier = Modifier
+                                                .then(if (index == 0) Modifier.focusRequester(acteursSectionFocusRequester) else Modifier)
+                                                .then(if (personne.id == personneOuverte) Modifier.focusRequester(retourPersonneFocusRequester) else Modifier)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // 1. SECTION CHAÎNES
                     if ((selectedFilter == GlobalSearchCategoryFilter.ALL || selectedFilter == GlobalSearchCategoryFilter.CHANNELS)
                         && searchResults.channels.isNotEmpty()
@@ -434,7 +596,9 @@ fun GlobalSearchOverlay(
                                                         } else false
                                                     }
                                                     Key.DirectionUp -> {
-                                                        try { tabsFocusRequester.requestFocus(); true } catch (_: Exception) { false }
+                                                        // La carte de l'acteur au-dessus, sinon les onglets (10/12/2026)
+                                                        val prev = getPrevSearchSectionRequester(channelsSectionFocusRequester)
+                                                        try { prev.requestFocus(); true } catch (_: Exception) { false }
                                                     }
                                                     else -> false
                                                 }

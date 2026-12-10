@@ -68,6 +68,22 @@ interface TmdbApiService {
         @Query("language") language: String = "fr-FR",
         @Query("append_to_response") appendToResponse: String = "credits"
     ): be.sebo.besoplayer.data.model.TmdbItem
+
+    // Recherche par acteur (10/12/2026, util/RechercheActeur) : les personnes d'un nom, puis la filmographie de l'une
+    @GET("search/person")
+    suspend fun searchPerson(
+        @Query("api_key") apiKey: String,
+        @Query("query") query: String,
+        @Query("language") language: String = "fr-FR",
+        @Query("include_adult") includeAdult: Boolean = false
+    ): be.sebo.besoplayer.data.model.TmdbPersonnesReponse
+
+    @GET("person/{person_id}/combined_credits")
+    suspend fun getPersonCredits(
+        @retrofit2.http.Path("person_id") personId: Int,
+        @Query("api_key") apiKey: String,
+        @Query("language") language: String = "fr-FR"
+    ): be.sebo.besoplayer.data.model.TmdbCreditsPersonne
 }
 
 data class TmdbFindResponse(

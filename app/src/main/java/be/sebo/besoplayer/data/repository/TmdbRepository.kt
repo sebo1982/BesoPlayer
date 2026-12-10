@@ -102,6 +102,51 @@ class TmdbRepository @Inject constructor(
         }
     }
 
+    // ── Recherche par acteur (10/12/2026, util/RechercheActeur) : les 100 dernières recherches et filmographies restent
+    // en mémoire, comme les titres. Une erreur n'est pas gardée : la demande repartira la fois suivante.
+    private val memoPersonnes = object : LinkedHashMap<String, List<be.sebo.besoplayer.data.model.TmdbPersonne>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<be.sebo.besoplayer.data.model.TmdbPersonne>>?): Boolean = size > 100
+    }
+    private val memoFilmographies = object : LinkedHashMap<Int, be.sebo.besoplayer.data.model.TmdbCreditsPersonne>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, be.sebo.besoplayer.data.model.TmdbCreditsPersonne>?): Boolean = size > 100
+    }
+
+    /** Personnes dont le nom répond à [texte] (acteurs, réalisateurs…), dans l'ordre de TheMovieDB. Vide sans clé ou sans réseau. */
+    suspend fun chercherPersonnes(texte: String): List<be.sebo.besoplayer.data.model.TmdbPersonne> {
+        val t = texte.trim()
+        if (t.isEmpty()) return emptyList()
+        val cle = t.lowercase()
+        synchronized(memoPersonnes) { memoPersonnes[cle] }?.let { return it }
+        return try {
+            val key = tmdbSettings.apiKey.first() ?: return emptyList()
+            val personnes = tmdbApiService.searchPerson(key, t).results.orEmpty()
+            synchronized(memoPersonnes) { memoPersonnes[cle] = personnes }
+            personnes
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("TmdbRepository", "Recherche de personnes impossible : ${e.javaClass.simpleName}")
+            emptyList()
+        }
+    }
+
+    /** Filmographie complète d'une personne (rôles et postes techniques, films et séries). Null sans clé ou sans réseau. */
+    suspend fun filmographie(personneId: Int): be.sebo.besoplayer.data.model.TmdbCreditsPersonne? {
+        if (personneId <= 0) return null
+        synchronized(memoFilmographies) { memoFilmographies[personneId] }?.let { return it }
+        return try {
+            val key = tmdbSettings.apiKey.first() ?: return null
+            val credits = tmdbApiService.getPersonCredits(personneId, key)
+            synchronized(memoFilmographies) { memoFilmographies[personneId] = credits }
+            credits
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("TmdbRepository", "Filmographie impossible : ${e.javaClass.simpleName}")
+            null
+        }
+    }
+
     suspend fun searchMedia(query: String): Result<TmdbItem?> {
         return try {
             val key = tmdbSettings.apiKey.first() ?: return Result.failure(Exception("Clé API TMDB manquante"))

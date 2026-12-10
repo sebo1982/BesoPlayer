@@ -65,6 +65,12 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
     val isSplitMode by viewModel.isSplitMode.collectAsStateWithLifecycle()
     val selectedMediaDetail by viewModel.selectedMediaDetail.collectAsStateWithLifecycle()
     val isGlobalSearchOpen by viewModel.isGlobalSearchOpen.collectAsStateWithLifecycle()
+    // Page d'un acteur (10/12/2026, util/RechercheActeur) : par-dessus tout ; cachée sous une fiche ouverte depuis elle
+    val pageActeur by viewModel.pageActeur.collectAsStateWithLifecycle()
+    val pageActeurMasquee by viewModel.pageActeurMasquee.collectAsStateWithLifecycle()
+    val retourActeur by viewModel.retourActeur.collectAsStateWithLifecycle()
+    // Cachée seulement tant qu'une fiche la recouvre : sans fiche, elle se montre (jamais d'écran bloqué sans rien)
+    val acteurVisible = pageActeur != null && (!pageActeurMasquee || selectedMediaDetail == null)
     val isDetailsExpanded by viewModel.isDetailsExpanded.collectAsStateWithLifecycle()
     val detailPlaylist by viewModel.detailPlaylist.collectAsStateWithLifecycle()
     val detailCurrentIndex by viewModel.detailCurrentIndex.collectAsStateWithLifecycle()
@@ -161,7 +167,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
     // l'élément qui l'avait disparaît (fiche refermée par une vidéo envoyée du téléphone, barre de lecture masquée),
     // Compose ne le donne à personne et le premier appui de la télécommande se perdait (21/11/2026).
     // Les boutons « Passer le générique » et « Épisode suivant » le reprennent ensuite, 500 ms plus tard.
-    val pleinEcranLibre = !isMenuVisible && currentChannel != null && selectedMediaDetail == null && !isGlobalSearchOpen
+    val pleinEcranLibre = !isMenuVisible && currentChannel != null && selectedMediaDetail == null && !isGlobalSearchOpen && pageActeur == null
     LaunchedEffect(pleinEcranLibre) {
         if (pleinEcranLibre) {
             delay(100)
@@ -177,7 +183,9 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
     // la fiche, invisible. « canFocus = false » ne suffisait pas : Compose (1.12.1, fetchFocusProperties) ne
     // l'applique qu'au cadre de l'écran, pas à ses lignes. La règle d'entrée, elle, est consultée pour toute demande
     // venue d'un élément intérieur (FocusTransactions.performCustomRequestFocus) et pour les flèches : on l'y refuse.
-    val ficheParDessus = { viewModel.selectedMediaDetail.value != null || viewModel.isGlobalSearchOpen.value }
+    val ficheParDessus = {
+        viewModel.selectedMediaDetail.value != null || viewModel.isGlobalSearchOpen.value || viewModel.pageActeur.value != null
+    }
     val refuserSousLaFiche: androidx.compose.ui.focus.FocusEnterExitScope.(String) -> Unit = { ou ->
         Log.w("TV", "Curseur : demande sous la fiche refusée ($ou)")
         cancelFocusChange()
@@ -233,7 +241,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
     var fenetreEcran by remember { mutableStateOf(false) }
     val fenetreOuverte = fenetreEcran || itemWithOptions != null || showAddRadioDialog || radioToEdit != null ||
         groupToDelete != null || pendingLockedItem != null || resumeRequest != null || showExitConfirmation ||
-        showTrackSettingsGlobal || selectedMediaDetail != null || isGlobalSearchOpen || choixRappel != null
+        showTrackSettingsGlobal || selectedMediaDetail != null || isGlobalSearchOpen || choixRappel != null || pageActeur != null
     val menusEffacables = be.sebo.besoplayer.util.ListeSurVideo.effacableTele(isSplitMode, currentScreen, videoDerriere)
     // Chaîne en direct, menus discrets : 10 s sans touche (toute touche passe par la racine : activiteBarre), ils
     // s'effacent et la chaîne passe en plein écran, comme au 2e appui sur OK ; Retour les rouvre au même endroit.
@@ -759,7 +767,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                         // de l'écran enfant lui-même sélectionnable, à la place de ses éléments (curseur invisible,
                         // 21/11/2026 : les propriétés d'un parent s'appliquent après celles du focusGroup de l'enfant).
                         // La règle d'entrée du groupe (retourMenu) refuse déjà le curseur sous la fiche (22/11/2026).
-                        .focusProperties { if (isGlobalSearchOpen || selectedMediaDetail != null) canFocus = false }
+                        .focusProperties { if (isGlobalSearchOpen || selectedMediaDetail != null || pageActeur != null) canFocus = false }
                     ) {
                         TvNavigationRail(
                             viewModel = viewModel,
@@ -785,7 +793,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                         // canFocus = false ne vaut que pour ce cadre : sa règle d'entrée, appliquée après celle de
                         // l'écran (qui choisit sa dernière ligne), refuse aussi ses lignes et cartes (22/11/2026).
                         .focusProperties {
-                            if (isGlobalSearchOpen || selectedMediaDetail != null) {
+                            if (isGlobalSearchOpen || selectedMediaDetail != null || pageActeur != null) {
                                 canFocus = false
                                 onEnter = { refuserSousLaFiche("contenu") }
                             }
@@ -835,7 +843,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                     .focusProperties {
                         // Bloque seulement, sans rendre sélectionnable le cadre de la barre de lecture (21/11/2026),
                         // et refuse aussi ses boutons sous la fiche (22/11/2026)
-                        if (isGlobalSearchOpen || selectedMediaDetail != null) {
+                        if (isGlobalSearchOpen || selectedMediaDetail != null || pageActeur != null) {
                             canFocus = false
                             onEnter = { refuserSousLaFiche("barre") }
                         }
@@ -872,12 +880,15 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                 onSelectItemDetail = { item, list ->
                     viewModel.closeGlobalSearch()
                     viewModel.showMediaDetail(item, list)
-                }
+                },
+                recouverte = acteurVisible || selectedMediaDetail != null
             )
         }
 
         selectedMediaDetail?.let { detail ->
             MediaDetailOverlay(
+                recouverte = acteurVisible,
+                onVisage = { viewModel.ouvrirVisage(it) },
                 items = detailPlaylist,
                 initialIndex = detailCurrentIndex,
                 currentDetail = detail,
@@ -902,6 +913,18 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                 onDownload = { item -> viewModel.downloadItem(item) },
                 onMarquerVu = { titres, vu, libelle, nomSerie -> viewModel.marquerVu(titres, vu, libelle, nomSerie) },
                 onClose = { viewModel.dismissMediaDetail(forPlayback = false) }
+            )
+        }
+
+        // Page d'un acteur ou d'un réalisateur (10/12/2026, util/RechercheActeur), par-dessus la recherche et la fiche
+        pageActeur?.takeIf { acteurVisible }?.let { page ->
+            be.sebo.besoplayer.ui.components.PageActeurOverlay(
+                page = page,
+                estTele = true,
+                retourVers = retourActeur,
+                onFermer = { viewModel.fermerPageActeur() },
+                onTitre = { choisi, rangee -> viewModel.ouvrirTitreActeur(choisi.item, rangee.map { it.item }) },
+                onAbsente = { oeuvre, rangee -> viewModel.ouvrirAbsenteActeur(oeuvre, rangee) }
             )
         }
 
