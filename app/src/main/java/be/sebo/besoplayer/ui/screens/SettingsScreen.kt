@@ -646,6 +646,21 @@ fun SettingsScreen(
                                     HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
                                 }
 
+                                // Téléphone seulement (11/12/2026, util/PaysageVideo) : paysage dès qu'une vidéo joue,
+                                // même rotation automatique coupée. Allumé par défaut (Sébastien, 11/12/2026 14:34).
+                                if (!isTv) {
+                                    val paysageVideo by viewModel.paysageVideo.collectAsStateWithLifecycle()
+                                    LigneInterrupteur(
+                                        titre = "Paysage pendant les vidéos",
+                                        detail = "Même si la rotation automatique du téléphone est coupée",
+                                        coche = paysageVideo != false,
+                                        isTv = isTv,
+                                        onChange = { viewModel.setPaysageVideo(it) }
+                                    )
+
+                                    HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+                                }
+
                                 val autoSkipIntros by viewModel.autoSkipIntros.collectAsStateWithLifecycle(false)
                                 LigneInterrupteur(
                                     titre = "Passer automatiquement les intros",

@@ -287,6 +287,39 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
         chromecast = isCasting
     )
     val listeDiscrete = be.sebo.besoplayer.util.ListeSurVideo.discrete(estTele, currentScreen, videoSurLeTelephone)
+
+    // ── Paysage pendant les vidéos (Sébastien, 11/12/2026 14:34 : dès le début de la vidéo, listes discrètes en paysage
+    // par-dessus, réglage allumé par défaut) : util/PaysageVideo. Même rotation automatique coupée ; l'écran n'est
+    // pas recréé au basculement (configChanges du manifeste), la vidéo continue. ──────────────────────────────────────
+    val paysageVideo by viewModel.paysageVideo.collectAsStateWithLifecycle()
+    val orientationVoulue = be.sebo.besoplayer.util.PaysageVideo.decider(
+        reglage = paysageVideo,
+        estTele = estTele,
+        video = videoSurLeTelephone,
+        ecran = currentScreen,
+        imageDansImage = isInPip
+    )
+    LaunchedEffect(orientationVoulue) {
+        val activite = context as? Activity ?: return@LaunchedEffect
+        val voulue = when (orientationVoulue) {
+            be.sebo.besoplayer.util.PaysageVideo.Orientation.PAYSAGE ->
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            be.sebo.besoplayer.util.PaysageVideo.Orientation.LIBRE ->
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            be.sebo.besoplayer.util.PaysageVideo.Orientation.INCHANGEE -> return@LaunchedEffect
+        }
+        if (activite.requestedOrientation != voulue) {
+            activite.requestedOrientation = voulue
+            Log.w("PaysageVideo", "Orientation : $orientationVoulue (écran $currentScreen)")
+        }
+    }
+    // L'écran du téléphone s'en va (passage en mode télé) : l'orientation redevient celle du téléphone
+    DisposableEffect(Unit) {
+        onDispose {
+            (context as? Activity)?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
     // Une fenêtre ouverte (options de l'appui long, confirmation, contrôle parental, reprise…), une fiche ou la
     // recherche générale : la liste ne s'efface pas dessous (le toucher d'une fenêtre ne remet pas la minuterie à zéro)
     var fenetreDeLaListe by remember { mutableStateOf(false) }

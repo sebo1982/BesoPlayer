@@ -2313,6 +2313,10 @@ class PlayerViewModel @Inject constructor(
     // défaut ; lu sans attendre dans l'écoute de l'écran, d'où la copie tenue à jour en permanence.
     val relanceReveilTele: StateFlow<Boolean> =
         settingsDataStore.relanceReveilTele.stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    // Réglage « Paysage pendant les vidéos » (téléphone, Réglages > Options > Lecture, 11/12/2026, util/PaysageVideo),
+    // allumé par défaut ; null tant qu'il n'est pas lu : l'écran ne bascule pas pour rien au démarrage s'il est coupé.
+    val paysageVideo: StateFlow<Boolean?> =
+        settingsDataStore.paysageVideo.stateIn<Boolean?>(viewModelScope, SharingStarted.Eagerly, null)
     private val ecouteEcranTele = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -8617,6 +8621,12 @@ class PlayerViewModel @Inject constructor(
     fun setRelanceReveilTele(enabled: Boolean) {
         viewModelScope.launch {
             settingsDataStore.setRelanceReveilTele(enabled)
+        }
+    }
+
+    fun setPaysageVideo(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setPaysageVideo(enabled)
         }
     }
 

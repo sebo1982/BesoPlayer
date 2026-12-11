@@ -54,6 +54,9 @@ class SettingsDataStore(private val context: Context) {
         val SHOW_CRASH_REPORT_ON_STARTUP = booleanPreferencesKey("show_crash_report_on_startup")
         // Propre à la télé (07/12/2026), comme le rapport ci-dessus : absent de reglagesPortables et des sauvegardes.
         val RELANCE_REVEIL_TELE = booleanPreferencesKey("relance_reveil_tele")
+        // Propre au téléphone (11/12/2026, util/PaysageVideo), comme le rapport ci-dessus : absent de reglagesPortables
+        // et des sauvegardes (chaque téléphone garde le sien).
+        val PAYSAGE_VIDEO = booleanPreferencesKey("paysage_video")
     }
 
     val pinnedHomeFolders: Flow<Set<String>> = context.dataStore.data.map { prefs ->
@@ -210,6 +213,18 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setRelanceReveilTele(enabled: Boolean) {
         context.dataStore.edit { it[RELANCE_REVEIL_TELE] = enabled }
+    }
+
+    /**
+     * « Paysage pendant les vidéos » (téléphone, 11/12/2026, util/PaysageVideo) : l'écran passe en paysage dès qu'une
+     * vidéo joue, même rotation automatique coupée. Activé par défaut (Sébastien, 11/12/2026 14:34).
+     */
+    val paysageVideo: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[PAYSAGE_VIDEO] ?: true
+    }
+
+    suspend fun setPaysageVideo(enabled: Boolean) {
+        context.dataStore.edit { it[PAYSAGE_VIDEO] = enabled }
     }
 
     val autoPlayNext: Flow<Boolean> = context.dataStore.data.map { prefs ->
