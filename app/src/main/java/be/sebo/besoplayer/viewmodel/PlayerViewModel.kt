@@ -176,7 +176,8 @@ class PlayerViewModel @Inject constructor(
     val besoLink: be.sebo.besoplayer.service.BesoLinkManager,
     private val backupRepository: be.sebo.besoplayer.data.repository.BackupRepository,
     private val playlistSearchRepository: be.sebo.besoplayer.data.repository.PlaylistSearchRepository,
-    private val traktVuEnvoi: be.sebo.besoplayer.data.trakt.TraktVuEnvoi
+    private val traktVuEnvoi: be.sebo.besoplayer.data.trakt.TraktVuEnvoi,
+    private val miseAJour: be.sebo.besoplayer.service.MiseAJourManager
 ) : ViewModel() {
 
     private val gson = Gson()
@@ -1255,6 +1256,9 @@ class PlayerViewModel @Inject constructor(
     /** L'activité est à l'écran (onStart) ou cachée (onStop) : le guide ne travaille pas pour un écran caché. */
     fun appliVisible(visible: Boolean) {
         _appliVisible.value = visible
+        // Mise à jour automatique (11/12/2026) : sans confirmation, elle attend que BesoPlayer soit quitté depuis 1 min
+        miseAJour.appliVisible = visible
+        if (!visible) quitteeDepuis = android.os.SystemClock.elapsedRealtime()
         // Réveil de la télé (06/12/2026) : la Bravia remet BesoPlayer au premier plan quelques secondes après l'accueil
         if (visible) relancerApresReveil()
     }
@@ -2317,6 +2321,85 @@ class PlayerViewModel @Inject constructor(
     // allumé par défaut ; null tant qu'il n'est pas lu : l'écran ne bascule pas pour rien au démarrage s'il est coupé.
     val paysageVideo: StateFlow<Boolean?> =
         settingsDataStore.paysageVideo.stateIn<Boolean?>(viewModelScope, SharingStarted.Eagerly, null)
+
+    // ── MISE À JOUR AUTOMATIQUE (11/12/2026, util/MiseAJour, service/MiseAJourManager) ─────────────────────────────────
+    // Source : le dépôt public sebo1982/BesoPlayer-app. Contrôle toutes les 6 h, jamais pendant une lecture (vidéo ou
+    // radio : _videoEnCours suit le lecteur). Placé après _videoEnCours, que la boucle lit.
+    /** Où en est la mise à jour, pour Réglages > À propos. */
+    val etatMiseAJour: StateFlow<be.sebo.besoplayer.util.MiseAJour.Etat> = miseAJour.etat
+    /** Réglage « Mises à jour automatiques » (À propos), allumé par défaut. */
+    val majAuto: StateFlow<Boolean> = miseAJour.auto
+    /** Faux dans les versions d'essai et du banc : la section Mises à jour n'est pas affichée. */
+    val majPossible: Boolean get() = miseAJour.actif
+    /** Android 12+ et BesoPlayer autorisé à installer des applis : installation sans confirmation. */
+    val majSansConfirmation: Boolean get() = miseAJour.sansConfirmationPossible
+    fun dernierControleMiseAJour(): Long = miseAJour.dernierControle
+    // Moment où BesoPlayer a été quitté (onStop), horloge depuis le démarrage de l'appareil
+    @Volatile private var quitteeDepuis = 0L
+
+    init {
+        if (miseAJour.actif && miseAJour.prendreLaMain(this)) {
+            viewModelScope.launch {
+                miseAJour.preparer()
+                // L'écran se pose d'abord ; le message « passé en version … » arrive ensuite
+                kotlinx.coroutines.delay(8_000)
+                miseAJour.messageApresMiseAJour()?.let { _statusMessage.emit(it) }
+                while (isActive) {
+                    be.sebo.besoplayer.util.HorsVideo.attendreCalme(_videoEnCours)
+                    val maintenant = System.currentTimeMillis()
+                    val etat = miseAJour.etat.value
+                    if (miseAJour.auto.value) {
+                        val attendWifi = etat is be.sebo.besoplayer.util.MiseAJour.Etat.Disponible
+                        if (attendWifi || be.sebo.besoplayer.util.MiseAJour.doitVerifier(miseAJour.dernierControle, maintenant)) {
+                            miseAJour.verifier(force = false)
+                        }
+                    }
+                    tenterInstallationMiseAJour()
+                    kotlinx.coroutines.delay(60_000)
+                }
+            }
+        }
+    }
+
+    private suspend fun tenterInstallationMiseAJour() {
+        val maintenant = System.currentTimeMillis()
+        val etat = miseAJour.etat.value
+        val absence = android.os.SystemClock.elapsedRealtime() - quitteeDepuis
+        val visible = _appliVisible.value || absence < be.sebo.besoplayer.util.MiseAJour.ABSENCE_MS
+        val geste = be.sebo.besoplayer.util.MiseAJour.geste(
+            auto = miseAJour.auto.value,
+            prete = etat is be.sebo.besoplayer.util.MiseAJour.Etat.Prete,
+            lectureEnCours = _videoEnCours.value,
+            visible = visible,
+            sansConfirmation = miseAJour.sansConfirmationPossible,
+            demandeRecente = miseAJour.demandeRecente(maintenant)
+        )
+        when (geste) {
+            be.sebo.besoplayer.util.MiseAJour.Geste.INSTALLER_SANS_ECRAN -> miseAJour.installer()
+            be.sebo.besoplayer.util.MiseAJour.Geste.DEMANDER_A_L_ECRAN -> {
+                val numero = (etat as be.sebo.besoplayer.util.MiseAJour.Etat.Prete).numero
+                miseAJour.noterDemande(maintenant)
+                _statusMessage.emit("BesoPlayer $numero est prête : confirmez l'installation")
+                if (!miseAJour.ouvrirConfirmation()) miseAJour.installer()
+            }
+            be.sebo.besoplayer.util.MiseAJour.Geste.RIEN -> Unit
+        }
+    }
+
+    /** Réglages > À propos : « Rechercher une mise à jour » (télécharge aussi sur le réseau mobile). */
+    fun verifierMiseAJour() {
+        viewModelScope.launch { miseAJour.verifier(force = true) }
+    }
+
+    /** Réglages > À propos : « Installer la version … » (BesoPlayer se ferme pour s'installer). */
+    fun installerMiseAJour() {
+        viewModelScope.launch {
+            miseAJour.noterDemande(System.currentTimeMillis())
+            if (!miseAJour.ouvrirConfirmation()) miseAJour.installer()
+        }
+    }
+
+    fun setMajAuto(valeur: Boolean) = miseAJour.setAuto(valeur)
     private val ecouteEcranTele = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -8912,6 +8995,7 @@ class PlayerViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
+        miseAJour.rendreLaMain(this)
         clearMemoryCaches()
         castContext?.sessionManager?.removeSessionManagerListener(sessionManagerListener, CastSession::class.java)
         try {

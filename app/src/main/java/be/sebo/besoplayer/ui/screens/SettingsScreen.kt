@@ -1552,6 +1552,51 @@ fun SettingsScreen(
                         // « À propos » affichait encore 0.95 après le passage en 0.96 (Sébastien, 25/11/2026).
                         // Depuis la 1.0, versionName ne contient que le numéro : « Version 1.0 » sous le nom.
                         Text(text = "Version ${be.sebo.besoplayer.BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        // Mises à jour automatiques (11/12/2026, util/MiseAJour) : depuis le dépôt public
+                        // sebo1982/BesoPlayer-app. Absent des versions d'essai et du banc.
+                        if (viewModel.majPossible) {
+                            val etatMaj by viewModel.etatMiseAJour.collectAsStateWithLifecycle()
+                            val majAuto by viewModel.majAuto.collectAsStateWithLifecycle()
+                            val controle = viewModel.dernierControleMiseAJour().takeIf { it > 0L }?.let {
+                                SimpleDateFormat("dd/MM 'à' HH:mm", Locale.FRANCE).format(java.util.Date(it))
+                            }
+                            val sansConfirmation = viewModel.majSansConfirmation
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = be.sebo.besoplayer.util.MiseAJour.texteEtat(etatMaj, controle, sansConfirmation),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.8f),
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            val occupe = etatMaj is be.sebo.besoplayer.util.MiseAJour.Etat.Verification ||
+                                etatMaj is be.sebo.besoplayer.util.MiseAJour.Etat.Telechargement ||
+                                etatMaj is be.sebo.besoplayer.util.MiseAJour.Etat.Installation
+                            val prete = etatMaj as? be.sebo.besoplayer.util.MiseAJour.Etat.Prete
+                            if (prete != null) {
+                                BoutonFenetre(
+                                    "Installer la version ${prete.numero}",
+                                    onClick = { viewModel.installerMiseAJour() },
+                                    principal = true
+                                )
+                            } else {
+                                BoutonFenetre(
+                                    "Rechercher une mise à jour",
+                                    onClick = { viewModel.verifierMiseAJour() },
+                                    actif = !occupe
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LigneInterrupteur(
+                                titre = "Mises à jour automatiques",
+                                // Selon l'appareil, pas selon téléphone ou télé : une télé Android 12+ s'installe seule
+                                detail = if (sansConfirmation) "Les nouvelles versions s'installent seules quand rien ne joue"
+                                    else "Les nouvelles versions se téléchargent seules ; Android demande de confirmer l'installation",
+                                coche = majAuto,
+                                isTv = isTv,
+                                onChange = { viewModel.setMajAuto(it) }
+                            )
+                        }
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
                             text = "Pour le plaisir de partager ;-)",

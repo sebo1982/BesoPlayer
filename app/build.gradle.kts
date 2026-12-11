@@ -44,10 +44,10 @@ android {
         minSdk = 24
         targetSdk = 37
         // À augmenter à chaque version publiée : un appareil ne voit une mise à jour que si ce numéro monte
-        versionCode = 19
+        versionCode = 20
         // Numéro seul (26/11/2026, Sébastien) : « À propos » l'affiche sous le nom BesoPlayer (« Version 1.0.12 »),
         // Android aussi dans les réglages de l'appli. Ne pas y remettre le nom de l'appli.
-        versionName = "1.0.12"
+        versionName = "1.0.13"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -55,6 +55,10 @@ android {
         buildConfigField("String", "TRAKT_ID_BROUILLE", "\"$traktIdBrouille\"")
         buildConfigField("String", "TRAKT_SECRET_BROUILLE", "\"$traktSecretBrouille\"")
         buildConfigField("String", "TMDB_CLE_BROUILLEE", "\"$tmdbCleBrouillee\"")
+
+        // Mise à jour automatique depuis le dépôt public sebo1982/BesoPlayer-app (11/12/2026, util/MiseAJour) :
+        // seulement dans la version finale (voir release). Une version Google Play devra la couper (règle de Play).
+        buildConfigField("boolean", "MAJ_AUTO", "false")
     }
 
     signingConfigs {
@@ -82,6 +86,7 @@ android {
             if (providers.gradleProperty("BESOPLAYER_STORE_FILE").isPresent) {
                 signingConfig = signingConfigs.getByName("release")
             }
+            buildConfigField("boolean", "MAJ_AUTO", "true")
         }
         debug {
             isMinifyEnabled = false
@@ -98,6 +103,8 @@ android {
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += listOf("release")
             isDebuggable = false
+            // Jamais remplacée par la version publiée (autre nom, autre signature)
+            buildConfigField("boolean", "MAJ_AUTO", "false")
         }
         create("profilage") {
             initWith(getByName("release"))
@@ -107,6 +114,7 @@ android {
             isDebuggable = false
             isMinifyEnabled = false
             isShrinkResources = false
+            buildConfigField("boolean", "MAJ_AUTO", "false")
         }
     }
 
