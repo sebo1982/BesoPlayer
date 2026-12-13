@@ -95,5 +95,20 @@ class BoiteNoireTexteTest {
         val ligne = BoiteNoireTexte.ligneMinute(b)
         assertTrue(ligne, ligne.contains("| arrêt | reçu ? |"))
         assertFalse(ligne, ligne.contains("MÉMOIRE BASSE"))
+        assertFalse(ligne, ligne.contains("réserve"))
+    }
+
+    @Test
+    fun reserveDuLecteurEnFinDeLigne() {
+        // 13/12/2026 (lot reserve-vod) : avance la plus basse et la plus haute de la minute, après « listes »
+        val b = BilanMinute(
+            heure = "2026-12-13 21:30:00", teleDepuisMs = 60_000L, appliDepuisMs = 30_000L, etat = "lit",
+            titre = "Vigil (2021) fr S02 E03", recuOctets = 67_000_000L, dureeMs = 60_000L, recharges = 0,
+            imagesAffichees = 1500L, imagesPerdues = 0L, erreurs = 0, gcNombre = 1L, gcTempsMs = 50L, gelMaxMs = 20L,
+            memoireLibreOctets = 800L * 1024 * 1024, memoireBasse = false, tasUtiliseOctets = 180L * 1024 * 1024,
+            tasMaxOctets = 512L * 1024 * 1024, majListes = 0, reserveMinMs = 2_400L, reserveMaxMs = 118_900L
+        )
+        val ligne = BoiteNoireTexte.ligneMinute(b)
+        assertTrue(ligne, ligne.endsWith("| listes 0 | réserve 2 à 118 s"))
     }
 }

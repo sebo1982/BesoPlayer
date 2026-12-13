@@ -56,16 +56,26 @@ object PlayerModule {
             .setAllowedVideoJoiningTimeMs(5000)
 
         val isTv = DeviceUtils.isTv(context)
-        val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                if (isTv) 5000 else 10000,   // minBufferMs : 5s sur TV pour démarrage rapide sans surcharger la mémoire
-                if (isTv) 15000 else 25000,  // maxBufferMs : 15s max sur TV pour préserver la RAM très limitée (1.5GB-2GB) des téléviseurs
-                if (isTv) 1500 else 1500,    // bufferForPlaybackMs
-                if (isTv) 3000 else 3000     // bufferForPlaybackAfterRebufferMs
+        // Télé (13/12/2026, lot reserve-vod) : films et épisodes jusqu'à 2 min d'avance, reprise à 10 s après un arrêt,
+        // plafond d'un quart du tas ; chaînes en direct exactement comme avant (5 s / 15 s, reprise 3 s).
+        // Règles dans util/ReserveLecture, réglage du lecteur dans util/ChargementTele.
+        val loadControl: androidx.media3.exoplayer.LoadControl = if (isTv) {
+            be.sebo.besoplayer.util.ChargementTele(
+                be.sebo.besoplayer.util.ReserveLecture.plafondOctets(Runtime.getRuntime().maxMemory())
             )
-            .setPrioritizeTimeOverSizeThresholds(false) // Respecter strictement les seuils mémoire pour éviter l'épuisement RAM/GC
-            .setBackBuffer(if (isTv) 0 else 10000, false) // Ne pas conserver 30s de buffer arrière sur TV pour purger la RAM immédiatement
-            .build()
+        } else {
+            // Téléphone : inchangé
+            androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    10000,  // minBufferMs
+                    25000,  // maxBufferMs
+                    1500,   // bufferForPlaybackMs
+                    3000    // bufferForPlaybackAfterRebufferMs
+                )
+                .setPrioritizeTimeOverSizeThresholds(false) // Respecter strictement les seuils mémoire pour éviter l'épuisement RAM/GC
+                .setBackBuffer(10000, false)
+                .build()
+        }
 
         val tsFlags = androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
                 androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS

@@ -59,6 +59,9 @@ object BoiteNoire {
     private val imagesPerdues = AtomicLong()
     private val gelMaxMs = AtomicLong()
     private val majEnCours = AtomicInteger()
+    // Avance du lecteur la plus basse et la plus haute de la minute (13/12/2026, util/ChargementTele) ; -1 : rien lu
+    private val reserveMinMs = AtomicLong(Long.MAX_VALUE)
+    private val reserveMaxMs = AtomicLong(-1L)
 
     /** État du lecteur, tenu par PlayerViewModel : « lit », « recharge », « pause » ou « arrêt ». */
     @Volatile var etatLecture: String = "arrêt"
@@ -119,6 +122,13 @@ object BoiteNoire {
     /** Mise à jour de listes qui commence (+1) ou se termine (-1). */
     fun majListes(ecart: Int) { if (demarree.get()) majEnCours.addAndGet(ecart) }
 
+    /** Avance du lecteur en ms, notée par util/ChargementTele à chaque décision de chargement (fil de lecture). */
+    fun noterReserve(ms: Long) {
+        if (!demarree.get()) return
+        reserveMinMs.accumulateAndGet(ms) { a, b -> minOf(a, b) }
+        reserveMaxMs.accumulateAndGet(ms) { a, b -> maxOf(a, b) }
+    }
+
     /** Compteurs du décodeur vidéo (fil principal, toutes les 10 s) ; 0 et 0 quand aucune vidéo ne joue. */
     @Synchronized
     fun noterImages(rendu: Long, perdu: Long) {
@@ -141,6 +151,8 @@ object BoiteNoire {
             val memoire = ActivityManager.MemoryInfo()
             (app.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.getMemoryInfo(memoire)
             val tas = Runtime.getRuntime()
+            val reserveMax = reserveMaxMs.getAndSet(-1L)
+            val reserveMin = reserveMinMs.getAndSet(Long.MAX_VALUE)
             val bilan = BilanMinute(
                 heure = heure(),
                 teleDepuisMs = maintenant,
@@ -160,7 +172,9 @@ object BoiteNoire {
                 memoireBasse = memoire.lowMemory,
                 tasUtiliseOctets = tas.totalMemory() - tas.freeMemory(),
                 tasMaxOctets = tas.maxMemory(),
-                majListes = majEnCours.get()
+                majListes = majEnCours.get(),
+                reserveMinMs = if (reserveMax < 0) -1L else reserveMin,
+                reserveMaxMs = reserveMax
             )
             dernierRecu = recu
             dernierGcNombre = gcNombre
@@ -245,7 +259,10 @@ data class BilanMinute(
     val memoireBasse: Boolean,
     val tasUtiliseOctets: Long,
     val tasMaxOctets: Long,
-    val majListes: Int
+    val majListes: Int,
+    /** Avance du lecteur la plus basse et la plus haute de la minute, en ms ; -1 : rien de lu (13/12/2026). */
+    val reserveMinMs: Long = -1L,
+    val reserveMaxMs: Long = -1L
 )
 
 /** Mise en forme de la boîte noire, sans rien d'Android : testable seule (BoiteNoireTexteTest). */
@@ -317,6 +334,11 @@ object BoiteNoireTexte {
             append(" | mémoire libre ").append(mo(b.memoireLibreOctets)).append(basse)
             append(" · tas ").append(b.tasUtiliseOctets / (1024 * 1024)).append('/').append(mo(b.tasMaxOctets))
             append(" | listes ").append(b.majListes)
+            // En dernier : les lectures existantes de la boîte noire s'arrêtent à « listes »
+            if (b.reserveMaxMs >= 0) {
+                append(" | réserve ").append(b.reserveMinMs.coerceAtLeast(0L) / 1000)
+                append(" à ").append(b.reserveMaxMs / 1000).append(" s")
+            }
         }
     }
 }
