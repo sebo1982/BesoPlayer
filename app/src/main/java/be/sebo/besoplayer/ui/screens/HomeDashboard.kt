@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -285,6 +286,9 @@ fun HomeDashboard(
     // le curseur reste sur le menu le temps que les cartes arrivent (constaté le 21/11 à l'ouverture par OK : un
     // bouton de l'en-tête s'allumait une demi-seconde), au plus 0,8 s (EntreeDifferee), puis Compose choisit.
     val scopeFocus = rememberCoroutineScope()
+    // Position de la liste de l'accueil, nommée pour pouvoir la remonter quand la loupe n'est pas prête (13/12/2026,
+    // flèche haut de la 1re rangée) ; même état que celui que LazyColumn se donnait seule.
+    val etatListeAccueil = rememberLazyListState()
     // Box autour de l'accueil (07/12/2026) : la fenêtre flottante des tendances se dessine par-dessus. Le cadre qui reçoit
     // le curseur (règle d'entrée, focusRequester de l'écran télé) reste la Column, comme avant.
     Box(
@@ -406,7 +410,28 @@ fun HomeDashboard(
                                                         } else false
                                                     }
                                                     Key.DirectionUp -> {
-                                                        try { searchButtonFocusRequester.requestFocus(); true } catch (_: Exception) { false }
+                                                        // Loupe de l'en-tête (13/12/2026, SÉBASTIEN : « pas possible de monter sur le bouton recherche
+                                                        // à partir du premier élément… je dois aller sur le 2e élément », vu aussi sur un Formuler
+                                                        // Z10 SE) : l'en-tête est le 1er élément de la LazyColumn. S'il a glissé hors de l'écran, il
+                                                        // n'est plus composé : la demande rend false (« FocusRequester is not initialized ») et la
+                                                        // flèche était avalée sans effet. Dans ce cas, l'accueil remonte tout en haut, puis la loupe
+                                                        // est redemandée aux images suivantes. Cas normal (loupe prête) : inchangé.
+                                                        val pris = try { searchButtonFocusRequester.requestFocus() } catch (_: Exception) { false }
+                                                        if (!pris) {
+                                                            android.util.Log.w("TV", "Accueil : loupe pas prête, je remonte l'accueil")
+                                                            scopeFocus.launch {
+                                                                try { etatListeAccueil.scrollToItem(0) } catch (_: Exception) {}
+                                                                var repris = false
+                                                                var essais = 0
+                                                                while (!repris && essais < 5) {
+                                                                    withFrameNanos { }
+                                                                    repris = try { searchButtonFocusRequester.requestFocus() } catch (_: Exception) { false }
+                                                                    essais++
+                                                                }
+                                                                android.util.Log.w("TV", "Accueil : loupe après remontée -> $repris ($essais image(s))")
+                                                            }
+                                                        }
+                                                        true
                                                     }
                                                     else -> false
                                                 }
