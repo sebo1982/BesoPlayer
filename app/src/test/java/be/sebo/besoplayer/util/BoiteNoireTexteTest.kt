@@ -110,5 +110,24 @@ class BoiteNoireTexteTest {
         )
         val ligne = BoiteNoireTexte.ligneMinute(b)
         assertTrue(ligne, ligne.endsWith("| listes 0 | réserve 2 à 118 s"))
+        assertFalse(ligne, ligne.contains("stockage"))
+    }
+
+    @Test
+    fun reserveSurLeStockageApresLaReserveDuLecteur() {
+        // 13/12/2026 (lot reserve-disque) : avance sur le stockage en fin de minute, en Mo et en secondes de vidéo
+        val b = BilanMinute(
+            heure = "2026-12-13 23:30:00", teleDepuisMs = 60_000L, appliDepuisMs = 30_000L, etat = "lit",
+            titre = "Vigil (2021) fr S02 E05", recuOctets = 112_000_000L, dureeMs = 60_000L, recharges = 0,
+            imagesAffichees = 1500L, imagesPerdues = 0L, erreurs = 0, gcNombre = 0L, gcTempsMs = 0L, gelMaxMs = 0L,
+            memoireLibreOctets = 650L * 1024 * 1024, memoireBasse = false, tasUtiliseOctets = 190L * 1024 * 1024,
+            tasMaxOctets = 512L * 1024 * 1024, majListes = 0, reserveMinMs = 104_000L, reserveMaxMs = 110_000L,
+            stockageOctets = 300L * 1024 * 1024 + 5, stockageSecondes = 251L, stockageConnexions = 1
+        )
+        val ligne = BoiteNoireTexte.ligneMinute(b)
+        assertTrue(ligne, ligne.endsWith("| réserve 104 à 110 s | stockage 300 Mo ≈ 251 s · connexions 1"))
+        // Durée pas encore connue : seulement les Mo
+        val sansDuree = BoiteNoireTexte.ligneMinute(b.copy(stockageSecondes = -1L, stockageConnexions = 0))
+        assertTrue(sansDuree, sansDuree.endsWith("| stockage 300 Mo · connexions 0"))
     }
 }

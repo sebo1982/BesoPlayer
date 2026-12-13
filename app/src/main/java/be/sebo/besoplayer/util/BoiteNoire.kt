@@ -153,6 +153,7 @@ object BoiteNoire {
             val tas = Runtime.getRuntime()
             val reserveMax = reserveMaxMs.getAndSet(-1L)
             val reserveMin = reserveMinMs.getAndSet(Long.MAX_VALUE)
+            val stockage = ReserveDisqueTele.bilan()
             val bilan = BilanMinute(
                 heure = heure(),
                 teleDepuisMs = maintenant,
@@ -174,7 +175,10 @@ object BoiteNoire {
                 tasMaxOctets = tas.maxMemory(),
                 majListes = majEnCours.get(),
                 reserveMinMs = if (reserveMax < 0) -1L else reserveMin,
-                reserveMaxMs = reserveMax
+                reserveMaxMs = reserveMax,
+                stockageOctets = stockage?.first ?: -1L,
+                stockageSecondes = stockage?.second ?: -1L,
+                stockageConnexions = stockage?.third ?: 0
             )
             dernierRecu = recu
             dernierGcNombre = gcNombre
@@ -262,7 +266,13 @@ data class BilanMinute(
     val majListes: Int,
     /** Avance du lecteur la plus basse et la plus haute de la minute, en ms ; -1 : rien de lu (13/12/2026). */
     val reserveMinMs: Long = -1L,
-    val reserveMaxMs: Long = -1L
+    val reserveMaxMs: Long = -1L,
+    /** Avance de la réserve sur le stockage en fin de minute (util/ReserveDisque) ; -1 : pas de réserve (13/12/2026). */
+    val stockageOctets: Long = -1L,
+    /** La même en secondes de vidéo ; -1 : durée pas encore connue. */
+    val stockageSecondes: Long = -1L,
+    /** Connexions au serveur ouvertes par la réserve pendant la minute. */
+    val stockageConnexions: Int = 0
 )
 
 /** Mise en forme de la boîte noire, sans rien d'Android : testable seule (BoiteNoireTexteTest). */
@@ -338,6 +348,11 @@ object BoiteNoireTexte {
             if (b.reserveMaxMs >= 0) {
                 append(" | réserve ").append(b.reserveMinMs.coerceAtLeast(0L) / 1000)
                 append(" à ").append(b.reserveMaxMs / 1000).append(" s")
+            }
+            if (b.stockageOctets >= 0) {
+                append(" | stockage ").append(b.stockageOctets / (1024 * 1024)).append(" Mo")
+                if (b.stockageSecondes >= 0) append(" ≈ ").append(b.stockageSecondes).append(" s")
+                append(" · connexions ").append(b.stockageConnexions)
             }
         }
     }

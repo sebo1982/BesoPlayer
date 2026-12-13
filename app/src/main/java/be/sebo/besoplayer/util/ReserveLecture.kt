@@ -3,8 +3,10 @@ package be.sebo.besoplayer.util
 /**
  * Réserve de vidéo de la télé (13/12/2026, lot reserve-vod).
  *
- * Le 13/12 de 20:25 à 21:07, un épisode de Vigil s'arrêtait et repartait sans cesse sur la Bravia : son serveur ne
- * dépassait pas ~9 Mbit/s et l'épisode en demandait par moments un peu plus. La télé ne gardait que 15 s d'avance,
+ * Le 13/12 de 20:25 à 21:07, un épisode de Vigil s'arrêtait et repartait sans cesse sur la Bravia : la télé ne
+ * recevait que ~9 Mbit/s, par à-coups, et l'épisode en demandait par moments un peu plus (le même serveur a ensuite
+ * donné 15 Mbit/s à une télé qui téléchargeait sans arrêt, puis ~9 à partir de 21:48 : voir util/ReserveDisque, qui
+ * prend le relais sur le stockage quand cette réserve ne suffit plus). La télé ne gardait que 15 s d'avance,
  * ne reprenait le téléchargement qu'une fois redescendue à 5 s (réglage officiel de Media3 : il charge jusqu'au
  * maximum, puis attend d'être repassé sous le minimum) et repartait dès 3 s après un arrêt : la moindre scène lourde
  * vidait la réserve. Règles de la télé depuis :

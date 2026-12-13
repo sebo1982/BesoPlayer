@@ -86,6 +86,9 @@ class ChargementTele(
         if (index == C.INDEX_UNSET) return false
         chronologie.getPeriod(index, periode)
         chronologie.getWindow(periode.windowIndex, fenetre)
-        return ReserveLecture.estVod(fenetre.durationUs, fenetre.isLive(), fenetre.isPlaceholder)
+        val vod = ReserveLecture.estVod(fenetre.durationUs, fenetre.isLive(), fenetre.isPlaceholder)
+        // Durée de la vidéo, pour dire en secondes l'avance de la réserve sur le stockage (util/ReserveDisque)
+        if (vod) ReserveDisqueRegles.dureeCouranteMs = fenetre.durationUs / 1_000
+        return vod
     }
 }

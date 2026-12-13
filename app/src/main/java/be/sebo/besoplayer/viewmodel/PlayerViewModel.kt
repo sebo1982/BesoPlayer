@@ -6133,6 +6133,15 @@ class PlayerViewModel @Inject constructor(
             val isLocalFile = trimmedUrl.startsWith("content://") || trimmedUrl.startsWith("file://") || trimmedUrl.startsWith("/")
             val isHls = trimmedUrl.endsWith(".m3u8", ignoreCase = true) || trimmedUrl.contains(".m3u8?") || trimmedUrl.contains("/mono.m3u8")
 
+            // Télé, film, épisode ou replay lu par fichier : réserve sur le stockage en plus de celle en mémoire, une
+            // seule connexion au serveur (13/12/2026, lot reserve-disque, util/ReserveDisque). La réserve précédente
+            // s'arrête à chaque nouvelle vidéo, quelle qu'elle soit. Directs, HLS, fichiers locaux, téléphone : inchangés.
+            be.sebo.besoplayer.util.ReserveDisqueTele.liberer()
+            val usineFichier: androidx.media3.datasource.DataSource.Factory =
+                if (isTvDevice && memoriserRenvoi && !isLocalFile && !isHls) {
+                    be.sebo.besoplayer.util.ReserveDisqueTele.usine(context, usineLecture, Uri.parse(trimmedUrl))
+                } else usineLecture
+
             val mediaSource = if (isLocalFile) {
                 val extractorsFactory = androidx.media3.extractor.DefaultExtractorsFactory()
                     .setTsExtractorFlags(tsFlags)
@@ -6147,7 +6156,7 @@ class PlayerViewModel @Inject constructor(
                 val extractorsFactory = androidx.media3.extractor.DefaultExtractorsFactory()
                     .setTsExtractorFlags(tsFlags)
                 DefaultMediaSourceFactory(context, extractorsFactory)
-                    .setDataSourceFactory(usineLecture)
+                    .setDataSourceFactory(usineFichier)
                     .createMediaSource(mediaItem)
             }
 
@@ -8995,6 +9004,7 @@ class PlayerViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
+        be.sebo.besoplayer.util.ReserveDisqueTele.liberer()
         miseAJour.rendreLaMain(this)
         clearMemoryCaches()
         castContext?.sessionManager?.removeSessionManagerListener(sessionManagerListener, CastSession::class.java)
