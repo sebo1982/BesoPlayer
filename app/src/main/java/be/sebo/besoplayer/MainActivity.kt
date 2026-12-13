@@ -535,11 +535,18 @@ class MainActivity : AppCompatActivity() {
         if (vider) {
             viewModel.clearMemoryCaches()
         }
+        // Réserve des films de la télé (13/12/2026, util/ReserveLecture) : mémoire basse ou critique pendant que
+        // l'appli tourne = pas plus de 15 s d'avance pendant 5 min (sans effet sur le téléphone)
+        if (be.sebo.besoplayer.util.ReserveLecture.doitFreiner(level)) {
+            be.sebo.besoplayer.util.ReserveLecture.freiner(android.os.SystemClock.elapsedRealtime())
+            be.sebo.besoplayer.util.BoiteNoire.evenement("Réserve des films limitée à 15 s pendant 5 min (mémoire, niveau $level)")
+        }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
-        be.sebo.besoplayer.util.BoiteNoire.evenement("Android manque de mémoire : listes vidées")
+        be.sebo.besoplayer.util.BoiteNoire.evenement("Android manque de mémoire : listes vidées, réserve des films limitée à 15 s pendant 5 min")
+        be.sebo.besoplayer.util.ReserveLecture.freiner(android.os.SystemClock.elapsedRealtime())
         viewModel.clearMemoryCaches()
     }
 }
