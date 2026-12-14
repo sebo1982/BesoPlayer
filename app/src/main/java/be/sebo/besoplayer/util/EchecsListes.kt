@@ -23,6 +23,12 @@ package be.sebo.besoplayer.util
  *    « abonnement expiré » (cas probable d'Iplay, une seule ligne) ;
  *  - un compte dont l'abonnement est fini (date donnée par le portail Stalker, util/FinAbonnement) passe en erreur dès
  *    le 1er refus, avec « Abonnement fini le … » (raison qui commence par [RAISON_FIN]).
+ * Depuis le 14/12/2026 (règle de SÉBASTIEN, 10:58 : « conserver les liens déjà chargés tant que le compte accepte la
+ * connexion », complétée à 12:00) : une réponse VIDE d'un compte qui accepte encore la connexion ([apresVide] : session
+ * Stalker donnée et box pas refusée, compte Xtream reconnu et actif, fichier M3U reçu) garde l'ancienne liste et attend
+ * 24 h avant le nouvel essai, mais ne compte plus jamais pour désactiver le compte. Avant, 2 jours de réponses vides
+ * (compte « pure ») le désactivaient, ce qui cachait aussi les listes gardées. Un abonnement fini (date passée) désactive
+ * toujours dès le 1er refus ; une erreur, un refus de connexion ou une liste effondrée comptent toujours.
  */
 object EchecsListes {
 
@@ -55,8 +61,18 @@ object EchecsListes {
     /** Refus noté parce que l'abonnement du compte est fini (date passée, donnée par le portail). */
     fun finAbonnement(etat: Etat?): Boolean = etat != null && etat.refus >= 1 && etat.raison.startsWith(RAISON_FIN)
 
-    /** En erreur : 2 refus de suite, ou un seul quand l'abonnement est fini. */
-    fun enErreur(etat: Etat?): Boolean = etat != null && (etat.refus >= REFUS_AVANT_ERREUR || finAbonnement(etat))
+    /**
+     * Début de la raison notée pour une réponse VIDE d'un compte qui accepte encore la connexion (14/12/2026) : elle fait
+     * attendre 24 h avant le nouvel essai automatique, mais ne compte jamais pour désactiver le compte.
+     */
+    const val RAISON_VIDE = "Réponse vide : "
+
+    /** Le dernier refus noté est-il une réponse vide d'un compte qui acceptait la connexion ([apresVide]) ? */
+    fun reponseVide(etat: Etat?): Boolean = etat != null && etat.raison.startsWith(RAISON_VIDE)
+
+    /** En erreur : 2 refus de suite, ou un seul quand l'abonnement est fini. Jamais pour des réponses vides (14/12/2026). */
+    fun enErreur(etat: Etat?): Boolean =
+        etat != null && !reponseVide(etat) && (etat.refus >= REFUS_AVANT_ERREUR || finAbonnement(etat))
 
     /** La nouvelle liste s'effondre-t-elle (moins de 10 % de l'ancienne, ancienne d'au moins 100 titres) ? */
     fun effondree(nouvelle: Int, ancienne: Int): Boolean = ancienne >= MINIMUM_ANCIENNE && nouvelle * 10L < ancienne
@@ -84,8 +100,29 @@ object EchecsListes {
         else -> maintenant - etat.dernierRefus >= ATTENTE_MS || maintenant + ATTENTE_MS < etat.dernierRefus
     }
 
-    fun apresRefus(etat: Etat?, maintenant: Long, raison: String = ""): Etat =
-        Etat((etat?.refus ?: 0) + 1, maintenant, raison.replace('\n', ' ').trim())
+    /**
+     * Un refus de plus. Depuis le 14/12/2026, une réponse vide notée juste avant ([apresVide]) ne compte pas : le compte
+     * acceptait alors la connexion, la série de refus repart de zéro.
+     */
+    fun apresRefus(etat: Etat?, maintenant: Long, raison: String = ""): Etat {
+        val avant = if (etat == null || reponseVide(etat)) 0 else etat.refus
+        return Etat(avant + 1, maintenant, raison.replace('\n', ' ').trim())
+    }
+
+    /**
+     * Réponse vide d'un compte qui accepte encore la connexion (règle de SÉBASTIEN, 14/12/2026) : l'ancienne liste reste,
+     * le nouvel essai automatique attend 24 h comme après un refus, et le compte n'est jamais désactivé, même après
+     * plusieurs réponses vides de suite. Un refus noté avant est oublié : la connexion vient d'être acceptée.
+     */
+    fun apresVide(maintenant: Long, raison: String = ""): Etat =
+        Etat(1, maintenant, RAISON_VIDE + raison.replace('\n', ' ').trim())
+
+    /**
+     * Un compte Xtream accepte-t-il la connexion (14/12/2026) ? Identifiants reconnus (« auth » 1) et abonnement actif
+     * (statut « Active », ou absent chez les serveurs qui ne le donnent pas). « Expired », « Banned », « Disabled » : non.
+     */
+    fun xtreamAccepte(auth: Int?, statut: String?): Boolean =
+        auth == 1 && (statut.isNullOrBlank() || statut.trim().equals("Active", ignoreCase = true))
 
     /**
      * Un échec compte-t-il comme un refus du compte ? Non quand l'appareil n'a pas internet ([internetValide] faux :
@@ -181,9 +218,12 @@ object EchecsListes {
      * La liste reçue d'une mise à jour, ou null si c'est un refus : rien reçu, ou, quand une ancienne liste existe
      * ([miseAJourAutomatique], [ancienne] = son nombre de titres), une liste vide ou effondrée ([effondree]). Un
      * premier chargement reste toujours accepté, même vide (compte sans séries).
+     * Depuis le 14/12/2026 (règle de SÉBASTIEN, util/ListesGardees) : une liste VIDE ne remplace jamais une ancienne
+     * liste pleine, même au premier plan (« Actualiser », compte rouvert) ; une liste réduite y reste acceptée.
      */
     fun <T> listeRecue(liste: List<T>?, miseAJourAutomatique: Boolean, ancienne: Int = 0): List<T>? = when {
         liste == null -> null
+        liste.isEmpty() && ancienne > 0 -> null
         !miseAJourAutomatique -> liste
         liste.isEmpty() -> null
         effondree(liste.size, ancienne) -> null

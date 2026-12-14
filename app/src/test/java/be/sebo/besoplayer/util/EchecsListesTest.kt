@@ -145,6 +145,17 @@ class EchecsListesTest {
     }
 
     @Test
+    fun `une liste vide ne remplace jamais une liste pleine, même par Actualiser`() {
+        // Règle de SÉBASTIEN du 14/12/2026 (compte « pure » : portail qui répondait vide à tout)
+        assertNull(EchecsListes.listeRecue(emptyList<String>(), miseAJourAutomatique = false, ancienne = 1400))
+        assertNull(EchecsListes.listeRecue(emptyList<String>(), miseAJourAutomatique = true, ancienne = 1400))
+        // Sans ancienne liste : acceptée (compte sans séries)
+        assertEquals(emptyList<String>(), EchecsListes.listeRecue(emptyList<String>(), miseAJourAutomatique = false, ancienne = 0))
+        // Une liste réduite reste acceptée au premier plan
+        assertEquals(listOf("a"), EchecsListes.listeRecue(listOf("a"), miseAJourAutomatique = false, ancienne = 1400))
+    }
+
+    @Test
     fun `une liste qui s'effondre ne remplace pas l'ancienne`() {
         val message = listOf("Abonnement expiré")
         assertNull(EchecsListes.listeRecue(message, miseAJourAutomatique = true, ancienne = 2300))
@@ -190,5 +201,71 @@ class EchecsListesTest {
             "⚠️ Abonnement fini le 05/12/2026 · Refusé : films · plus de mise à jour automatique · Actualiser (↻) pour réessayer",
             EchecsListes.messageCarte(erreur, compteActif = true, fuseau = bruxelles)
         )
+    }
+
+    // --- Réponses vides d'un compte qui accepte la connexion (règle de SÉBASTIEN, 14/12/2026) ---
+
+    @Test
+    fun `des réponses vides de suite ne désactivent jamais le compte, mais attendent 24 h`() {
+        var etat = EchecsListes.apresVide(t0, "Liste vide au lieu de 2 300 titres")
+        for (jour in 1..5) {
+            assertFalse(EchecsListes.enErreur(etat))
+            assertFalse(EchecsListes.peutRessayer(etat, etat.dernierRefus + 15 * 60 * 1000))
+            assertTrue(EchecsListes.peutRessayer(etat, etat.dernierRefus + 24 * h))
+            etat = EchecsListes.apresVide(t0 + jour * 24 * h, "Liste vide au lieu de 2 300 titres")
+        }
+        assertEquals(1, etat.refus)
+        assertTrue(EchecsListes.reponseVide(etat))
+        assertTrue(etat.raison.startsWith(EchecsListes.RAISON_VIDE))
+    }
+
+    @Test
+    fun `un vrai refus après une réponse vide repart de 1, le 2e de suite désactive toujours`() {
+        val vide = EchecsListes.apresVide(t0, "aucune liste reçue")
+        val un = EchecsListes.apresRefus(vide, t0 + 24 * h, "Le serveur ne répond pas")
+        assertEquals(1, un.refus)
+        assertFalse(EchecsListes.enErreur(un))
+        val deux = EchecsListes.apresRefus(un, t0 + 48 * h, "Le serveur ne répond pas")
+        assertEquals(2, deux.refus)
+        assertTrue(EchecsListes.enErreur(deux))
+    }
+
+    @Test
+    fun `une réponse vide efface le refus noté juste avant`() {
+        val un = EchecsListes.apresRefus(null, t0, "Le serveur ne répond pas")
+        val vide = EchecsListes.apresVide(t0 + 24 * h)
+        val apres = EchecsListes.apresRefus(vide, t0 + 48 * h, "Le serveur ne répond pas")
+        assertEquals(1, un.refus)
+        assertEquals(1, apres.refus)
+        assertFalse(EchecsListes.enErreur(apres))
+    }
+
+    @Test
+    fun `une réponse vide se relit telle quelle et n'apparaît jamais dans les comptes en erreur`() {
+        val vide = EchecsListes.apresVide(t0, "Liste vide au lieu de 12 titres")
+        val relue = EchecsListes.lire(EchecsListes.texte(vide))
+        assertEquals(vide, relue)
+        assertTrue(EchecsListes.reponseVide(relue))
+        // Même un état bricolé à 2 refus reste hors erreur s'il s'agit de réponses vides
+        val entrees = mapOf(
+            EchecsListes.cle(4, "live") to EchecsListes.texte(EchecsListes.Etat(2, t0, EchecsListes.RAISON_VIDE + "aucune liste reçue")),
+            EchecsListes.cle(5, "live") to EchecsListes.texte(EchecsListes.apresVide(t0))
+        )
+        assertTrue(EchecsListes.erreursDetaillees(entrees).isEmpty())
+        assertFalse(EchecsListes.reponseVide(null))
+        assertFalse(EchecsListes.reponseVide(EchecsListes.apresRefus(null, t0, "Liste vide au lieu de 12 titres")))
+    }
+
+    @Test
+    fun `un compte Xtream accepte la connexion seulement s'il est reconnu et actif`() {
+        assertTrue(EchecsListes.xtreamAccepte(1, "Active"))
+        assertTrue(EchecsListes.xtreamAccepte(1, " active "))
+        assertTrue(EchecsListes.xtreamAccepte(1, null))
+        assertTrue(EchecsListes.xtreamAccepte(1, ""))
+        assertFalse(EchecsListes.xtreamAccepte(1, "Expired"))
+        assertFalse(EchecsListes.xtreamAccepte(1, "Banned"))
+        assertFalse(EchecsListes.xtreamAccepte(1, "Disabled"))
+        assertFalse(EchecsListes.xtreamAccepte(0, "Active"))
+        assertFalse(EchecsListes.xtreamAccepte(null, null))
     }
 }

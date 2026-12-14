@@ -273,6 +273,35 @@ class CacheManager @Inject constructor(@ApplicationContext context: Context) {
     }
 
     /**
+     * Met la copie [depuis] à la place de [vers], d'un seul coup (renommage), avec la date de maintenant. Lot
+     * listes-gardees (14/12/2026) : une réponse s'écrit à côté de la copie gardée, et ne la remplace qu'une fois lue et
+     * jugée bonne (util/ListesGardees). Rend faux si [depuis] n'existe pas ou ne peut pas être renommée.
+     */
+    fun remplacer(depuis: String, vers: String): Boolean {
+        val source = File(cacheDir, sanitizeKey(depuis))
+        val cleCible = sanitizeKey(vers)
+        val cible = File(cacheDir, cleCible)
+        lock.writeLock().lock()
+        return try {
+            if (!source.isFile) return false
+            if (!source.renameTo(cible)) {
+                cible.delete()
+                if (!source.renameTo(cible)) return false
+            }
+            val now = System.currentTimeMillis()
+            cible.setLastModified(now)
+            accessTimes.remove(sanitizeKey(depuis))
+            accessTimes[cleCible] = now
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to replace cache entry: $cleCible", e)
+            false
+        } finally {
+            lock.writeLock().unlock()
+        }
+    }
+
+    /**
      * Clear all cache.
      */
     fun clear() {

@@ -77,6 +77,72 @@ class XtreamRepository @Inject constructor(
         cacheManager.clear()
     }
 
+    // Lot listes-gardees (14/12/2026) : réponses vides et « Actualiser » par copie gardée (util/ListesGardees)
+    private val registre = be.sebo.besoplayer.util.ListesGardees.Registre()
+    private val reponsesNeuves = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /**
+     * « Actualiser » sur le compte (14/12/2026) : ses copies gardées (catégories, listes) ne servent plus sans redemander
+     * au serveur. Rien n'est effacé : une réponse vide laisse les anciennes listes (util/ListesGardees). Avant, une copie
+     * de moins de 24 h servait même après « Actualiser ».
+     */
+    fun actualiser(baseUrl: String, username: String, password: String) {
+        registre.actualiser(getCacheKey(baseUrl, username, password), System.currentTimeMillis())
+    }
+
+    /** Trois essais, avec une pause qui s'allonge (comme avant) ; une annulation n'est jamais réessayée. */
+    private suspend fun <R> avecEssais(pauseMs: Long, bloc: suspend () -> R): R {
+        var essai = 0
+        while (true) {
+            try {
+                return bloc()
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                essai++
+                if (essai >= 3) throw e
+                kotlinx.coroutines.delay(essai * pauseMs)
+            }
+        }
+    }
+
+    /**
+     * Petite liste (catégories) avec la règle des listes gardées : une réponse vide ou illisible ne remplace jamais la
+     * copie ; [garderAncienne] faux (index de recherche) rend alors une liste vide ; [siGardee] reçoit la date de
+     * l'ancienne copie quand c'est elle qui est rendue, et l'erreur s'il y en a eu une.
+     */
+    private suspend fun <E> fetchSmallList(
+        key: String,
+        compte: String,
+        fetchFunction: suspend () -> JsonElement,
+        parseFunction: (JsonElement) -> List<E>?,
+        garderAncienne: Boolean,
+        siGardee: ((Long, Exception?) -> Unit)?
+    ): Result<List<E>> = withContext(Dispatchers.IO) {
+        val cacheKey = "api_$key"
+        var recu: JsonElement? = null
+        try {
+            val lecture = be.sebo.besoplayer.util.ListesGardees.lire(
+                copie = cacheKey,
+                compte = compte,
+                registre = registre,
+                garderAncienne = garderAncienne,
+                dateCopie = { cacheManager.getFile(cacheKey)?.lastModified() },
+                lireCopie = { cacheManager.loadCache(cacheKey, object : TypeToken<JsonElement>() {})?.let(parseFunction) },
+                telecharger = {
+                    val json = avecEssais(1000L) { fetchFunction() }
+                    recu = json
+                    parseFunction(json) ?: throw Exception("Parsing failed")
+                },
+                enregistrer = { recu?.let { cacheManager.saveCache(cacheKey, it) } }
+            )
+            lecture.gardeeDu?.let { siGardee?.invoke(it, lecture.erreur) }
+            Result.success(lecture.liste)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Result.failure(e)
+        }
+    }
+
     private fun createService(baseUrl: String): XtreamApiService {
         val cleanBaseUrl = if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
         serviceCache[cleanBaseUrl]?.let { return it }
@@ -94,51 +160,49 @@ class XtreamRepository @Inject constructor(
 
     /**
      * Optimized fetch for LARGE lists using streaming.
+     * Depuis le 14/12/2026 (util/ListesGardees) : la réponse est écrite À CÔTÉ de la copie gardée, puis la remplace
+     * seulement si elle est lisible et non vide. Avant, elle était écrite par-dessus avant d'être lue : une liste vide
+     * ou illisible (compte coupé, page d'erreur) effaçait la bonne.
      */
-    private suspend fun <T> fetchLargeData(
+    private suspend fun <E> fetchLargeData(
         key: String,
+        compte: String,
         fetchFunction: suspend () -> ResponseBody,
-        typeToken: TypeToken<T>
-    ): Result<T> = withContext(Dispatchers.IO) {
+        typeToken: TypeToken<List<E>>,
+        garderAncienne: Boolean,
+        siGardee: ((Long, Exception?) -> Unit)?
+    ): Result<List<E>> = withContext(Dispatchers.IO) {
         val cacheKey = "api_$key"
-        
-        // 1. Try cache
+        // Un nom par réponse : deux demandes de la même liste en même temps (index et écran) ne s'écrivent pas dessus
+        val neuve = "$cacheKey.neuf${reponsesNeuves.incrementAndGet()}"
         try {
-            if (isRecent(cacheKey)) {
-                val cached = cacheManager.loadCacheStream(cacheKey, typeToken)
-                if (cached != null) return@withContext Result.success(cached)
-            }
+            val lecture = be.sebo.besoplayer.util.ListesGardees.lire(
+                copie = cacheKey,
+                compte = compte,
+                registre = registre,
+                garderAncienne = garderAncienne,
+                dateCopie = { cacheManager.getFile(cacheKey)?.lastModified() },
+                lireCopie = { cacheManager.loadCacheStream(cacheKey, typeToken) },
+                telecharger = {
+                    avecEssais(2000L) {
+                        fetchFunction().use { body ->
+                            cacheManager.putStream(neuve, body.byteStream()) ?: throw IOException("Réponse impossible à enregistrer")
+                        }
+                    }
+                    cacheManager.loadCacheStream(neuve, typeToken) ?: throw Exception("Parsing failed for $cacheKey")
+                },
+                enregistrer = {
+                    if (!cacheManager.remplacer(neuve, cacheKey)) Log.w("XtreamRepository", "Copie de $cacheKey non remplacée")
+                }
+            )
+            lecture.gardeeDu?.let { siGardee?.invoke(it, lecture.erreur) }
+            Result.success(lecture.liste)
         } catch (e: Exception) {
-            Log.w("XtreamRepository", "Cache read failed for $cacheKey: ${e.message}")
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Result.failure(e)
+        } finally {
+            cacheManager.remove(neuve)
         }
-
-        // 2. Fetch from network
-        var attempt = 0
-        while (attempt < 3) {
-            try {
-                val responseBody = fetchFunction()
-                
-                // Stream response directly to cache file
-                cacheManager.putStream(cacheKey, responseBody.byteStream())
-                
-                // Parse from cache file (already streamed)
-                val parsed = cacheManager.loadCacheStream(cacheKey, typeToken)
-                return@withContext if (parsed != null) {
-                    Result.success(parsed)
-                } else {
-                    Result.failure(Exception("Parsing failed for $cacheKey"))
-                }
-            } catch (e: Exception) {
-                attempt++
-                if (attempt < 3) {
-                    val delay = attempt * 2000L
-                    kotlinx.coroutines.delay(delay)
-                } else {
-                    return@withContext Result.failure(e)
-                }
-            }
-        }
-        Result.failure(Exception("Failed after 3 attempts"))
     }
 
     /**
@@ -197,6 +261,23 @@ class XtreamRepository @Inject constructor(
      * Infos complètes du compte Xtream (bloc user_info de player_api.php) : statut, expiration,
      * connexions max et en cours, essai, formats. C'est l'appel "account info" d'Xtream.
      */
+    /**
+     * Le compte accepte-t-il la connexion, demandé au serveur À L'INSTANT (14/12/2026) ? Sert quand une liste revient
+     * vide : un abonnement fini répond souvent ainsi (util/EchecsListes.xtreamAccepte). Pas la copie de [authenticate],
+     * gardée 24 h. Toute erreur = non (la règle des 2 refus s'applique alors comme avant).
+     */
+    suspend fun accepteConnexion(baseUrl: String, username: String, password: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val json = createService(baseUrl).authenticate(username, password)
+            val info = if (json.isJsonObject) gson.fromJson(json, XtreamAuthResponse::class.java)?.user_info else null
+            be.sebo.besoplayer.util.EchecsListes.xtreamAccepte(info?.auth, info?.status)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.w("XtreamRepository", "Compte Xtream : vérification de la connexion impossible (${e.javaClass.simpleName})")
+            false
+        }
+    }
+
     suspend fun getAccountInfo(baseUrl: String, username: String, password: String): Result<XtreamAuthResponse> {
         return fetchSmallData(getCacheKey(baseUrl, username, password) + "_acct", {
             createService(baseUrl).authenticate(username, password)
@@ -205,44 +286,61 @@ class XtreamRepository @Inject constructor(
         }
     }
 
-    suspend fun getLiveCategories(baseUrl: String, username: String, password: String): Result<List<XtreamCategory>> {
-        return fetchSmallData(getCacheKey(baseUrl, username, password) + "_live_cats", {
+    // Listes avec la règle des listes gardées (util/ListesGardees, 14/12/2026) : [garderAncienne] faux pour l'index de
+    // recherche (une réponse vide y compte comme un refus, util/EchecsListes) ; [siGardee] pour le message de l'écran.
+
+    suspend fun getLiveCategories(
+        baseUrl: String, username: String, password: String,
+        garderAncienne: Boolean = true, siGardee: ((Long, Exception?) -> Unit)? = null
+    ): Result<List<XtreamCategory>> {
+        val compte = getCacheKey(baseUrl, username, password)
+        return fetchSmallList(compte + "_live_cats", compte, {
             createService(baseUrl).getLiveCategories(username, password)
-        }) { json ->
-            parseXtreamCategories(json)
-        }
+        }, { json -> parseXtreamCategories(json) }, garderAncienne, siGardee)
     }
 
-    suspend fun getLiveStreams(baseUrl: String, username: String, password: String, categoryId: Any? = null): Result<List<XtreamLiveStream>> {
+    suspend fun getLiveStreams(
+        baseUrl: String, username: String, password: String, categoryId: Any? = null,
+        garderAncienne: Boolean = true, siGardee: ((Long, Exception?) -> Unit)? = null
+    ): Result<List<XtreamLiveStream>> {
         val catId = categoryId?.toString()
-        val key = getCacheKey(baseUrl, username, password) + "_live_streams_" + (catId ?: "all")
-        return fetchLargeData(key, {
+        val compte = getCacheKey(baseUrl, username, password)
+        val key = compte + "_live_streams_" + (catId ?: "all")
+        return fetchLargeData(key, compte, {
             createService(baseUrl).getLiveStreams(username, password, categoryId = catId)
-        }, object : TypeToken<List<XtreamLiveStream>>() {})
+        }, object : TypeToken<List<XtreamLiveStream>>() {}, garderAncienne, siGardee)
     }
 
-    suspend fun getVodCategories(baseUrl: String, username: String, password: String): Result<List<XtreamCategory>> {
-        return fetchSmallData(getCacheKey(baseUrl, username, password) + "_vod_cats", {
+    suspend fun getVodCategories(
+        baseUrl: String, username: String, password: String,
+        garderAncienne: Boolean = true, siGardee: ((Long, Exception?) -> Unit)? = null
+    ): Result<List<XtreamCategory>> {
+        val compte = getCacheKey(baseUrl, username, password)
+        return fetchSmallList(compte + "_vod_cats", compte, {
             createService(baseUrl).getVodCategories(username, password)
-        }) { json ->
-            parseXtreamCategories(json)
-        }
+        }, { json -> parseXtreamCategories(json) }, garderAncienne, siGardee)
     }
 
-    suspend fun getVodStreams(baseUrl: String, username: String, password: String, catId: Any? = null): Result<List<XtreamVodStream>> {
+    suspend fun getVodStreams(
+        baseUrl: String, username: String, password: String, catId: Any? = null,
+        garderAncienne: Boolean = true, siGardee: ((Long, Exception?) -> Unit)? = null
+    ): Result<List<XtreamVodStream>> {
         val categoryId = catId?.toString()
-        val key = getCacheKey(baseUrl, username, password) + "_vod_streams_" + (categoryId ?: "all")
-        return fetchLargeData(key, {
+        val compte = getCacheKey(baseUrl, username, password)
+        val key = compte + "_vod_streams_" + (categoryId ?: "all")
+        return fetchLargeData(key, compte, {
             createService(baseUrl).getVodStreams(username, password, categoryId = categoryId)
-        }, object : TypeToken<List<XtreamVodStream>>() {})
+        }, object : TypeToken<List<XtreamVodStream>>() {}, garderAncienne, siGardee)
     }
 
-    suspend fun getSeriesCategories(baseUrl: String, username: String, password: String): Result<List<XtreamCategory>> {
-        return fetchSmallData(getCacheKey(baseUrl, username, password) + "_series_cats", {
+    suspend fun getSeriesCategories(
+        baseUrl: String, username: String, password: String,
+        garderAncienne: Boolean = true, siGardee: ((Long, Exception?) -> Unit)? = null
+    ): Result<List<XtreamCategory>> {
+        val compte = getCacheKey(baseUrl, username, password)
+        return fetchSmallList(compte + "_series_cats", compte, {
             createService(baseUrl).getSeriesCategories(username, password)
-        }) { json ->
-            parseXtreamCategories(json)
-        }
+        }, { json -> parseXtreamCategories(json) }, garderAncienne, siGardee)
     }
 
     private fun parseXtreamCategories(json: JsonElement): List<XtreamCategory>? {
@@ -289,12 +387,16 @@ class XtreamRepository @Inject constructor(
         }
     }
 
-    suspend fun getSeries(baseUrl: String, username: String, password: String, catId: Any? = null): Result<List<XtreamSeries>> {
+    suspend fun getSeries(
+        baseUrl: String, username: String, password: String, catId: Any? = null,
+        garderAncienne: Boolean = true, siGardee: ((Long, Exception?) -> Unit)? = null
+    ): Result<List<XtreamSeries>> {
         val categoryId = catId?.toString()
-        val key = getCacheKey(baseUrl, username, password) + "_series_" + (categoryId ?: "all")
-        return fetchLargeData(key, {
+        val compte = getCacheKey(baseUrl, username, password)
+        val key = compte + "_series_" + (categoryId ?: "all")
+        return fetchLargeData(key, compte, {
             createService(baseUrl).getSeries(username, password, categoryId = categoryId)
-        }, object : TypeToken<List<XtreamSeries>>() {})
+        }, object : TypeToken<List<XtreamSeries>>() {}, garderAncienne, siGardee)
     }
 
     suspend fun getSeriesInfo(baseUrl: String, username: String, password: String, seriesId: Any): Result<XtreamSeriesInfoResponse> = withContext(Dispatchers.IO) {

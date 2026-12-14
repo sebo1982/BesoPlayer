@@ -2232,6 +2232,12 @@ class PlayerViewModel @Inject constructor(
     private val cacheFolderContent = Collections.synchronizedMap(object : LinkedHashMap<String, List<PlaylistItem>>(100, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<PlaylistItem>>?): Boolean = size > (if (isTvDevice) 100 else 500)
     })
+    // Dernière liste pleine (dossiers, contenu d'un dossier) des comptes Enigma, qui n'ont pas de copie sur l'appareil,
+    // avec l'instant où elle a été reçue : une réponse vide ne la remplace pas (util/ListesGardees, 14/12/2026). Les
+    // comptes Stalker et Xtream gardent la leur sur l'appareil. « Actualiser » ne la vide pas. Même plafond que le cache.
+    private val listesPleinesEnigma = Collections.synchronizedMap(object : LinkedHashMap<String, Pair<List<PlaylistItem>, Long>>(50, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<List<PlaylistItem>, Long>>?): Boolean = size > (if (isTvDevice) 100 else 500)
+    })
     // Numéro TheMovieDB des films d'un serveur Enigma, lu dans leur description (23/11/2026), par identifiant de film.
     // Gardé à part, pas dans le film : PlaylistItem.tmdbId changerait son identifiant de progression
     // (TitresMedia.getUniversalId) et ferait perdre la reprise des films déjà commencés.
@@ -3900,10 +3906,17 @@ class PlayerViewModel @Inject constructor(
         val desactiveParRefus = !account.isActive && compteEnErreur(account.id)
         effacerRefus(account.id)
 
-        // 1. Invalider la session Stalker si nécessaire pour forcer un nouveau handshake
-        if (account.getAccountType() == AccountType.STALKER) {
-            // Un moyen simple d'invalider la session dans le repository
-            viewModelScope.launch { stalkerRepository.testConnection(account.url, account.macAddress.orEmpty()) }
+        // 1. Les copies gardées du compte ne servent plus sans redemander au serveur, et la session Stalker est oubliée ;
+        // rien n'est effacé avant d'avoir mieux (util/ListesGardees, règle de SÉBASTIEN du 14/12/2026). Avant, un
+        // testConnection lancé à part ne changeait rien aux copies : « Actualiser » relisait les mêmes pendant 24 h.
+        // Lancé tout de suite (Main.immediate) : les copies sont marquées avant que le rechargement ne parte.
+        when (account.getAccountType()) {
+            AccountType.STALKER -> viewModelScope.launch { stalkerRepository.actualiser(account.url, account.macAddress.orEmpty()) }
+            AccountType.XTREAM -> {
+                val (u, p) = getEffectiveCredentials(account)
+                xtreamRepository.actualiser(extractBaseUrl(account.url) ?: "", u ?: "", p ?: "")
+            }
+            else -> {}
         }
 
         // 2. Vider les caches pour forcer un rechargement réseau complet
@@ -3924,11 +3937,13 @@ class PlayerViewModel @Inject constructor(
         _allVodItems.value = emptyList()
         _allSeriesItems.value = emptyList()
 
-        // 3. Pour M3U & ENIGMA, supprimer le cache disque
+        // 3. Pour M3U & ENIGMA, la liste gardée sur le disque est marquée ancienne au lieu d'être effacée (14/12/2026) :
+        // elle reste affichée pendant le téléchargement, et une liste vide ne la remplace pas (util/EchecsListes). Si
+        // Android refuse de changer sa date, elle est effacée comme avant.
         if (account.getAccountType() == AccountType.M3U || account.getAccountType() == AccountType.ENIGMA) {
             val cacheFileName = "playlist_${account.url.trim().hashCode()}.m3u"
             val cacheFile = File(context.cacheDir, cacheFileName)
-            if (cacheFile.exists()) cacheFile.delete()
+            if (cacheFile.exists() && !cacheFile.setLastModified(1_000L)) cacheFile.delete()
         }
 
         // Réinitialiser les horodatages pour forcer l'indexation complète
@@ -4256,19 +4271,24 @@ class PlayerViewModel @Inject constructor(
             val travail = travaux.commencer("Chargement des dossiers ${type.uppercase()}...")
             try {
                 val (effUser, effPass) = getEffectiveCredentials(account)
+                // Listes gardées (util/ListesGardees, 14/12/2026) : date de l'ancienne copie montrée à la place d'une
+                // réponse vide (ou d'une erreur), et l'erreur s'il y en a eu une
+                var gardeeDu: Long? = null
+                var erreurServeur: Exception? = null
+                val siGardee: (Long, Exception?) -> Unit = { date, erreur -> gardeeDu = date; erreurServeur = erreur }
 
                 val res = when {
                     account.getAccountType() == AccountType.STALKER -> {
-                        stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), type)
+                        stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), type, siGardee = siGardee)
                     }
                     account.getAccountType() == AccountType.XTREAM -> {
                         val baseUrl = extractBaseUrl(account.url) ?: ""
                         val user = effUser ?: ""
                         val pass = effPass ?: ""
                         val catsRes = when(type) {
-                            "live" -> xtreamRepository.getLiveCategories(baseUrl, user, pass)
-                            "vod" -> xtreamRepository.getVodCategories(baseUrl, user, pass)
-                            else -> xtreamRepository.getSeriesCategories(baseUrl, user, pass)
+                            "live" -> xtreamRepository.getLiveCategories(baseUrl, user, pass, siGardee = siGardee)
+                            "vod" -> xtreamRepository.getVodCategories(baseUrl, user, pass, siGardee = siGardee)
+                            else -> xtreamRepository.getSeriesCategories(baseUrl, user, pass, siGardee = siGardee)
                         }
                         
                         if (catsRes.isFailure) {
@@ -4327,21 +4347,46 @@ class PlayerViewModel @Inject constructor(
                 }
 
                 if (res.isSuccess) {
-                    val list = res.getOrThrow()
+                    var list = res.getOrThrow()
+                    // Enigma n'a pas de copie sur l'appareil : la dernière liste pleine de la session reste (14/12/2026)
+                    if (account.getAccountType() == AccountType.ENIGMA) {
+                        val cleEnigma = "dossiers_${account.id}_$type"
+                        if (list.isNotEmpty()) listesPleinesEnigma[cleEnigma] = list to System.currentTimeMillis()
+                        else listesPleinesEnigma[cleEnigma]?.let { (ancienne, le) -> list = ancienne; gardeeDu = le }
+                    }
+                    val ecranDuType = when (type) { "live" -> Screen.CHANNELS; "vod" -> Screen.MOVIES; else -> Screen.SERIES }
+                    val cause = erreurServeur?.let { MessageErreur.pour(it) }
+                        ?: if (account.getAccountType() == AccountType.STALKER) stalkerRepository.raisonBox(account.url, account.macAddress.orEmpty()) else null
                     if (list.isEmpty()) {
-                         _statusMessage.emit("⚠️ Aucun dossier (catégorie) reçu du serveur.")
+                        // Un message clair au lieu d'un écran vide (14/12/2026) ; avant : « ⚠️ Aucun dossier (catégorie) reçu du serveur. »
+                        val message = be.sebo.besoplayer.util.ListesGardees.message(account.name, be.sebo.besoplayer.util.ListesGardees.Quoi.DOSSIERS, null, cause)
+                        Log.w("PlayerViewModel", "Dossiers $type de ${account.name} : aucun reçu")
+                        afficherPendant(ecranDuType, "⚠️ $message", be.sebo.besoplayer.util.ListesGardees.DUREE_MESSAGE_MS)
                     } else {
                         Log.d("PlayerViewModel", "Loaded ${list.size} folders for ${account.name}")
-                        _statusMessage.emit("✅ ${list.size} dossiers chargés.")
+                        val date = gardeeDu
+                        if (date != null) {
+                            val message = be.sebo.besoplayer.util.ListesGardees.message(account.name, be.sebo.besoplayer.util.ListesGardees.Quoi.DOSSIERS, date, cause)
+                            Log.w("PlayerViewModel", "Dossiers $type de ${account.name} : ancienne liste gardée")
+                            afficherPendant(ecranDuType, "⚠️ $message", be.sebo.besoplayer.util.ListesGardees.DUREE_MESSAGE_MS)
+                        } else {
+                            _statusMessage.emit("✅ ${list.size} dossiers chargés.")
+                        }
                     }
-                    cacheFolders[cacheKey] = list
+                    // Une liste vide ou gardée n'est plus mise en mémoire : revenir sur l'onglet repasse par la copie, et le
+                    // serveur est redemandé 30 min après la réponse vide (Stalker et Xtream, util/ListesGardees)
+                    if (list.isNotEmpty() && gardeeDu == null) cacheFolders[cacheKey] = list
                     _playlist.value = list
-                    // S'assurer que le mode fusionné réagit
-                    _screenStatuses.update { it - _currentScreen.value } 
-                } else { 
-                    val error = res.exceptionOrNull()?.message ?: "Erreur inconnue"
-                    val label = if (account.getAccountType() == AccountType.ENIGMA) "Enigma" else "Xtream"
-                    _statusMessage.emit("❌ Erreur $label : $error") 
+                    // S'assurer que le mode fusionné réagit (le message d'une liste vide ou gardée reste affiché)
+                    if (list.isNotEmpty() && gardeeDu == null) _screenStatuses.update { it - _currentScreen.value }
+                } else {
+                    val error = res.exceptionOrNull()?.let { MessageErreur.pour(it) } ?: "Erreur inconnue"
+                    val label = when (account.getAccountType()) {
+                        AccountType.ENIGMA -> "Enigma"
+                        AccountType.STALKER -> "Stalker"
+                        else -> "Xtream"
+                    }
+                    _statusMessage.emit("❌ Erreur $label : $error")
                 }
             } catch (e: Exception) { if (!MessageErreur.estAnnulation(e)) _statusMessage.emit("Exception dossiers ❌") }
             finally {
@@ -5503,17 +5548,27 @@ class PlayerViewModel @Inject constructor(
                 travail = travaux.commencer("Ouverture de ${folder.title}...")
 
                 val (effUser, effPass) = getEffectiveCredentials(account)
+                // Listes gardées (util/ListesGardees, 14/12/2026) : date de l'ancienne copie montrée à la place d'une
+                // réponse vide (ou d'une erreur), et l'erreur s'il y en a eu une
+                var gardeeDu: Long? = null
+                var erreurServeur: Exception? = null
+                val siGardee: (Long, Exception?) -> Unit = { date, erreur -> gardeeDu = date; erreurServeur = erreur }
 
-                val listeBrute: List<PlaylistItem> = when {
+                var listeBrute: List<PlaylistItem> = when {
                     account.getAccountType() == AccountType.XTREAM -> {
-                        loadXtreamFolderItems(account, folder, type, effUser, effPass)
+                        loadXtreamFolderItems(account, folder, type, effUser, effPass, siGardee)
                     }
                     account.getAccountType() == AccountType.ENIGMA && account.url.contains("enigma2.php") -> {
                         loadEnigmaFolderItems(account, folder, type, effUser, effPass)
                     }
                     else -> {
-                        loadStalkerFolderItems(account, folder, type)
+                        loadStalkerFolderItems(account, folder, type, siGardee)
                     }
+                }
+                // Enigma n'a pas de copie sur l'appareil : la dernière liste pleine de ce dossier reste (14/12/2026)
+                if (account.getAccountType() == AccountType.ENIGMA) {
+                    if (listeBrute.isNotEmpty()) listesPleinesEnigma[cacheKey] = listeBrute to System.currentTimeMillis()
+                    else listesPleinesEnigma[cacheKey]?.let { (ancienne, le) -> listeBrute = ancienne; gardeeDu = le }
                 }
                 // Deux éléments au même identifiant font planter la liste de l'écran (plantage du 19/11/2026)
                 val listResult = Identifiants.sansDoublons(listeBrute, "Ouverture du dossier ${folder.id}")
@@ -5522,10 +5577,22 @@ class PlayerViewModel @Inject constructor(
                     if (folderItemsStack.size >= 8) folderItemsStack.removeAt(0)
                     empilerDossierCourant()
                 }
-                
-                cacheFolderContent[cacheKey] = listResult
+
+                // Une liste vide ou gardée n'est plus mise en mémoire : rouvrir le dossier repasse par la copie, et le
+                // serveur est redemandé 30 min après la réponse vide (14/12/2026)
+                if (listResult.isNotEmpty() && gardeeDu == null) cacheFolderContent[cacheKey] = listResult
                 montrerDossier(folder, listResult)
                 _playerState.value = PlayerUIState.Idle
+                // Un message clair quand le dossier est vide ou montré tel qu'il était (14/12/2026)
+                val date = gardeeDu
+                if (listResult.isEmpty() || date != null) {
+                    val cause = erreurServeur?.let { MessageErreur.pour(it) }
+                        ?: if (account.getAccountType() == AccountType.STALKER) stalkerRepository.raisonBox(account.url, account.macAddress.orEmpty()) else null
+                    val quoi = if (folder.id.contains("_cat_")) be.sebo.besoplayer.util.ListesGardees.quoiPourType(type) else be.sebo.besoplayer.util.ListesGardees.Quoi.TITRES
+                    val message = be.sebo.besoplayer.util.ListesGardees.message(account.name, quoi, date, cause)
+                    Log.w("PlayerViewModel", "Dossier ${folder.id} de ${account.name} : ${if (date != null) "ancienne liste gardée" else "vide"}")
+                    afficherPendant(_currentScreen.value, "⚠️ $message", be.sebo.besoplayer.util.ListesGardees.DUREE_MESSAGE_MS)
+                }
 
             } catch (e: Exception) {
                 Log.e("PlayerViewModel", "Error entering folder: ${folder.id}", e)
@@ -5603,15 +5670,18 @@ class PlayerViewModel @Inject constructor(
         montrerDossier(folder, lignes ?: _currentFolderItems.value)
     }
 
-    private suspend fun loadXtreamFolderItems(account: M3UAccount, folder: PlaylistItem, type: String, user: String?, pass: String?): List<PlaylistItem> {
+    private suspend fun loadXtreamFolderItems(
+        account: M3UAccount, folder: PlaylistItem, type: String, user: String?, pass: String?,
+        siGardee: ((Long, Exception?) -> Unit)? = null
+    ): List<PlaylistItem> {
         val baseUrl = extractBaseUrl(account.url) ?: ""
         val u = user ?: ""
         val p = pass ?: ""
-        
+
         return if (folder.id.contains("_cat_")) {
             val id = folder.categoryId ?: extractTechnicalId(folder.id, "_cat_", account.id)
             when (type) {
-                "live" -> xtreamRepository.getLiveStreams(baseUrl, u, p, id).getOrThrow().map { s ->
+                "live" -> xtreamRepository.getLiveStreams(baseUrl, u, p, id, siGardee = siGardee).getOrThrow().map { s ->
                     val streamId = s.stream_id?.toString()?.substringBefore(".0") ?: "0"
                     PlaylistItem(
                         id = "xtream_live_${account.id}_$streamId",
@@ -5623,7 +5693,7 @@ class PlayerViewModel @Inject constructor(
                         catchupDays = s.tvArchiveDuration?.toString()?.substringBefore(".0")?.toIntOrNull()
                     )
                 }
-                "vod" -> xtreamRepository.getVodStreams(baseUrl, u, p, id).getOrThrow().map { s ->
+                "vod" -> xtreamRepository.getVodStreams(baseUrl, u, p, id, siGardee = siGardee).getOrThrow().map { s ->
                     val streamId = s.stream_id?.toString()?.substringBefore(".0") ?: "0"
                     PlaylistItem(
                         id = "xtream_vod_${account.id}_$streamId",
@@ -5632,7 +5702,7 @@ class PlayerViewModel @Inject constructor(
                         logo = s.stream_icon, group = folder.title, accountId = account.id, categoryId = id
                     )
                 }
-                else -> xtreamRepository.getSeries(baseUrl, u, p, id).getOrThrow().map { s ->
+                else -> xtreamRepository.getSeries(baseUrl, u, p, id, siGardee = siGardee).getOrThrow().map { s ->
                     val sId = s.series_id?.toString()?.substringBefore(".0") ?: ""
                     PlaylistItem(
                         id = "folder_series_info_${account.id}_$sId",
@@ -5700,7 +5770,10 @@ class PlayerViewModel @Inject constructor(
         } else emptyList()
     }
 
-    private suspend fun loadStalkerFolderItems(account: M3UAccount, folder: PlaylistItem, type: String): List<PlaylistItem> {
+    private suspend fun loadStalkerFolderItems(
+        account: M3UAccount, folder: PlaylistItem, type: String,
+        siGardee: ((Long, Exception?) -> Unit)? = null
+    ): List<PlaylistItem> {
         val pin = if (_isParentalUnlocked.value) lastEnteredPin else null
         return if (folder.id.contains("_cat_")) {
             val rawId = folder.id.substringAfter("_cat_")
@@ -5714,7 +5787,7 @@ class PlayerViewModel @Inject constructor(
             if (!filtered.isNullOrEmpty()) {
                 filtered.map { it.copy(title = it.title.replace("[${account.name}] ", ""), group = folder.title) }
             } else {
-                stalkerRepository.getItemsForFolder(account.url, account.macAddress.orEmpty(), type, "cat_$catId", pin, folder.title).getOrThrow()
+                stalkerRepository.getItemsForFolder(account.url, account.macAddress.orEmpty(), type, "cat_$catId", pin, folder.title, siGardee = siGardee).getOrThrow()
             }
         } else {
             val rawStalkerId = extractTechnicalId(folder.id, "folder_series_", account.id)
@@ -5724,7 +5797,7 @@ class PlayerViewModel @Inject constructor(
                 if (detected != null && detected.length <= 2 && detected.all { it.isDigit() }) detected else null
             } else null
 
-            stalkerRepository.getItemsForFolder(account.url, account.macAddress.orEmpty(), type, finalStalkerId, pin, folder.title, parentFolder = folder).getOrThrow().map { 
+            stalkerRepository.getItemsForFolder(account.url, account.macAddress.orEmpty(), type, finalStalkerId, pin, folder.title, parentFolder = folder, siGardee = siGardee).getOrThrow().map {
                 val isDeepFolder = it.id.contains("_episodes_") || it.id.contains("_season_") || it.id.contains("_saison_")
                 it.copy(
                     accountId = account.id, plot = it.plot ?: folder.plot, rating = it.rating ?: folder.rating,
@@ -6446,7 +6519,9 @@ class PlayerViewModel @Inject constructor(
                             val raison = be.sebo.besoplayer.util.EchecsListes.raisonListe(freshList.size, ancienneTaille)
                             Log.w("PlayerViewModel", "Mise à jour M3U de ${account?.name} : $raison, ancienne liste gardée")
                             be.sebo.besoplayer.util.BoiteNoire.evenement("Mise à jour M3U de ${account?.name} : $raison, ancienne liste gardée")
-                            account?.let { noterListeRefusee(it, be.sebo.besoplayer.util.EchecsListes.TYPE_M3U, raison) }
+                            // Fichier reçu sans erreur mais vide : le serveur accepte la connexion, le compte reste
+                            // actif (14/12/2026, util/EchecsListes.apresVide) ; une liste effondrée compte toujours.
+                            account?.let { noterListeRefusee(it, be.sebo.besoplayer.util.EchecsListes.TYPE_M3U, raison, vide = freshList.isEmpty()) }
                             return@withContext
                         }
                         // Liste acceptée : elle prend la place de l'ancienne (remplacement d'un seul coup sur Android)
@@ -7173,8 +7248,29 @@ class PlayerViewModel @Inject constructor(
         null
     }
 
-    /** Mise à jour automatique refusée : nouvel essai dans 24 h ; au 2e refus de suite, compte en erreur. */
-    private suspend fun noterListeRefusee(account: M3UAccount, type: String, raison: String) {
+    /**
+     * Le compte accepte-t-il encore la connexion, quand une liste revient vide (14/12/2026, util/EchecsListes.apresVide) ?
+     * Stalker : la session a été donnée (sinon la liste aurait échoué) et le portail ne refuse pas la box. Xtream :
+     * identifiants reconnus et abonnement actif, demandé au serveur à l'instant. M3U et autres : la liste est arrivée
+     * sans erreur, donc oui.
+     */
+    private suspend fun compteAccepteConnexion(account: M3UAccount): Boolean = when (account.getAccountType()) {
+        AccountType.STALKER -> be.sebo.besoplayer.util.ProfilStalker.accepte(
+            stalkerRepository.etatBox(account.url, account.macAddress.orEmpty())
+        )
+        AccountType.XTREAM -> {
+            val (user, pass) = getEffectiveCredentials(account)
+            xtreamRepository.accepteConnexion(extractBaseUrl(account.url) ?: "", user ?: "", pass ?: "")
+        }
+        else -> true
+    }
+
+    /**
+     * Mise à jour automatique refusée : nouvel essai dans 24 h ; au 2e refus de suite, compte en erreur.
+     * [vide] (14/12/2026) : la liste est revenue vide d'un compte qui accepte encore la connexion : nouvel essai dans
+     * 24 h aussi, mais le compte n'est jamais désactivé pour ça (règle de SÉBASTIEN, util/EchecsListes.apresVide).
+     */
+    private suspend fun noterListeRefusee(account: M3UAccount, type: String, raison: String, vide: Boolean = false) {
         val regle = be.sebo.besoplayer.util.EchecsListes
         // Pas d'internet sur l'appareil (box redémarrée, Wi-Fi coupé) : ce n'est pas le compte qui refuse. Rien n'est
         // noté, et la boucle des 15 min réessaie comme avant, jusqu'au retour d'internet (07/12/2026).
@@ -7192,6 +7288,15 @@ class PlayerViewModel @Inject constructor(
         val raisonNotee = if (fin != null) be.sebo.besoplayer.util.FinAbonnement.raison(fin) else raison
         if (fin != null) {
             be.sebo.besoplayer.util.BoiteNoire.evenement("Mise à jour $type de ${account.name} : refus ($raison), $raisonNotee")
+        } else if (vide) {
+            // Réponse vide d'un compte qui accepte la connexion (14/12/2026) : ancienne liste gardée, compte gardé actif
+            val etatVide = regle.apresVide(maintenant, raison)
+            prefsEchecs.edit().putString(regle.cle(account.id, type), regle.texte(etatVide)).apply()
+            Log.w("PlayerViewModel", "Mise à jour $type de ${account.name} : réponse vide ($raison), compte gardé actif, nouvel essai dans 24 h")
+            be.sebo.besoplayer.util.BoiteNoire.evenement(
+                "Mise à jour $type de ${account.name} : réponse vide ($raison), ancienne liste gardée, compte gardé actif, nouvel essai dans 24 h"
+            )
+            return
         }
         val etat = regle.apresRefus(etatRefus(account.id, type), maintenant, raisonNotee)
         // commit (écriture immédiate) : l'erreur doit être notée AVANT la désactivation, que l'écran Comptes suit
@@ -7412,12 +7517,16 @@ class PlayerViewModel @Inject constructor(
         // Depuis le 07/12/2026 13:31 (Sébastien) : une liste qui s'effondre (moins de 10 % de l'ancienne, ancienne d'au
         // moins 100 titres) est aussi un refus, et ne remplace pas l'ancienne. [raisonRefus] le dit sur la carte du compte.
         var raisonRefus: String? = null
+        // Vrai quand la liste est revenue VIDE sans erreur (14/12/2026) : si le compte accepte encore la connexion, ce
+        // n'est pas un refus qui compte pour le désactiver (util/EchecsListes.apresVide).
+        var reponseVide = false
         val ancienneTaille = existingCachedItems?.size ?: 0
         fun <T> recue(liste: List<T>?): List<T>? {
             val acceptee = be.sebo.besoplayer.util.EchecsListes.listeRecue(liste, isBackgroundUpdate, ancienneTaille)
             if (acceptee == null && liste != null) {
                 val raison = be.sebo.besoplayer.util.EchecsListes.raisonListe(liste.size, ancienneTaille)
                 raisonRefus = raison
+                reponseVide = liste.isEmpty()
                 Log.w("PlayerViewModel", "Mise à jour $type de ${account.name} : $raison, ancienne liste gardée")
                 be.sebo.besoplayer.util.BoiteNoire.evenement("Mise à jour $type de ${account.name} : $raison, ancienne liste gardée")
             }
@@ -7467,8 +7576,8 @@ class PlayerViewModel @Inject constructor(
 
                     when (type) {
                         "live" -> {
-                            val res = xtreamRepository.getLiveStreams(baseUrl, user, pass, "0")
-                            val streams = res.getOrNull() ?: xtreamRepository.getLiveStreams(baseUrl, user, pass, null).getOrNull()
+                            val res = xtreamRepository.getLiveStreams(baseUrl, user, pass, "0", garderAncienne = false)
+                            val streams = res.getOrNull() ?: xtreamRepository.getLiveStreams(baseUrl, user, pass, null, garderAncienne = false).getOrNull()
                             recue(streams)?.let { sList: List<be.sebo.besoplayer.data.remote.XtreamLiveStream> ->
                                 val mapped = withContext(calcul) {
                                     sList.map { s ->
@@ -7497,8 +7606,8 @@ class PlayerViewModel @Inject constructor(
                             }
                         }
                         "vod" -> {
-                            val res = xtreamRepository.getVodStreams(baseUrl, user, pass, "0")
-                            val streams = res.getOrNull() ?: xtreamRepository.getVodStreams(baseUrl, user, pass, null).getOrNull()
+                            val res = xtreamRepository.getVodStreams(baseUrl, user, pass, "0", garderAncienne = false)
+                            val streams = res.getOrNull() ?: xtreamRepository.getVodStreams(baseUrl, user, pass, null, garderAncienne = false).getOrNull()
                             recue(streams)?.let { sList: List<be.sebo.besoplayer.data.remote.XtreamVodStream> ->
                                 val mapped = withContext(calcul) {
                                     sList.map { s ->
@@ -7525,9 +7634,9 @@ class PlayerViewModel @Inject constructor(
                             }
                         }
                         "series" -> {
-                            var res = xtreamRepository.getSeries(baseUrl, user, pass, "0")
+                            var res = xtreamRepository.getSeries(baseUrl, user, pass, "0", garderAncienne = false)
                             if (res.isFailure || res.getOrNull()?.isEmpty() == true) {
-                                res = xtreamRepository.getSeries(baseUrl, user, pass, null)
+                                res = xtreamRepository.getSeries(baseUrl, user, pass, null, garderAncienne = false)
                             }
 
                             recue(res.getOrNull())?.let { series: List<be.sebo.besoplayer.data.remote.XtreamSeries> ->
@@ -7568,7 +7677,8 @@ class PlayerViewModel @Inject constructor(
                                 type = "live",
                                 catId = "all",
                                 pin = pin,
-                                categoryName = "Live"
+                                categoryName = "Live",
+                                garderAncienne = false
                             )
                             recue(res.getOrNull())?.let { list: List<PlaylistItem> ->
                                 // Préparation hors du fil principal, comme pour Xtream (27/11/2026)
@@ -7584,10 +7694,10 @@ class PlayerViewModel @Inject constructor(
                             }
                         }
                         "vod", "series" -> {
-                            var resStalker = stalkerRepository.getItemsForFolder(account.url, account.macAddress.orEmpty(), type, "cat_0", pin)
+                            var resStalker = stalkerRepository.getItemsForFolder(account.url, account.macAddress.orEmpty(), type, "cat_0", pin, garderAncienne = false)
                             var isAlreadyMapped = false
                             if (resStalker.isFailure || resStalker.getOrNull()?.isEmpty() == true) {
-                                val cats = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), type).getOrNull()
+                                val cats = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), type, garderAncienne = false).getOrNull()
                                 val allItems = java.util.Collections.synchronizedList(mutableListOf<PlaylistItem>())
                                 // Dossiers refusés (07/12/2026) : avant, ils étaient oubliés sans bruit, et une liste à
                                 // moitié pouvait remplacer l'ancienne lors d'une mise à jour automatique.
@@ -7598,7 +7708,7 @@ class PlayerViewModel @Inject constructor(
                                     cats?.forEach { cat ->
                                         launch {
                                             val catId = cat.id.substringAfter("_cat_").substringBefore(".0")
-                                            val resDossier = stalkerRepository.getItemsForFolder(account.url, account.macAddress.orEmpty(), type, catId, pin)
+                                            val resDossier = stalkerRepository.getItemsForFolder(account.url, account.macAddress.orEmpty(), type, catId, pin, garderAncienne = false)
                                             if (resDossier.isFailure) dossiersRefuses.incrementAndGet()
                                             resDossier.getOrNull()?.let { items ->
                                                 val mapped = items.map { item ->
@@ -7666,8 +7776,28 @@ class PlayerViewModel @Inject constructor(
 
                 updateCombinedItems()
                 if (!isBackgroundUpdate) {
-                    // 10 s, sans bloquer l'indexation (avant : elle attendait ces 10 s, roue d'attente comprise)
-                    afficherPendant(targetScreen, "[${account.name}] Indexation terminée ✅", be.sebo.besoplayer.util.MessagesEcrans.DUREE_INDEXATION_MS)
+                    // 10 s, sans bloquer l'indexation (avant : elle attendait ces 10 s, roue d'attente comprise).
+                    // Depuis le 14/12/2026 : plus de « Indexation terminée ✅ » sur une liste vide ou refusée (compte
+                    // « pure », profil par défaut et listes vides) ; le message dit ce qui a été reçu ou gardé.
+                    val titres = when (type) {
+                        "live" -> cacheAllLivePerAccount[account.id]?.size
+                        "vod" -> cacheAllVodPerAccount[account.id]?.size
+                        else -> cacheAllSeriesPerAccount[account.id]?.size
+                    } ?: 0
+                    val raisonBox = if (account.getAccountType() == AccountType.STALKER)
+                        stalkerRepository.raisonBox(account.url, account.macAddress.orEmpty()) else null
+                    val fin = when {
+                        listeRecue && titres > 0 -> "[${account.name}] Indexation terminée ✅"
+                        titres > 0 -> "⚠️ [${account.name}] ${raisonBox ?: (raisonRefus ?: "Aucune liste reçue")} : ancienne liste gardée"
+                        else -> "⚠️ " + be.sebo.besoplayer.util.ListesGardees.message(
+                            account.name, be.sebo.besoplayer.util.ListesGardees.quoiPourType(type), null, raisonBox
+                        )
+                    }
+                    afficherPendant(
+                        targetScreen, fin,
+                        if (fin.startsWith("⚠️")) be.sebo.besoplayer.util.ListesGardees.DUREE_MESSAGE_MS
+                        else be.sebo.besoplayer.util.MessagesEcrans.DUREE_INDEXATION_MS
+                    )
                 }
             }
 
@@ -7691,7 +7821,10 @@ class PlayerViewModel @Inject constructor(
             // Liste reçue : les refus notés s'effacent. Mise à jour automatique sans liste : refus (util/EchecsListes)
             if (compteParDossiers) {
                 if (listeRecue) noterListeRecue(account.id, type)
-                else if (isBackgroundUpdate) noterListeRefusee(account, type, raisonRefus ?: "aucune liste reçue")
+                else if (isBackgroundUpdate) noterListeRefusee(
+                    account, type, raisonRefus ?: "aucune liste reçue",
+                    vide = reponseVide && compteAccepteConnexion(account)
+                )
             }
             } catch (e: Exception) {
                 // Une annulation (compte changé) n'est pas une erreur : avant, « Erreur indexation ❌ » restait pour toujours

@@ -56,6 +56,13 @@ class StalkerRepository @Inject constructor(
     private var expirationDate: String = ""
     private val authMutex = Mutex()
 
+    // Lot listes-gardees (14/12/2026) : réponses vides et « Actualiser » par copie gardée (util/ListesGardees), instant de
+    // la dernière identification complète et état de la box donné par le profil (util/ProfilStalker), par compte
+    // (clé = portail propre + MAC, comme l'identité).
+    private val registre = be.sebo.besoplayer.util.ListesGardees.Registre()
+    private val identifieLe = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val etatsBox = java.util.concurrent.ConcurrentHashMap<String, be.sebo.besoplayer.util.ProfilStalker.Etat>()
+
     // Identité facultative de la box par compte (sn, device_id, device_id2, stb_type), clé = portail propre + MAC.
     // Vide = seule la MAC est envoyée (comportement d'avant). Voir util/StalkerIdentite.
     private val identites = java.util.concurrent.ConcurrentHashMap<String, be.sebo.besoplayer.util.StalkerIdentite.Identite>()
@@ -152,10 +159,13 @@ class StalkerRepository @Inject constructor(
                     sessionToken = cachedAuth["token"] ?: ""
                     deviceModel = cachedAuth["model"] ?: "MAG250"
                     expirationDate = cachedAuth["expiry"] ?: ""
+                    cachedAuth["box"]?.let { nom -> be.sebo.besoplayer.util.ProfilStalker.Etat.entries.firstOrNull { it.name == nom } }
+                        ?.let { etatsBox[cleIdentite(baseUrl, mac)] = it }
                     if (sessionToken.isNotBlank()) {
                         // Lue par le portail quand cette session a été enregistrée (moins de 12 h)
                         val lu = cacheManager.getFile(authCacheKey)?.lastModified() ?: System.currentTimeMillis()
                         noterFinAbonnement(baseUrl, mac, expirationDate, lu)
+                        identifieLe.merge(cleIdentite(baseUrl, mac), lu) { a, b -> maxOf(a, b) }
                         return Result.success(Unit)
                     }
                 }
@@ -165,6 +175,8 @@ class StalkerRepository @Inject constructor(
         // 3. Sinon, effectuer le handshake réel
         return withContext(Dispatchers.IO) {
             try {
+                // Noté dès l'essai : une identification qui échoue compte aussi (util/ProfilStalker.peutRenouveler)
+                identifieLe[cleIdentite(baseUrl, mac)] = System.currentTimeMillis()
                 val cleanBaseUrl = baseUrl.trim().removeSuffix("/").removeSuffix("/c")
                 fetchRaw("$cleanBaseUrl/c/version.js", mac)
                 
@@ -181,6 +193,11 @@ class StalkerRepository @Inject constructor(
                 val profile = fetchGet(profileUrl, mac, sessionToken)
                 val modeleDefaut = be.sebo.besoplayer.util.StalkerIdentite.modele(currentStbType)
                 deviceModel = profile.optJSONObject("js")?.optString("stb_type", modeleDefaut) ?: modeleDefaut
+                // Ce que le portail dit de la box (14/12/2026) : sert seulement à expliquer une liste vide
+                val jsProfil = profile.optJSONObject("js")
+                val etatBox = be.sebo.besoplayer.util.ProfilStalker.etat(jsProfil?.opt("id")?.toString(), jsProfil?.opt("status")?.toString())
+                etatsBox[cleIdentite(baseUrl, mac)] = etatBox
+                if (be.sebo.besoplayer.util.ProfilStalker.raison(etatBox) != null) Log.w(TAG, "Profil du portail : box ${etatBox.name}")
                 
                 val accountUrl = "$cleanBaseUrl$portalPath?type=account_info&action=get_main_info&JsHttpRequest=1-xml"
                 val account = fetchGet(accountUrl, mac, sessionToken)
@@ -189,7 +206,7 @@ class StalkerRepository @Inject constructor(
                 noterFinAbonnement(baseUrl, mac, expirationDate, System.currentTimeMillis())
 
                 // Sauvegarder la session en cache
-                val authData = mapOf("token" to sessionToken, "model" to deviceModel, "expiry" to expirationDate)
+                val authData = mapOf("token" to sessionToken, "model" to deviceModel, "expiry" to expirationDate, "box" to etatBox.name)
                 cacheManager.saveCache(authCacheKey, authData)
 
                 Result.success(Unit)
@@ -205,12 +222,59 @@ class StalkerRepository @Inject constructor(
         try {
             val cleanMac = formatMacAddress(mac)
             val cleanUrl = baseUrl.trim().removeSuffix("/").removeSuffix("/c")
-            lastBaseUrl = ""; resetSession(cleanUrl, cleanMac)
+            // Sous le verrou (14/12/2026) : avant, la session était remise à zéro pendant que d'autres demandes partaient
+            authMutex.withLock { lastBaseUrl = ""; resetSession(cleanUrl, cleanMac) }
             val auth = ensureAuthenticated(cleanUrl, cleanMac)
             if (auth.isFailure) return@withContext Result.failure(auth.exceptionOrNull()!!)
             Result.success("Connecté: $deviceModel (Exp: $expirationDate)")
         } catch (e: Exception) { Result.failure(e) }
     }
+
+    /**
+     * Ce que le dernier profil du portail dit de la box de ce compte, pour expliquer une liste vide
+     * (« Le portail ne reconnaît pas cette box ») ; null quand il n'explique rien. Voir util/ProfilStalker.
+     */
+    fun raisonBox(baseUrl: String, mac: String): String? =
+        if (mac.isBlank()) null else be.sebo.besoplayer.util.ProfilStalker.raison(etatsBox[cleIdentite(baseUrl, mac)])
+
+    /** État de la box d'après le dernier profil lu (util/ProfilStalker), null si jamais lu (14/12/2026). */
+    fun etatBox(baseUrl: String, mac: String): be.sebo.besoplayer.util.ProfilStalker.Etat? =
+        if (mac.isBlank()) null else etatsBox[cleIdentite(baseUrl, mac)]
+
+    /**
+     * « Actualiser » sur le compte (14/12/2026) : ses copies gardées ne servent plus sans redemander au portail, et sa
+     * session est oubliée (nouvelle identification à la prochaine demande). Rien n'est effacé : une réponse vide laisse
+     * les anciennes listes (util/ListesGardees). Avant, « Actualiser » ne touchait ni aux copies ni à la session.
+     */
+    suspend fun actualiser(baseUrl: String, mac: String) {
+        if (mac.isBlank()) return
+        val cle = cleIdentite(baseUrl, mac)
+        registre.actualiser(cle, System.currentTimeMillis())
+        val cleanUrl = baseUrl.trim().removeSuffix("/").removeSuffix("/c")
+        authMutex.withLock {
+            if (cleIdentite(lastBaseUrl, currentMac) == cle) sessionToken = ""
+            cacheManager.remove(getCacheKey(cleanUrl, mac, "auth_session"))
+            identifieLe.remove(cle)
+        }
+    }
+
+    /** Une liste du portail, avec la règle des listes gardées (util/ListesGardees) sur la copie [cacheKey]. */
+    private suspend fun lireListe(
+        cacheKey: String,
+        baseUrl: String,
+        mac: String,
+        garderAncienne: Boolean,
+        telecharger: suspend () -> List<PlaylistItem>
+    ): be.sebo.besoplayer.util.ListesGardees.Lecture<PlaylistItem> = be.sebo.besoplayer.util.ListesGardees.lire(
+        copie = cacheKey,
+        compte = cleIdentite(baseUrl, mac),
+        registre = registre,
+        garderAncienne = garderAncienne,
+        dateCopie = { cacheManager.getFile(cacheKey)?.lastModified() },
+        lireCopie = { cacheManager.loadCacheStream(cacheKey, object : TypeToken<List<PlaylistItem>>() {}) },
+        telecharger = telecharger,
+        enregistrer = { cacheManager.saveCacheStream(cacheKey, it) }
+    )
 
     private suspend fun fetchRaw(url: String, mac: String, token: String? = null): String = withContext(Dispatchers.IO) {
         val request = buildStalkerRequest(url, mac, token)
@@ -230,52 +294,76 @@ class StalkerRepository @Inject constructor(
         } catch (e: Exception) { JSONObject() }
     }
 
-    suspend fun getFolders(baseUrl: String, mac: String, type: String, pin: String? = null): Result<List<PlaylistItem>> = withContext(Dispatchers.IO) {
+    /**
+     * Dossiers d'un type (live, vod, series). Règle des listes gardées (util/ListesGardees, 14/12/2026) : une réponse
+     * vide ne remplace jamais des dossiers déjà reçus ; [garderAncienne] faux (index de recherche) rend alors une liste
+     * vide sans toucher à la copie. [siGardee] reçoit la date de l'ancienne copie quand c'est elle qui est rendue.
+     * Depuis le même jour : identification vérifiée (avant, une identification ratée laissait partir la demande sans
+     * session, et sa réponse vide était gardée 24 h) et session renouvelée quand le portail ne la reconnaît plus.
+     */
+    suspend fun getFolders(
+        baseUrl: String,
+        mac: String,
+        type: String,
+        pin: String? = null,
+        garderAncienne: Boolean = true,
+        siGardee: ((Long, Exception?) -> Unit)? = null
+    ): Result<List<PlaylistItem>> = withContext(Dispatchers.IO) {
         if (mac.isBlank()) return@withContext Result.failure(IllegalStateException("Adresse MAC manquante pour ce compte Stalker"))
         val cacheKey = getCacheKey(baseUrl, mac, "folders_$type", pin ?: "")
         try {
-            if (isRecent(cacheKey)) {
-                cacheManager.loadCacheStream(cacheKey, object : TypeToken<List<PlaylistItem>>() {})?.let {
-                    return@withContext Result.success(it)
+            val lecture = lireListe(cacheKey, baseUrl, mac, garderAncienne) {
+                val cleanUrl = baseUrl.trim().removeSuffix("/").removeSuffix("/c")
+                ensureAuthenticated(cleanUrl, mac).getOrThrow()
+                val action = if (type == "live" || type == "itv") "get_genres" else "get_categories"
+                val typeParam = if (type == "live") "itv" else type
+                var url = "$cleanUrl$portalPath?type=$typeParam&action=$action&JsHttpRequest=1-xml"
+                if (!pin.isNullOrBlank()) url += "&pass=$pin"
+                val json = lireReponseListe(cleanUrl, mac, url)
+                val data = extractJsonArray(json)
+                val folders = mutableListOf<PlaylistItem>()
+                for (i in 0 until data.length()) {
+                    val cat = data.getJSONObject(i)
+                    val id = (cat.opt("id") ?: cat.opt("number") ?: "").toString()
+                    if (id.isBlank()) continue
+                    val title = cat.optString("title").ifBlank { cat.optString("name", "Dossier") }
+                    val isAdult = title.uppercase().contains("ADULT") || title.uppercase().contains("XXX") || cat.optString("censored") == "1"
+                    folders.add(PlaylistItem(id = "folder_${type}_cat_$id", title = title, url = "folder://$id", group = type.uppercase(), isLocked = isAdult, categoryId = id))
                 }
+                folders
             }
-
-            val cleanUrl = baseUrl.trim().removeSuffix("/").removeSuffix("/c")
-            ensureAuthenticated(cleanUrl, mac)
-            val action = if (type == "live" || type == "itv") "get_genres" else "get_categories"
-            val typeParam = if (type == "live") "itv" else type
-            var url = "$cleanUrl$portalPath?type=$typeParam&action=$action&JsHttpRequest=1-xml"
-            if (!pin.isNullOrBlank()) url += "&pass=$pin"
-            val json = fetchGet(url, mac, sessionToken)
-            val data = extractJsonArray(json)
-            val folders = mutableListOf<PlaylistItem>()
-            for (i in 0 until data.length()) {
-                val cat = data.getJSONObject(i)
-                val id = (cat.opt("id") ?: cat.opt("number") ?: "").toString()
-                if (id.isBlank()) continue
-                val title = cat.optString("title").ifBlank { cat.optString("name", "Dossier") }
-                val isAdult = title.uppercase().contains("ADULT") || title.uppercase().contains("XXX") || cat.optString("censored") == "1"
-                folders.add(PlaylistItem(id = "folder_${type}_cat_$id", title = title, url = "folder://$id", group = type.uppercase(), isLocked = isAdult, categoryId = id))
-            }
-            cacheManager.saveCacheStream(cacheKey, folders)
-            Result.success(folders)
-        } catch (e: Exception) { Result.failure(e) }
+            lecture.gardeeDu?.let { siGardee?.invoke(it, lecture.erreur) }
+            lecture.erreur?.let { Log.w(TAG, "Dossiers $type : ancienne copie gardée après une erreur (${it.javaClass.simpleName})") }
+            Result.success(lecture.liste)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Result.failure(e)
+        }
     }
 
-    suspend fun getItemsForFolder(baseUrl: String, mac: String, type: String, catId: String, pin: String? = null, categoryName: String? = null, parentFolder: PlaylistItem? = null): Result<List<PlaylistItem>> = withContext(Dispatchers.IO) {
+    /**
+     * Contenu d'un dossier (ou toute la liste d'un type, catId « all » / « cat_0 »), avec la même règle des listes
+     * gardées que [getFolders].
+     */
+    suspend fun getItemsForFolder(
+        baseUrl: String,
+        mac: String,
+        type: String,
+        catId: String,
+        pin: String? = null,
+        categoryName: String? = null,
+        parentFolder: PlaylistItem? = null,
+        garderAncienne: Boolean = true,
+        siGardee: ((Long, Exception?) -> Unit)? = null
+    ): Result<List<PlaylistItem>> = withContext(Dispatchers.IO) {
         if (mac.isBlank()) return@withContext Result.failure(IllegalStateException("Adresse MAC manquante pour ce compte Stalker"))
         // « items2 » (07/12/2026) : les listes gardées avant étaient coupées à 100 pages (util/PagesStalker) ; ce nouveau
         // nom les écarte une fois, sans attendre qu'elles aient 24 h.
         val cacheKey = getCacheKey(baseUrl, mac, "items2_${type}_$catId", pin ?: "")
         try {
-            if (isRecent(cacheKey)) {
-                cacheManager.loadCacheStream(cacheKey, object : TypeToken<List<PlaylistItem>>() {})?.let {
-                    return@withContext Result.success(it)
-                }
-            }
-
+          val lecture = lireListe(cacheKey, baseUrl, mac, garderAncienne) {
             val cleanUrl = baseUrl.trim().removeSuffix("/").removeSuffix("/c")
-            ensureAuthenticated(cleanUrl, mac)
+            ensureAuthenticated(cleanUrl, mac).getOrThrow()
             val list = java.util.Collections.synchronizedList(mutableListOf<PlaylistItem>())
             val passParam = if (!pin.isNullOrBlank()) "&pass=$pin" else ""
 
@@ -367,10 +455,15 @@ class StalkerRepository @Inject constructor(
                 fun urlPage(p: Int) = "$cleanUrl$portalPath?type=$type&action=get_ordered_list&category=$realCatId&p=$p$passParam&JsHttpRequest=1-xml"
                 list.addAll(lireToutesLesPages(cleanUrl, mac, ::urlPage) { obj -> parseVodItem(obj, cleanUrl, mac, categoryName ?: "") })
             }
-            val finalList = list.toList()
-            cacheManager.saveCacheStream(cacheKey, finalList)
-            Result.success(finalList)
-        } catch (e: Exception) { Result.failure(e) }
+            list.toList()
+          }
+            lecture.gardeeDu?.let { siGardee?.invoke(it, lecture.erreur) }
+            lecture.erreur?.let { Log.w(TAG, "Dossier $type : ancienne copie gardée après une erreur (${it.javaClass.simpleName})") }
+            Result.success(lecture.liste)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Result.failure(e)
+        }
     }
 
     /**
@@ -407,24 +500,38 @@ class StalkerRepository @Inject constructor(
     /**
      * Réponse d'une page de liste. Sans « js » ni « data », le portail ne reconnaît plus la session (sa réponse est
      * alors un simple « Authorization failed. ») : nouvelle connexion au portail, une fois, puis la page est redemandée.
+     * Depuis le 14/12/2026 : pas de nouvelle connexion si la dernière a moins de 5 min (util/ProfilStalker) ; la
+     * réponse est alors rendue telle quelle (liste vide). Ce jour-là, un portail qui ne reconnaissait plus la box
+     * répondait vide à tout, et chaque liste relançait une identification complète : 3 en 40 s, pour rien.
      */
     private suspend fun lireReponseListe(cleanUrl: String, mac: String, url: String): JSONObject {
         val jeton = sessionToken
         val res = fetchGet(url, mac, jeton)
         if (res.has("js") || res.has("data")) return res
-        renouvelerSession(cleanUrl, mac, jeton)
+        if (!renouvelerSession(cleanUrl, mac, jeton)) return res
         return fetchGet(url, mac, sessionToken)
     }
 
-    /** Oublie la session [ancien] (en mémoire et sur le disque), une seule fois même si plusieurs pages la voient expirer. */
-    private suspend fun renouvelerSession(cleanUrl: String, mac: String, ancien: String) {
-        authMutex.withLock {
-            if (sessionToken == ancien) {
-                sessionToken = ""
-                cacheManager.remove(getCacheKey(cleanUrl, mac, "auth_session"))
+    /**
+     * Oublie la session [ancien] (en mémoire et sur le disque), une seule fois même si plusieurs pages la voient expirer,
+     * puis se reconnecte. Rend faux, sans rien faire, quand la dernière identification de ce compte a moins de 5 min ;
+     * vrai quand une autre page l'a déjà renouvelée (la page est alors redemandée avec la nouvelle).
+     */
+    private suspend fun renouvelerSession(cleanUrl: String, mac: String, ancien: String): Boolean {
+        val cle = cleIdentite(cleanUrl, mac)
+        val renouveler = authMutex.withLock {
+            when {
+                sessionToken != ancien -> true
+                !be.sebo.besoplayer.util.ProfilStalker.peutRenouveler(identifieLe[cle], System.currentTimeMillis()) -> false
+                else -> {
+                    sessionToken = ""
+                    cacheManager.remove(getCacheKey(cleanUrl, mac, "auth_session"))
+                    true
+                }
             }
         }
-        ensureAuthenticated(cleanUrl, mac)
+        if (renouveler) ensureAuthenticated(cleanUrl, mac)
+        return renouveler
     }
 
     private fun parseSeriesFolder(obj: JSONObject, categoryId: String): PlaylistItem {
