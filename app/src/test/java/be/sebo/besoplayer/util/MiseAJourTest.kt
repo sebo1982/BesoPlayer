@@ -75,7 +75,8 @@ class MiseAJourTest {
 
     @Test
     fun source_le_depot_du_code_plus_l_ancien_depot_de_l_appli() {
-        // 15/12/2026 : les mises à jour partent du dépôt du code, rendu public ; l'ancien dépôt BesoPlayer-app passe en privé.
+        // 15/12/2026 : les mises à jour partent du dépôt du code, rendu public ; l'ancien dépôt BesoPlayer-app reste
+        // public en archive (dernière version : la 1.0.19), mais ses fichiers ne sont plus acceptés.
         assertEquals("https://api.github.com/repos/sebo1982/BesoPlayer/releases/latest", MiseAJour.ADRESSE_DERNIERE)
         assertNull(MiseAJour.lirePublication(reponse(adresse = "https://github.com/sebo1982/BesoPlayer-app/releases/download/v1.0.18-20261214/BesoPlayer.apk")))
         assertNull(MiseAJour.lirePublication(reponse(adresse = "https://github.com/sebo1982/BesoPlayerX/releases/download/v1/BesoPlayer.apk")))
