@@ -119,6 +119,18 @@ class MiseAJourTest {
     }
 
     @Test
+    fun passage_de_1_0_20_a_1_2_0() {
+        // 15/12/2026 : la version qui suit la 1.0.20 (installée seulement sur un téléphone d'essai) est publiée en 1.2.0.
+        assertEquals("1.2.0", MiseAJour.numeroEtiquette("v1.2.0-20261215"))
+        assertTrue(MiseAJour.estPlusRecente("1.2.0", "1.0.20"))
+        assertTrue(MiseAJour.estPlusRecente("1.2.0", "1.0.19"))
+        assertTrue(MiseAJour.estPlusRecente("1.2.0", "1.0.9"))
+        assertFalse(MiseAJour.estPlusRecente("1.0.20", "1.2.0"))
+        assertFalse(MiseAJour.estPlusRecente("1.2.0", "1.2.0"))
+        assertEquals("BesoPlayer est passé en version 1.2.0", MiseAJour.messageApres("1.0.20", "1.2.0"))
+    }
+
+    @Test
     fun empreinte_publiee() {
         assertEquals(empreinte, MiseAJour.empreinteDepuisDigest("sha256:${empreinte.uppercase()}"))
         assertNull(MiseAJour.empreinteDepuisDigest("sha256:1234"))
