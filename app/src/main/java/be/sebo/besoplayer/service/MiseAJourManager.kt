@@ -36,7 +36,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /**
- * Mise à jour automatique de BesoPlayer (11/12/2026) : contrôle du dépôt public sebo1982/BesoPlayer-app,
+ * Mise à jour automatique de BesoPlayer (11/12/2026) : contrôle du dépôt public sebo1982/BesoPlayer (celui du code,
+ * depuis la 1.0.19 ; avant : sebo1982/BesoPlayer-app),
  * téléchargement, vérification et installation par l'installateur d'Android. Les règles (quand contrôler, quand
  * installer, textes) sont dans util/MiseAJour ; la boucle qui décide, dans PlayerViewModel (elle connaît la lecture).
  *

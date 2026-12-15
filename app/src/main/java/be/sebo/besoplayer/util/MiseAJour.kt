@@ -9,10 +9,12 @@ import com.google.gson.JsonParser
  * nouveau dépôt »). Ici, seulement les règles, sans Android (testées par MiseAJourTest) ; le travail (contrôle,
  * téléchargement, vérification, installation) est dans service/MiseAJourManager.
  *
- * Source : le dépôt GitHub PUBLIC sebo1982/BesoPlayer-app, qui ne contient que l'appli publiée, jamais le code (le
- * dépôt du code reste privé). Chaque version y est publiée avec l'étiquette « v<numéro>-<AAAAMMJJ> », jamais en
- * pré-version, et l'appli sous le nom « BesoPlayer.apk ». La lecture passe par l'API publique de GitHub, sans clé
- * (60 demandes par heure et par adresse : un contrôle toutes les 6 h par appareil en est très loin).
+ * Source : le dépôt GitHub PUBLIC du code, sebo1982/BesoPlayer, depuis la 1.0.19 (15/12/2026, SÉBASTIEN : « on va
+ * rendre le 1er repo de besoplayer en public et les mises à jour partiront de là »). Jusqu'à la 1.0.18, c'était le
+ * dépôt sebo1982/BesoPlayer-app (appli seule) : la 1.0.19 y a aussi été publiée pour que les appareils passent ici.
+ * Chaque version est publiée avec l'étiquette « v<numéro>-<AAAAMMJJ> », jamais en pré-version, et l'appli sous le
+ * nom « BesoPlayer.apk ». La lecture passe par l'API publique de GitHub, sans clé (60 demandes par heure et par
+ * adresse : un contrôle toutes les 6 h par appareil en est très loin).
  *
  * Garde-fous, dans l'ordre : numéro publié plus grand que celui de l'appli ; fichier venu de ce dépôt seulement ;
  * taille et empreinte SHA-256 annoncées par GitHub ; puis, sur l'appareil, même nom d'appli, numéro interne plus grand
@@ -30,10 +32,10 @@ import com.google.gson.JsonParser
 object MiseAJour {
 
     /** Dernière version publiée (API publique de GitHub). */
-    const val ADRESSE_DERNIERE = "https://api.github.com/repos/sebo1982/BesoPlayer-app/releases/latest"
+    const val ADRESSE_DERNIERE = "https://api.github.com/repos/sebo1982/BesoPlayer/releases/latest"
 
-    /** Seuls les fichiers de ce dépôt sont acceptés. */
-    const val DEBUT_ADRESSE_FICHIER = "https://github.com/sebo1982/BesoPlayer-app/releases/download/"
+    /** Seuls les fichiers de ce dépôt sont acceptés (l'ancien dépôt BesoPlayer-app ne l'est plus). */
+    const val DEBUT_ADRESSE_FICHIER = "https://github.com/sebo1982/BesoPlayer/releases/download/"
 
     /** Nom du fichier de l'appli dans chaque version publiée. */
     const val NOM_FICHIER = "BesoPlayer.apk"

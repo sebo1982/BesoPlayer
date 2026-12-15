@@ -1553,7 +1553,7 @@ fun SettingsScreen(
                         // Depuis la 1.0, versionName ne contient que le numéro : « Version 1.0 » sous le nom.
                         Text(text = "Version ${be.sebo.besoplayer.BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                         // Mises à jour automatiques (11/12/2026, util/MiseAJour) : depuis le dépôt public
-                        // sebo1982/BesoPlayer-app. Absent des versions d'essai et du banc.
+                        // sebo1982/BesoPlayer (depuis la 1.0.19). Absent des versions d'essai et du banc.
                         if (viewModel.majPossible) {
                             val etatMaj by viewModel.etatMiseAJour.collectAsStateWithLifecycle()
                             val majAuto by viewModel.majAuto.collectAsStateWithLifecycle()

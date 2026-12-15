@@ -44,10 +44,10 @@ android {
         minSdk = 24
         targetSdk = 37
         // À augmenter à chaque version publiée : un appareil ne voit une mise à jour que si ce numéro monte
-        versionCode = 25
+        versionCode = 26
         // Numéro seul (26/11/2026, Sébastien) : « À propos » l'affiche sous le nom BesoPlayer (« Version 1.0.12 »),
         // Android aussi dans les réglages de l'appli. Ne pas y remettre le nom de l'appli.
-        versionName = "1.0.18"
+        versionName = "1.0.19"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -56,7 +56,7 @@ android {
         buildConfigField("String", "TRAKT_SECRET_BROUILLE", "\"$traktSecretBrouille\"")
         buildConfigField("String", "TMDB_CLE_BROUILLEE", "\"$tmdbCleBrouillee\"")
 
-        // Mise à jour automatique depuis le dépôt public sebo1982/BesoPlayer-app (11/12/2026, util/MiseAJour) :
+        // Mise à jour automatique depuis le dépôt public sebo1982/BesoPlayer (depuis la 1.0.19, util/MiseAJour) :
         // seulement dans la version finale (voir release). Une version Google Play devra la couper (règle de Play).
         buildConfigField("boolean", "MAJ_AUTO", "false")
     }

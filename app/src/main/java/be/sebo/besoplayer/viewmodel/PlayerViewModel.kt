@@ -2329,7 +2329,7 @@ class PlayerViewModel @Inject constructor(
         settingsDataStore.paysageVideo.stateIn<Boolean?>(viewModelScope, SharingStarted.Eagerly, null)
 
     // ── MISE À JOUR AUTOMATIQUE (11/12/2026, util/MiseAJour, service/MiseAJourManager) ─────────────────────────────────
-    // Source : le dépôt public sebo1982/BesoPlayer-app. Contrôle toutes les 6 h, jamais pendant une lecture (vidéo ou
+    // Source : le dépôt public sebo1982/BesoPlayer (depuis la 1.0.19). Contrôle toutes les 6 h, jamais pendant une lecture (vidéo ou
     // radio : _videoEnCours suit le lecteur). Placé après _videoEnCours, que la boucle lit.
     /** Où en est la mise à jour, pour Réglages > À propos. */
     val etatMiseAJour: StateFlow<be.sebo.besoplayer.util.MiseAJour.Etat> = miseAJour.etat

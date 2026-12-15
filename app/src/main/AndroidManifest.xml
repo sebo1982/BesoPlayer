@@ -49,7 +49,7 @@
     <!-- ============================================================ -->
     <!-- MISE À JOUR AUTOMATIQUE (11/12/2026, util/MiseAJour)          -->
     <!-- ============================================================ -->
-    <!-- BesoPlayer télécharge les versions publiées dans le dépôt public sebo1982/BesoPlayer-app et se met à jour
+    <!-- BesoPlayer télécharge les versions publiées dans le dépôt public sebo1982/BesoPlayer et se met à jour
          lui-même. REQUEST_INSTALL_PACKAGES : Android demande une fois d'autoriser BesoPlayer à installer des applis.
          UPDATE_PACKAGES_WITHOUT_USER_ACTION : Android 12+, une appli qui se met à jour elle-même le fait sans
          confirmation. Google Play INTERDIT ce mécanisme : à retirer d'une version Play. -->

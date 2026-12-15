@@ -11,18 +11,19 @@ class MiseAJourTest {
 
     private val empreinte = "646db8d10595a9dff075cf14f883a516a03f4f05d23da56b7173e2489bcc41f1"
 
-    // Calquée sur la réponse réelle de l'API pour sebo1982/BesoPlayer-app (11/12/2026), raccourcie
+    // Calquée sur la réponse réelle de l'API (11/12/2026, alors pour sebo1982/BesoPlayer-app), raccourcie ; adresses
+    // passées au dépôt du code sebo1982/BesoPlayer le 15/12/2026 (1.0.19), même forme de réponse.
     private fun reponse(
         etiquette: String = "v1.0.12-20261211",
         prerelease: Boolean = false,
         draft: Boolean = false,
         nomFichier: String = "BesoPlayer.apk",
-        adresse: String = "https://github.com/sebo1982/BesoPlayer-app/releases/download/v1.0.12-20261211/BesoPlayer.apk",
+        adresse: String = "https://github.com/sebo1982/BesoPlayer/releases/download/v1.0.12-20261211/BesoPlayer.apk",
         taille: Long = 12742145,
         digest: String? = "sha256:$empreinte"
     ) = """
         {
-          "url": "https://api.github.com/repos/sebo1982/BesoPlayer-app/releases/1",
+          "url": "https://api.github.com/repos/sebo1982/BesoPlayer/releases/1",
           "tag_name": "$etiquette",
           "target_commitish": "main",
           "name": "BesoPlayer 1.0.12 du 11/12/2026",
@@ -68,8 +69,17 @@ class MiseAJourTest {
     fun refuse_un_autre_fichier_ou_un_autre_depot() {
         assertNull(MiseAJour.lirePublication(reponse(nomFichier = "Autre.apk")))
         assertNull(MiseAJour.lirePublication(reponse(adresse = "https://exemple.com/BesoPlayer.apk")))
-        assertNull(MiseAJour.lirePublication(reponse(adresse = "https://github.com/quelquun/BesoPlayer-app/releases/download/v1/BesoPlayer.apk")))
+        assertNull(MiseAJour.lirePublication(reponse(adresse = "https://github.com/quelquun/BesoPlayer/releases/download/v1/BesoPlayer.apk")))
         assertNull(MiseAJour.lirePublication(reponse(taille = MiseAJour.TAILLE_MAX + 1)))
+    }
+
+    @Test
+    fun source_le_depot_du_code_plus_l_ancien_depot_de_l_appli() {
+        // 15/12/2026 : les mises à jour partent du dépôt du code, rendu public ; l'ancien dépôt BesoPlayer-app passe en privé.
+        assertEquals("https://api.github.com/repos/sebo1982/BesoPlayer/releases/latest", MiseAJour.ADRESSE_DERNIERE)
+        assertNull(MiseAJour.lirePublication(reponse(adresse = "https://github.com/sebo1982/BesoPlayer-app/releases/download/v1.0.18-20261214/BesoPlayer.apk")))
+        assertNull(MiseAJour.lirePublication(reponse(adresse = "https://github.com/sebo1982/BesoPlayerX/releases/download/v1/BesoPlayer.apk")))
+        assertNotNull(MiseAJour.lirePublication(reponse(adresse = "https://github.com/sebo1982/BesoPlayer/releases/download/v1.0.19-20261215/BesoPlayer.apk")))
     }
 
     @Test
