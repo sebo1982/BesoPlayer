@@ -82,6 +82,14 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.DpSize
 import be.sebo.besoplayer.ui.components.titreDefilant
+import be.sebo.besoplayer.ui.components.RepereZoom
+import be.sebo.besoplayer.ui.components.agrandiPar
+import be.sebo.besoplayer.ui.components.pincementVideo
+import be.sebo.besoplayer.ui.components.sousTitresAuZoom
+import be.sebo.besoplayer.util.ZoomVideo
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
 
 
 // ========== ANTI-LOOP LOGGING UTILITY ==========
@@ -265,6 +273,10 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
     var showBrightnessGesture by remember { mutableStateOf(false) }
     var gestureVolumeValue by remember { mutableFloatStateOf(0f) }
     var gestureBrightnessValue by remember { mutableFloatStateOf(0f) }
+    // Volume et luminosité au début d'un glissement : remis si le glissement est annulé (un 2e doigt posé en fait un
+    // pincement, util/ZoomVideo)
+    var volumeAvantGeste by remember { mutableIntStateOf(0) }
+    var luminositeAvantGeste by remember { mutableFloatStateOf(-1f) }
 
     val updateBrightness = { newValue: Float ->
         brightness = newValue
@@ -318,6 +330,34 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
         onDispose {
             (context as? Activity)?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
+    }
+
+    // ── Zoom au pincement (sebo1982, 15/12/2026 14:06 : « quand on est en mode mobile, lorsqu'on regarde une vidéo,
+    // pourrait-on pincer l'écran pour zoomer ou dézoomer l'image ? » ; 14:21 « oui vas-y » : 100 à 400 %, cran à
+    // l'écran rempli, repère « Zoom 150 % », retour à 100 % à chaque nouvelle chaîne ou vidéo, rien de changé à
+    // 1 doigt) : util/ZoomVideo, ui/components/PincementVideo. Vidéo sur le téléphone seulement, hors image dans
+    // l'image. Les états sont lus par le geste et à la mise en page, jamais ici : pincer ne recompose pas cet écran. ──
+    val zoomVideo = remember { mutableStateOf(ZoomVideo.NEUTRE) }
+    val pincementEnCours = remember { mutableStateOf(false) }
+    val repereZoom = remember { mutableStateOf("") }
+    val vueLecteur = remember { arrayOfNulls<PlayerView>(1) }
+    val retourTactile = LocalHapticFeedback.current
+    val zoomPermis = !estTele && videoSurLeTelephone && !isInPip
+    val zoomPermisActuel = rememberUpdatedState(zoomPermis)
+    val zoomEffectif: () -> ZoomVideo.Etat = remember {
+        { if (zoomPermisActuel.value) zoomVideo.value else ZoomVideo.NEUTRE }
+    }
+    // Nouvelle chaîne ou vidéo, autre format d'image, image dans l'image, envoi à la télé : retour à 100 %
+    LaunchedEffect(currentChannel?.id, aspectRatioMode, zoomPermis) {
+        if (zoomVideo.value != ZoomVideo.NEUTRE) {
+            zoomVideo.value = ZoomVideo.NEUTRE
+            Log.w("ZoomVideo", "Zoom : retour à 100 %")
+        }
+    }
+    // Sous-titres ramenés à leur place de 100 % à chaque déplacement (la mise en page du cadre de la vidéo s'en
+    // charge aussi quand la taille change : PlayerView.sousTitresAuZoom)
+    LaunchedEffect(Unit) {
+        snapshotFlow { zoomEffectif() }.collect { e -> vueLecteur[0]?.sousTitresAuZoom(e) }
     }
 
     // Une fenêtre ouverte (options de l'appui long, confirmation, contrôle parental, reprise…), une fiche ou la
@@ -450,6 +490,34 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
             Box(modifier = Modifier.fillMaxSize()) {
                 Box(
                     modifier = Modifier.fillMaxSize()
+                        // Zoom au pincement (util/ZoomVideo) : la taille change (rotation), même zoom, image recentrée
+                        .onSizeChanged { taille ->
+                            val z = zoomVideo.value
+                            if (z.zoome) zoomVideo.value = ZoomVideo.recentrer(z, taille.width.toFloat(), taille.height.toFloat())
+                        }
+                        // Avant les gestes à 1 doigt : il voit chaque toucher en premier et les annule dès 2 doigts
+                        .pincementVideo(
+                            actif = zoomPermis,
+                            etat = zoomEffectif,
+                            cadre = { largeur, hauteur ->
+                                val cadreVideo = vueLecteur[0]?.findViewById<android.view.View>(androidx.media3.ui.R.id.exo_content_frame)
+                                ZoomVideo.cadre(
+                                    largeur, hauteur,
+                                    (cadreVideo?.width ?: 0).toFloat(), (cadreVideo?.height ?: 0).toFloat(),
+                                    zoomEffectif().echelle
+                                )
+                            },
+                            surPas = { nouvel, ecranRempli ->
+                                zoomVideo.value = nouvel
+                                repereZoom.value = ZoomVideo.repere(nouvel.echelle, ecranRempli)
+                                pincementEnCours.value = true
+                            },
+                            surCran = { retourTactile.performHapticFeedback(HapticFeedbackType.SegmentTick) },
+                            surFin = { fin ->
+                                pincementEnCours.value = false
+                                Log.w("ZoomVideo", "Zoom : ${ZoomVideo.pourcent(fin.echelle)} % (${currentChannel?.title ?: "?"})")
+                            }
+                        )
                         .pointerInput(Unit) {
                             var totalDragX = 0f
                             detectHorizontalDragGestures(
@@ -473,6 +541,8 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                             val height = size.height
                             detectVerticalDragGestures(
                                 onDragStart = { offset ->
+                                    volumeAvantGeste = currentVolume
+                                    luminositeAvantGeste = brightness
                                     if (offset.x < width / 2) {
                                         showVolumeGesture = true
                                         gestureVolumeValue = currentVolume.toFloat() / maxVolume
@@ -501,6 +571,22 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                                     showVolumeGesture = false
                                 },
                                 onDragCancel = {
+                                    // Annulé (un 2e doigt posé : c'est un pincement) : rien ne doit avoir changé
+                                    if (showVolumeGesture && currentVolume != volumeAvantGeste) {
+                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, volumeAvantGeste, 0)
+                                        currentVolume = volumeAvantGeste
+                                    }
+                                    if (showBrightnessGesture && brightness != luminositeAvantGeste) {
+                                        if (luminositeAvantGeste == -1f) {
+                                            brightness = -1f
+                                            val activity = context as? Activity
+                                            val lp = activity?.window?.attributes
+                                            lp?.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                                            activity?.window?.attributes = lp
+                                        } else {
+                                            updateBrightness(luminositeAvantGeste)
+                                        }
+                                    }
                                     showBrightnessGesture = false
                                     showVolumeGesture = false
                                 }
@@ -521,15 +607,28 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                         }
                 ) {
                     AndroidView(
-                        factory = { ctx -> PlayerView(ctx).apply { player = exoPlayer; useController = false } },
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                player = exoPlayer
+                                useController = false
+                                // Zoom au pincement : la vue est retenue pour le geste (taille du cadre de la vidéo), et
+                                // chaque mise en page de ce cadre remet les sous-titres à leur place de 100 %
+                                vueLecteur[0] = this
+                                findViewById<android.view.View>(androidx.media3.ui.R.id.exo_content_frame)
+                                    ?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> sousTitresAuZoom(zoomEffectif()) }
+                            }
+                        },
                         update = { view ->
                             if (view.player != exoPlayer) {
                                 view.player = exoPlayer
                             }
                             viewModel.applyAspectRatioMode(view, aspectRatioMode)
                         },
-                        modifier = Modifier.fillMaxSize()
+                        // Agrandie par le zoom au pincement (lu à la mesure : util/ZoomVideo, ui/components/PincementVideo)
+                        modifier = Modifier.fillMaxSize().agrandiPar(zoomEffectif)
                     )
+
+                    RepereZoom(texte = repereZoom, enCours = pincementEnCours, modifier = Modifier.align(Alignment.TopCenter))
 
                     if (showVolumeGesture) {
                         GestureIndicator(
