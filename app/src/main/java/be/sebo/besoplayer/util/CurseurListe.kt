@@ -3,7 +3,7 @@ package be.sebo.besoplayer.util
 /**
  * Où va le curseur de la télé dans une liste de chaînes, de films ou de séries (ChannelListScreen), et quand.
  *
- * Sébastien, 06/12/2026 : « Lors d'un chargement de liste, il passe par un autre item avant de revenir sur le 1er…
+ * sebo1982, 06/12/2026 : « Lors d'un chargement de liste, il passe par un autre item avant de revenir sur le 1er…
  * il passe par le menu de gauche et revient sur l'item de la chaîne ». Filmé sur la Bravia le 06/12, heure de la
  * télé incrustée (memoire/outils/tv-film) :
  * - ouverture d'un dossier : « FAVORIS » (1re ligne de l'ANCIENNE liste), puis plus rien, puis « Chaînes » dans le
@@ -100,7 +100,7 @@ object CurseurListe {
         return l.second >= debutVue && l.second + l.third <= finVue
     }
 
-    // ── Retour d'un plein écran et titre de l'en-tête (Sébastien, 06/12/2026 22:47 : « j'appuie sur retour, il
+    // ── Retour d'un plein écran et titre de l'en-tête (sebo1982, 06/12/2026 22:47 : « j'appuie sur retour, il
     // repasse d'abord par le premier item avant de se rendre sur le nom de la chaîne »). Filmé sur M6 HD : le menu
     // revenait avec la liste recréée en haut (TF1 HD, 1re ligne) pendant 0,37 s, puis la liste sautait pour mettre
     // M6 HD tout en haut, puis glissait encore pour l'amener au tiers de l'écran, et le curseur arrivait 0,75 s après

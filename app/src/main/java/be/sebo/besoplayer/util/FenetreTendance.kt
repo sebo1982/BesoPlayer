@@ -4,9 +4,9 @@ import java.util.Locale
 
 /**
  * Bulle des tendances de l'accueil de la télé.
- *  - 07/12/2026 13:31 (Sébastien, « oui » aux 3 choix proposés) : une fenêtre flottante avec le titre, l'année, la note,
+ *  - 07/12/2026 13:31 (sebo1982, « oui » aux 3 choix proposés) : une fenêtre flottante avec le titre, l'année, la note,
  *    le résumé et « Sur Prime » si c'est le cas, seulement pour les films et séries tendances de la semaine ;
- *  - 07/12/2026 14:15 (Sébastien : « tu pourras enlever l'image et coller le résumé comme une bulle de BD ») : plus
+ *  - 07/12/2026 14:15 (sebo1982 : « tu pourras enlever l'image et coller le résumé comme une bulle de BD ») : plus
  *    d'image ; la fenêtre devient une bulle de BD collée à l'affiche, sa pointe tournée vers elle. Elle reste au-dessus
  *    de la rangée, pour ne cacher ni la carte ni ses voisines, et s'étend vers le milieu de l'écran.
  * Elle s'ouvre après un vrai arrêt du curseur ([DELAI_MS]) et se ferme dès qu'il bouge : une bulle à chaque flèche

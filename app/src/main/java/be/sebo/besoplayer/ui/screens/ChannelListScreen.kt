@@ -174,7 +174,7 @@ fun ChannelListScreen(
     val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
 
     // Télé : une fiche ou la recherche globale ouverte par-dessus la liste garde le Retour, la recherche reste
-    // (Sébastien, 08/12/2026 : la fiche d'un résultat refermée, il retrouvait la liste sans sa recherche).
+    // (sebo1982, 08/12/2026 : la fiche d'un résultat refermée, il retrouvait la liste sans sa recherche).
     // Règle : util/RetourRecherche.
     val ficheParDessus by viewModel.selectedMediaDetail.collectAsStateWithLifecycle()
     val rechercheGlobaleParDessus by viewModel.isGlobalSearchOpen.collectAsStateWithLifecycle()
@@ -223,7 +223,7 @@ fun ChannelListScreen(
     LaunchedEffect(fenetreListeOuverte) { onFenetreActuel(fenetreListeOuverte) }
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { onFenetreActuel(false) } }
 
-    // Barre de défilement de la télé et touches CH+ / CH- (03/12/2026, Sébastien : « une barre pour scroller via la
+    // Barre de défilement de la télé et touches CH+ / CH- (03/12/2026, sebo1982 : « une barre pour scroller via la
     // télécommande… sans devoir faire un élément à la fois », sur la télé). Logique : util/SautListe ; dessin :
     // ui/components/BarreDefilementTele. Flèche droite depuis une ligne = la barre ; sur la barre, haut et bas sautent
     // d'un écran (plus loin si la touche reste enfoncée), OK ou gauche posent le curseur sur la ligne encadrée,
@@ -475,7 +475,7 @@ fun ChannelListScreen(
         return -1
     }
 
-    // ── Curseur de la télé dans la liste (Sébastien, 06/12/2026 : « Lors d'un chargement de liste, il passe par un
+    // ── Curseur de la télé dans la liste (sebo1982, 06/12/2026 : « Lors d'un chargement de liste, il passe par un
     // autre item avant de revenir sur le 1er… il passe par le menu de gauche et revient sur l'item de la chaîne »).
     // Avant : un seul LaunchedEffect sur le titre, la consigne et la chaîne, 300 ms plus tard, qui posait la consigne
     // « 1re ligne » sur l'ANCIENNE liste (le titre arrivait avant les lignes) et faisait remonter la ligne visée en
@@ -608,7 +608,7 @@ fun ChannelListScreen(
     }
 
     // Règle d'entrée de la liste : la ligne retenue pour ce dossier (getFocusForContext), sinon la chaîne en cours,
-    // sinon la première. 21/11/2026 (Sébastien : « il repasse toujours par le premier item avant de se rendre sur le
+    // sinon la première. 21/11/2026 (sebo1982 : « il repasse toujours par le premier item avant de se rendre sur le
     // dernier ») : si la ligne est déjà à l'écran, le curseur y va TOUT DE SUITE (demande faite dans la règle même,
     // Compose abandonne l'élément qu'il visait) ; sinon la liste défile puis la ligne est demandée, en retenant le
     // curseur où il est (cancelFocusChange) pour qu'aucun autre élément ne s'allume entre-temps (EntreeDifferee
@@ -747,7 +747,7 @@ fun ChannelListScreen(
                     }
                     Column {
                         // Télé : le titre change en même temps que la liste qu'il nomme, pas ~1 s avant elle
-                        // (Sébastien, 06/12/2026 22:47, CurseurListe.listeEnAttente) ; le nombre de lignes aussi. Sur la
+                        // (sebo1982, 06/12/2026 22:47, CurseurListe.listeEnAttente) ; le nombre de lignes aussi. Sur la
                         // télé seulement : la consigne n'y est consommée qu'à l'écran, elle resterait posée sur le téléphone.
                         val enAttente = isTv && CurseurListe.listeEnAttente(consigne, lignesAffichees())
                         val titreVoulu = if (enAttente) enTete.titre else screenTitle

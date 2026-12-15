@@ -10,7 +10,7 @@ import kotlin.math.roundToLong
  * Noms de chaînes et guide des programmes (23/11/2026, lot enigma-guide).
  *
  * Un serveur Enigma (enigma2.php) colle l'émission en cours au nom de chaque chaîne :
- * « |FR| TF1 HD [10:00 - 10:55] + 34.6 min   Les feux de l'amour » (constaté sur la télé de Sébastien).
+ * « |FR| TF1 HD [10:00 - 10:55] + 34.6 min   Les feux de l'amour » (constaté sur la télé de sebo1982).
  * Le guide cherchait donc une chaîne portant ce nom entier et ne la trouvait jamais. Ici :
  * - [separer] rend le nom seul (« |FR| TF1 HD ») et l'émission (heures, minutes restantes, titre) ;
  * - [programme] fait de cette émission un programme daté, utilisé quand le guide n'a rien pour la chaîne ;

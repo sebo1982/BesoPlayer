@@ -17,7 +17,7 @@ import org.junit.Test
 class FusionSauvegardeTest {
 
     private val usine = listOf(UserProfile.DEFAULT_USER)
-    private val principalRenomme = UserProfile.DEFAULT_USER.copy(name = "Seb", avatarColorHex = "#E91E63")
+    private val principalRenomme = UserProfile.DEFAULT_USER.copy(name = "sebo1982", avatarColorHex = "#E91E63")
     private val enfants = UserProfile(id = "a1b2", name = "Enfants", avatarColorHex = "#4CAF50")
     private val invite = UserProfile(id = "c3d4", name = "Invité")
 

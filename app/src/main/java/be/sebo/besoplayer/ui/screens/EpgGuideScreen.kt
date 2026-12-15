@@ -117,7 +117,7 @@ fun EpgGuideScreen(
         if (upcomingEpg.isNotEmpty()) grillePlacee = true
     }
 
-    // Le jour en surbrillance reste visible dans le bandeau, sans le faire glisser (demande de Sébastien, 23/11/2026) :
+    // Le jour en surbrillance reste visible dans le bandeau, sans le faire glisser (demande de sebo1982, 23/11/2026) :
     // le bandeau s'ouvre sur la veille, aujourd'hui et la suite, puis suit le jour que montre la grille.
     // Sur un écran assez large pour les six jours, rien ne bouge.
     val bandeauJours = rememberLazyListState(initialFirstVisibleItemIndex = INDEX_AUJOURDHUI - 1)

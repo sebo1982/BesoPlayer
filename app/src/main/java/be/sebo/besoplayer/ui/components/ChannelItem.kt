@@ -210,7 +210,7 @@ fun ChannelItem(
                         style = MaterialTheme.typography.bodySmall, // Un peu plus grand que labelSmall
                         color = if (isFocused) CurseurTv.texteDiscret else Color.White.copy(alpha = 0.8f),
                         maxLines = 1,
-                        // Le programme défile comme le titre (23/11/2026, Sébastien : « il manque juste le défilement
+                        // Le programme défile comme le titre (23/11/2026, sebo1982 : « il manque juste le défilement
                         // des chaînes ») : sous le curseur à la télé, toujours sur un écran tactile. C'est presque
                         // toujours cette ligne qui est coupée, le nom de la chaîne tenant le plus souvent en entier.
                         overflow = finDuTitre(titreDefile),

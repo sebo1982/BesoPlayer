@@ -9,7 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * La liste d'une section ne se perd plus en revenant d'une vidéo ou d'une autre section (Sébastien, 25/11/2026).
+ * La liste d'une section ne se perd plus en revenant d'une vidéo ou d'une autre section (sebo1982, 25/11/2026).
  */
 class MemoireSectionsTest {
 

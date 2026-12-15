@@ -1,7 +1,7 @@
 package be.sebo.besoplayer.util
 
 /**
- * Bouton maison de la télécommande du téléphone (et du widget), reçu par la télé (Sébastien, 07/12/2026 : « le
+ * Bouton maison de la télécommande du téléphone (et du widget), reçu par la télé (sebo1982, 07/12/2026 : « le
  * bouton de la télécommande du tel en forme de maison ne renvoie pas sur accueil »).
  *
  * Avant : la télé recevait « HOME » et fabriquait la touche Accueil d'Android (KEYCODE_HOME). Android ne laisse pas

@@ -51,7 +51,7 @@ import androidx.compose.ui.unit.sp
 import be.sebo.besoplayer.util.DeviceUtils
 
 /**
- * Le curseur de la télé, lisible de loin (Sébastien, 08/12/2026 10:08 : « le menu "ajouter aux favoris", "ajouter à
+ * Le curseur de la télé, lisible de loin (sebo1982, 08/12/2026 10:08 : « le menu "ajouter aux favoris", "ajouter à
  * l'écran d'accueil", etc. n'est pas très visible pour la sélection… vérifier les autres menus en même temps afin que
  * ce soit plus lisible sur la télé lorsque l'on se balade »).
  *

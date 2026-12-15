@@ -217,7 +217,7 @@ class SettingsDataStore(private val context: Context) {
 
     /**
      * « Paysage pendant les vidéos » (téléphone, 11/12/2026, util/PaysageVideo) : l'écran passe en paysage dès qu'une
-     * vidéo joue, même rotation automatique coupée. Activé par défaut (Sébastien, 11/12/2026 14:34).
+     * vidéo joue, même rotation automatique coupée. Activé par défaut (sebo1982, 11/12/2026 14:34).
      */
     val paysageVideo: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[PAYSAGE_VIDEO] ?: true

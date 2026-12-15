@@ -11,7 +11,7 @@ import kotlin.math.abs
 /**
  * Recherche par acteur et par réalisateur (10/12/2026).
  *
- * Demande de Sébastien, 10/12/2026 09:26 : « si je voulais ajouter la recherche par acteur, comment pourrions nous la
+ * Demande de sebo1982, 10/12/2026 09:26 : « si je voulais ajouter la recherche par acteur, comment pourrions nous la
  * mettre en place ? », puis à 12:40 « oui à tout » : visages sur la fiche, carte « Avec … » en tête de la recherche
  * générale et onglet « Acteurs », page de l'acteur avec ce que ses comptes proposent puis le reste de sa filmographie
  * en grisé, réalisateurs aussi, dictée au micro.

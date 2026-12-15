@@ -5,7 +5,7 @@ import be.sebo.besoplayer.data.model.PlaylistItem
 
 /**
  * Films et épisodes marqués « vu » ou « non vu » à la main, depuis le menu d'options de l'appui long
- * (demande de Sébastien du 01/12/2026 : un film, un épisode, une saison complète ou une série).
+ * (demande de sebo1982 du 01/12/2026 : un film, un épisode, une saison complète ou une série).
  *
  * « Vu » = une progression arrivée au bout (position = durée), rangée sous le même identifiant que la lecture
  * (TitresMedia.getUniversalId) : les repères verts des listes et de la fiche, le « prochain épisode » et la reprise

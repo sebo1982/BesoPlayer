@@ -4,7 +4,7 @@ package be.sebo.besoplayer.util
  * Touches de lecture de la télécommande de la télé (lecture, pause, stop, avance et retour rapides, suivant,
  * précédent).
  *
- * Sébastien, 22/11/2026 : « le bouton pause fait une pause d'une milliseconde et se relance ; le bouton avance
+ * sebo1982, 22/11/2026 : « le bouton pause fait une pause d'une milliseconde et se relance ; le bouton avance
  * rapide change l'épisode comme le bouton suivant ». Chaque touche agissait DEUX fois :
  * - l'écran de la télé ne la traitait qu'au relâchement et laissait passer l'appui ; Android passait alors cet
  *   appui au service de lecture (PlaybackService), dont Media3 traite l'appui (1.9.4, MediaSessionImpl.

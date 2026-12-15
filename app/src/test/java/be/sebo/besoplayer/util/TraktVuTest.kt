@@ -15,7 +15,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Les « vu » marqués à la main envoyés à l'historique Trakt (demande de Sébastien, 02/12/2026). */
+/** Les « vu » marqués à la main envoyés à l'historique Trakt (demande de sebo1982, 02/12/2026). */
 class TraktVuTest {
     private val gson = Gson()
     private val date0 = "1970-01-01T00:00:00.000Z"

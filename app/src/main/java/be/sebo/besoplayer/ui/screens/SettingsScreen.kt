@@ -262,7 +262,7 @@ fun SettingsScreen(
         )
     }
 
-    // Entrée dans les réglages (21/11/2026, Sébastien : « il repasse toujours par le premier item avant de se rendre
+    // Entrée dans les réglages (21/11/2026, sebo1982 : « il repasse toujours par le premier item avant de se rendre
     // sur le dernier ») : retour DIRECT sur la dernière ligne où était le curseur, sinon sur la liste. Outil officiel
     // focusRestorer, sur le groupe de l'écran (AVANT focusGroup) et sur la liste : chacun retient son enfant qui avait
     // le curseur quand il le perd, et le redemande sans attendre à l'entrée (les lignes sont des enfants directs de
@@ -647,7 +647,7 @@ fun SettingsScreen(
                                 }
 
                                 // Téléphone seulement (11/12/2026, util/PaysageVideo) : paysage dès qu'une vidéo joue,
-                                // même rotation automatique coupée. Allumé par défaut (Sébastien, 11/12/2026 14:34).
+                                // même rotation automatique coupée. Allumé par défaut (sebo1982, 11/12/2026 14:34).
                                 if (!isTv) {
                                     val paysageVideo by viewModel.paysageVideo.collectAsStateWithLifecycle()
                                     LigneInterrupteur(
@@ -687,7 +687,7 @@ fun SettingsScreen(
                                     val limit by viewModel.consecutiveEpisodesCountLimit.collectAsStateWithLifecycle(0)
                                     val limiteTexte = when (limit) { 0 -> "Illimité"; 1 -> "1 épisode"; else -> "$limit épisodes" }
                                     if (isTv) {
-                                        // Télé (07/12/2026, Sébastien : « je n'arrive pas à descendre, il reste bloqué
+                                        // Télé (07/12/2026, sebo1982 : « je n'arrive pas à descendre, il reste bloqué
                                         // sur la ligne ») : le curseur glissant prenait les quatre flèches
                                         ReglageNombreTv(
                                             titre = "Nombre d'épisodes consécutifs",
@@ -1081,7 +1081,7 @@ fun SettingsScreen(
 
                         HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
 
-                        // Fenêtre du rapport de plantage au démarrage (27/11/2026, demande de Sébastien).
+                        // Fenêtre du rapport de plantage au démarrage (27/11/2026, demande de sebo1982).
                         // Propre à cet appareil : couper sur la télé ne la coupe pas sur le téléphone.
                         SettingsSubSection(
                             title = "Rapport de plantage",
@@ -1549,7 +1549,7 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.height(16.dp))
                         Text(text = "BesoPlayer", style = MaterialTheme.typography.titleLarge, color = Color.White)
                         // Numéro lu dans l'appli elle-même (versionName de build.gradle.kts), plus écrit en dur :
-                        // « À propos » affichait encore 0.95 après le passage en 0.96 (Sébastien, 25/11/2026).
+                        // « À propos » affichait encore 0.95 après le passage en 0.96 (sebo1982, 25/11/2026).
                         // Depuis la 1.0, versionName ne contient que le numéro : « Version 1.0 » sous le nom.
                         Text(text = "Version ${be.sebo.besoplayer.BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                         // Mises à jour automatiques (11/12/2026, util/MiseAJour) : depuis le dépôt public
@@ -2148,7 +2148,7 @@ private fun SettingsFolder(
 }
 
 /**
- * Connexion Trakt par code QR, dans une fenêtre au-dessus des réglages (23/11/2026). Sébastien : « Ne pourrait-il
+ * Connexion Trakt par code QR, dans une fenêtre au-dessus des réglages (23/11/2026). sebo1982 : « Ne pourrait-il
  * pas s'ouvrir comme un popup qu'on enlèverait avec un simple appui sur retour ». Sur la télé (960 x 540 points),
  * le code était dessiné au bas d'une longue liste : il fallait jouer des flèches pour le voir en entier.
  * Ici il prend toute la hauteur de l'écran, à côté des explications.

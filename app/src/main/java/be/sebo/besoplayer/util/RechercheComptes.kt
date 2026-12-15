@@ -5,7 +5,7 @@ import be.sebo.besoplayer.data.model.PlaylistItem
 /**
  * Recherche sur TOUS les comptes actifs, par l'index enregistré sur l'appareil (29/11/2026).
  *
- * Règle de Sébastien (29/11/2026) : « La recherche doit montrer les résultats de tous les comptes actifs ».
+ * Règle de sebo1982 (29/11/2026) : « La recherche doit montrer les résultats de tous les comptes actifs ».
  * Avant, la recherche d'une section chargeait en mémoire, à CHAQUE lettre, la liste complète de chaque compte absent
  * de la mémoire (3 places par type sur la télé, 8 comptes) : le 29/11 à 20:25, sur la Bravia, la mémoire de l'appli
  * a pris 90 Mo en une minute, Android a manqué de mémoire et a fermé BesoPlayer. Désormais :

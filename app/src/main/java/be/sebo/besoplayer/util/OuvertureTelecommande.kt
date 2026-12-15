@@ -1,7 +1,7 @@
 package be.sebo.besoplayer.util
 
 /**
- * Télécommande du téléphone (24/11/2026, demande de Sébastien) : à son ouverture, la première question d'état qui
+ * Télécommande du téléphone (24/11/2026, demande de sebo1982) : à son ouverture, la première question d'état qui
  * joint une télé peut ouvrir l'appairage (avant : seulement à la première touche). Une seule proposition par
  * ouverture et par télé : appairage fait, refusé ou annulé, on n'insiste plus ; télé injoignable (éteinte, ancienne
  * adresse), la question suivante réessaie. Tant que la question d'ouverture n'a pas fini (appairage à l'écran,

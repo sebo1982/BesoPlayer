@@ -10,7 +10,7 @@ import java.util.TimeZone
  * Date de fin d'un abonnement, telle qu'un portail Stalker la donne à chaque connexion (get_main_info, champ « phone »
  * ou « expire_at »), et ce qu'on peut en conclure (07/12/2026).
  *
- * Règle de Sébastien (07/12/2026 13:31, « oui » à la proposition de 12:50) : si la date de fin est passée, un refus de
+ * Règle de sebo1982 (07/12/2026 13:31, « oui » à la proposition de 12:50) : si la date de fin est passée, un refus de
  * liste met le compte en erreur dès le 1er refus, avec « Abonnement fini le … », sans attendre 24 h de plus
  * (util/EchecsListes). Prudence : on ne conclut jamais sur une date douteuse (texte non reconnu, « Unlimited »,
  * 0000-00-00, année absurde) ni sur une date lue il y a plus de 24 h (l'abonnement a pu être renouvelé entre-temps).

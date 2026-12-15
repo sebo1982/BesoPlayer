@@ -198,7 +198,7 @@ fun HomeDashboard(
     val entreeAccueil = remember { be.sebo.besoplayer.util.EntreeDifferee() }
     val boutonsEnTete = remember { setOf("recherche", "media_local", "fermer") }
 
-    // Bulle des tendances (télé, Sébastien 07/12/2026 13:31, en bulle de BD sans image depuis 14:15) : quand le curseur
+    // Bulle des tendances (télé, sebo1982 07/12/2026 13:31, en bulle de BD sans image depuis 14:15) : quand le curseur
     // s'arrête 0,6 s sur un film ou une série des tendances, une bulle collée à l'affiche montre le titre, l'année, la
     // note, « Sur Prime » si le titre y est et le résumé ; elle se ferme dès que le curseur bouge (util/FenetreTendance).
     // Même bulle pour les séries épinglées comme dossiers depuis le 07/12/2026 22:29 (affiche + résumé, util/FichesDossiers).
@@ -235,7 +235,7 @@ fun HomeDashboard(
     )
 
     // Fiches (affiche, résumé) des séries et films épinglés, préparées en arrière-plan ; sur le téléphone aussi depuis le
-    // 08/12/2026 (Sébastien : « je vois les affiches des séries épinglées sur la tv mais pas sur le s25 »)
+    // 08/12/2026 (sebo1982 : « je vois les affiches des séries épinglées sur la tv mais pas sur le s25 »)
     val fichesDossiers by viewModel.fichesDossiers.collectAsStateWithLifecycle()
     LaunchedEffect(pinnedFolders) {
         if (pinnedFolders.isNotEmpty()) viewModel.preparerFichesDossiers(pinnedFolders)
@@ -410,7 +410,7 @@ fun HomeDashboard(
                                                         } else false
                                                     }
                                                     Key.DirectionUp -> {
-                                                        // Loupe de l'en-tête (13/12/2026, SÉBASTIEN : « pas possible de monter sur le bouton recherche
+                                                        // Loupe de l'en-tête (13/12/2026, sebo1982 : « pas possible de monter sur le bouton recherche
                                                         // à partir du premier élément… je dois aller sur le 2e élément », vu aussi sur un Formuler
                                                         // Z10 SE) : l'en-tête est le 1er élément de la LazyColumn. S'il a glissé hors de l'écran, il
                                                         // n'est plus composé : la demande rend false (« FocusRequester is not initialized ») et la
@@ -1008,7 +1008,7 @@ private fun cheminBulle(
 
 /**
  * Bulle d'une tendance (télé) : titre, année, note, « Sur Prime » quand le titre est dans un compte actif, et le résumé
- * (Sébastien 07/12/2026 13:31). Depuis 14:15, sans image, en bulle de BD collée à l'affiche, sa pointe tournée vers
+ * (sebo1982 07/12/2026 13:31). Depuis 14:15, sans image, en bulle de BD collée à l'affiche, sa pointe tournée vers
  * elle, au-dessus de la rangée (util/FenetreTendance.placer). Elle ne prend jamais le curseur.
  */
 @Composable

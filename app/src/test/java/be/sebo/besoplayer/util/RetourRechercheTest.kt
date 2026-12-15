@@ -14,7 +14,7 @@ class RetourRechercheTest {
 
     @Test fun rechercheALEcranSeReferme() = assertTrue(decider())
 
-    // Le cas de Sébastien (08/12/2026) : la fiche d'un résultat se ferme d'abord, la recherche reste
+    // Le cas de sebo1982 (08/12/2026) : la fiche d'un résultat se ferme d'abord, la recherche reste
     @Test fun ficheParDessusGardeLaRecherche() = assertFalse(decider(ficheOuverte = true))
 
     @Test fun rechercheGlobaleParDessusGardeLaRecherche() = assertFalse(decider(rechercheGlobaleOuverte = true))

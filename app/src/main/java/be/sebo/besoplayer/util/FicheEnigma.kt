@@ -5,7 +5,7 @@ import java.net.URLEncoder
 /**
  * Lecture des réponses d'un serveur Enigma (enigma2.php d'un panneau Xtream Codes) pour remplir les fiches.
  *
- * Constaté le 23/11/2026 sur le serveur de Sébastien (réponses relues, identifiants masqués) :
+ * Constaté le 23/11/2026 sur le serveur de sebo1982 (réponses relues, identifiants masqués) :
  * - films (get_vod_streams) : <description> en base64, des lignes « CLÉ: valeur » (YOUTUBE_TRAILER, GENRE, PLOT,
  *   CAST, RATING, DIRECTOR, RELEASEDATE, TMDB_ID, DURATION_SECS, DURATION, BITRATE) ;
  * - séries (get_series) : ni image ni description ; <playlist_url> = …&type=get_seasons&series_id=N ;

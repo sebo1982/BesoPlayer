@@ -4,7 +4,7 @@ import android.view.KeyEvent
 import kotlin.math.sign
 
 /**
- * Sauts rapides dans une liste de la télé (03/12/2026, Sébastien : « ajouter une barre pour scroller via la
+ * Sauts rapides dans une liste de la télé (03/12/2026, sebo1982 : « ajouter une barre pour scroller via la
  * télécommande dans les items de chaînes/films/séries/radios… descendre et monter dans la liste sans devoir faire
  * un élément à la fois », « sur la version tv » ; touches CH+ et CH- en plus, sans les chiffres).
  *

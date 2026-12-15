@@ -17,7 +17,7 @@ import java.util.TimeZone
 
 /**
  * Un « vu » marqué à la main part aussi dans l'historique Trakt du compte relié sur l'appareil (demande de
- * Sébastien du 02/12/2026, « vas y » après « L'envoi de mes "vu" a trakt ? »). Choix faits avec lui :
+ * sebo1982 du 02/12/2026, « vas y » après « L'envoi de mes "vu" a trakt ? »). Choix faits avec lui :
  *  - seulement le « vu » : le « non vu » reste dans BesoPlayer, car Trakt ne sait retirer que TOUTES les lectures
  *    d'un titre, même celles faites ailleurs ;
  *  - daté du moment du marquage.

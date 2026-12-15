@@ -2,7 +2,7 @@ package be.sebo.besoplayer.util
 
 /**
  * Glissement de la liste de la fiche sur la télé quand le curseur est en haut de la fiche (synopsis, « Plus
- * d'infos », Visionner, favori) : demande de Sébastien, 07/12/2026, « que le synopsis reste visible lorsque
+ * d'infos », Visionner, favori) : demande de sebo1982, 07/12/2026, « que le synopsis reste visible lorsque
  * j'arrive sur la fiche et disparaisse lorsque je descends ». Sans cette règle, la télé place l'élément choisi
  * au tiers de la liste, et le synopsis partait dès l'arrivée.
  * Tout en pixels. Appelé à chaque image du glissement : aucun état, seulement la position actuelle.

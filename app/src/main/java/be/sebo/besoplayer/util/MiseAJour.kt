@@ -5,11 +5,11 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 
 /**
- * Mise à jour automatique de BesoPlayer (11/12/2026, Sébastien : « peux-tu ajouter la mise à jour automatique via ce
+ * Mise à jour automatique de BesoPlayer (11/12/2026, sebo1982 : « peux-tu ajouter la mise à jour automatique via ce
  * nouveau dépôt »). Ici, seulement les règles, sans Android (testées par MiseAJourTest) ; le travail (contrôle,
  * téléchargement, vérification, installation) est dans service/MiseAJourManager.
  *
- * Source : le dépôt GitHub PUBLIC du code, sebo1982/BesoPlayer, depuis la 1.0.19 (15/12/2026, SÉBASTIEN : « on va
+ * Source : le dépôt GitHub PUBLIC du code, sebo1982/BesoPlayer, depuis la 1.0.19 (15/12/2026, sebo1982 : « on va
  * rendre le 1er repo de besoplayer en public et les mises à jour partiront de là »). Jusqu'à la 1.0.18, c'était le
  * dépôt sebo1982/BesoPlayer-app (appli seule) : la 1.0.19 y a aussi été publiée pour que les appareils passent ici.
  * Chaque version est publiée avec l'étiquette « v<numéro>-<AAAAMMJJ> », jamais en pré-version, et l'appli sous le
@@ -23,7 +23,7 @@ import com.google.gson.JsonParser
  * Play Protect (vu sur le banc le 11/12) : une version que Google ne connaît pas encore est arrêtée par sa fenêtre
  * « Analyse recommandée » (Analyser, puis « Installer ») ; Android, lui, ne demande rien. Un refus = 6 h d'attente.
  *
- * Quand installer (Sébastien, 08/12/2026, proposition retenue le 11/12) : jamais pendant une lecture (vidéo ou radio).
+ * Quand installer (sebo1982, 08/12/2026, proposition retenue le 11/12) : jamais pendant une lecture (vidéo ou radio).
  *  - Android 12 et plus récent, BesoPlayer autorisé à installer des applis : sans aucune confirmation, quand
  *    BesoPlayer est quitté depuis au moins [ABSENCE_MS] (l'appli se ferme en s'installant : pas sous les doigts).
  *  - Sinon (télé Android 9, première fois, autorisation pas encore donnée) : Android demande de confirmer ; on ne le

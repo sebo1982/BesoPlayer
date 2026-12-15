@@ -45,7 +45,7 @@ android {
         targetSdk = 37
         // À augmenter à chaque version publiée : un appareil ne voit une mise à jour que si ce numéro monte
         versionCode = 26
-        // Numéro seul (26/11/2026, Sébastien) : « À propos » l'affiche sous le nom BesoPlayer (« Version 1.0.12 »),
+        // Numéro seul (26/11/2026, sebo1982) : « À propos » l'affiche sous le nom BesoPlayer (« Version 1.0.12 »),
         // Android aussi dans les réglages de l'appli. Ne pas y remettre le nom de l'appli.
         versionName = "1.0.19"
 

@@ -1,7 +1,7 @@
 package be.sebo.besoplayer.util
 
 /**
- * Réglage chiffré à la télécommande (07/12/2026, Sébastien : « je ne sais plus descendre lorsque je suis dans
+ * Réglage chiffré à la télécommande (07/12/2026, sebo1982 : « je ne sais plus descendre lorsque je suis dans
  * menu > options > lecture > nombre d'épisodes à enchaîner… il reste bloqué sur la ligne pour modifier ce nombre »).
  *
  * Cause : le curseur glissant de Material 3 (Slider, version 1.4.0, slideOnKeyEvents) prend les QUATRE flèches :

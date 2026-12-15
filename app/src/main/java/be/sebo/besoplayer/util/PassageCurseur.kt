@@ -36,7 +36,7 @@ object PassageCurseur {
     }
 
     /**
-     * Entrée du menu où revient le curseur quand il quitte le contenu vers la gauche (Sébastien, 21/11/2026 :
+     * Entrée du menu où revient le curseur quand il quitte le contenu vers la gauche (sebo1982, 21/11/2026 :
      * « il devrait se rendre directement vers le dernier icône de menu où on se trouvait ») : la dernière entrée
      * qui a eu le curseur, si l'écran ouvert n'a pas changé depuis ; sinon l'entrée de l'écran ouvert
      * (écran changé par OK sur une entrée, par le retour ou depuis le contenu).

@@ -74,7 +74,7 @@ fun AccountMenuActions(
             ElementMenuDeroulant("Compte M3U (URL)", Icons.Default.Link) { onShowAddM3u(); expanded = false }
             ElementMenuDeroulant("Fichier M3U Local", Icons.Default.FileOpen) { onShowAddLocalM3u(); expanded = false }
             ElementMenuDeroulant("Compte Xtream", Icons.Default.Dns) { onShowAddXtream(); expanded = false }
-            // Enigma : seul le serveur du fournisseur est proposé (Sébastien, 22/11/2026 : « tu peux enlever
+            // Enigma : seul le serveur du fournisseur est proposé (sebo1982, 22/11/2026 : « tu peux enlever
             // enigma décodeur »). Un décodeur déjà enregistré garde sa fenêtre de modification (EditEnigmaDialog).
             ElementMenuDeroulant("Serveur Enigma (fournisseur)", Icons.Default.Cloud) { onShowAddEnigma(); expanded = false }
             ElementMenuDeroulant("Compte Stalker", Icons.Default.Tv) { onShowAddStalker(); expanded = false }
@@ -125,7 +125,7 @@ fun AccountMenuScreen(
         } catch (_: Exception) {}
     }
 
-    // Entrée dans les comptes (21/11/2026, Sébastien : « il repasse toujours par le premier item avant de se rendre
+    // Entrée dans les comptes (21/11/2026, sebo1982 : « il repasse toujours par le premier item avant de se rendre
     // sur le dernier ») : retour DIRECT sur le dernier bouton où était le curseur, sinon sur la liste (ou sur « + »
     // sans compte). Outil officiel focusRestorer, sur le groupe de l'écran (AVANT focusGroup) et sur la liste :
     // chacun retient son enfant qui avait le curseur, et le redemande sans attendre à l'entrée. Remplace la demande

@@ -30,7 +30,7 @@ import androidx.compose.ui.unit.sp
 /**
  * Bouton de choix d'une fenêtre sur la télé (« Reprendre » / « Recommencer », « Retirer » / « Annuler »).
  *
- * Sébastien, 07/12/2026 22:29 : « lorsque je reprends une lecture où elle en était, la couleur du bouton de choix est
+ * sebo1982, 07/12/2026 22:29 : « lorsque je reprends une lecture où elle en était, la couleur du bouton de choix est
  * difficile à reconnaître à cause de sa lumière ». Avant : un bouton plein lavande à côté d'un bouton texte lavande, et
  * la lueur claire de Material par-dessus celui qui avait le curseur : on ne voyait plus lequel était choisi.
  * Maintenant, comme le curseur de la barre de lecture : le bouton choisi est plein BLANC, texte NOIR, un peu agrandi ;

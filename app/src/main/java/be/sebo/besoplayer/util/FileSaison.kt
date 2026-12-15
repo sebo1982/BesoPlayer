@@ -8,7 +8,7 @@ import be.sebo.besoplayer.data.model.PlaylistItem
  * Avant : la file était reconstruite à partir de la fiche de l'ÉPISODE. Pour Xtream, Stalker et les listes M3U,
  * un épisode se lit comme un film : sa fiche n'a aucune saison, et la file ne contenait que l'épisode lancé.
  * Une vidéo envoyée du téléphone arrivait donc sur la télé avec une file d'un seul épisode, et la télé
- * s'arrêtait à la fin, sans épisode suivant (signalé par Sébastien le 24/11/2026).
+ * s'arrêtait à la fin, sans épisode suivant (signalé par sebo1982 le 24/11/2026).
  *
  * Maintenant :
  *  - la saison se cherche d'abord dans les fiches que l'appareil a déjà (fiche ouverte, aperçu, fiches gardées),

@@ -3,7 +3,7 @@ package be.sebo.besoplayer.util
 /**
  * Télé : touche retour quand un film ou un épisode est en pause.
  *
- * Sébastien, 21/11/2026 : impossible de mettre en pause puis revenir aux menus, il fallait faire stop. Sur la télé,
+ * sebo1982, 21/11/2026 : impossible de mettre en pause puis revenir aux menus, il fallait faire stop. Sur la télé,
  * le premier retour affichait la barre de lecture et le second arrêtait la vidéo, en pause ou non.
  *
  * Maintenant, vidéo en pause (22/11/2026) :

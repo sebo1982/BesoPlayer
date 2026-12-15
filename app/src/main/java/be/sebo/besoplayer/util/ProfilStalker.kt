@@ -9,7 +9,7 @@ package be.sebo.besoplayer.util
  * Dans le même temps, BesoPlayer refaisait toute l'identification 3 fois en 40 s : chaque liste revenue sans « js »
  * relançait une identification, qui ne pouvait rien y changer.
  *
- * Ce profil sert à expliquer une liste vide (util/ListesGardees.message). Depuis le 14/12/2026 (règle de Sébastien, « tant
+ * Ce profil sert à expliquer une liste vide (util/ListesGardees.message). Depuis le 14/12/2026 (règle de sebo1982, « tant
  * que le compte accepte la connexion »), il dit aussi si une liste vide compte pour désactiver le compte : seule une box
  * REFUSEE par le portail compte (util/EchecsListes.apresVide) ; une box INCONNUE (cas de « pure ») garde son compte actif.
  */

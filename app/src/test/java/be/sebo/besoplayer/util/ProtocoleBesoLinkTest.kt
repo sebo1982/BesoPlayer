@@ -49,7 +49,7 @@ class ProtocoleBesoLinkTest {
     private val telephone = RegistreAppairage(Memoire())
     private val ecranTele = EcranTest()
     private val serveurTele = ServeurBesoLink(tele, { "BRAVIA 4K" })
-    private val clientTelephone = ClientBesoLink(telephone, { "S25 Seb" })
+    private val clientTelephone = ClientBesoLink(telephone, { "S25 sebo1982" })
 
     private fun <T> attendre(lire: () -> T?): T {
         val fin = System.currentTimeMillis() + 5_000
@@ -110,7 +110,7 @@ class ProtocoleBesoLinkTest {
         assertTrue(issue is ServeurBesoLink.Issue.Appaire)
         val cote1 = tele.trouver(telephone.idLocal())!!
         val cote2 = telephone.trouver(tele.idLocal())!!
-        assertEquals("S25 Seb", cote1.nom)
+        assertEquals("S25 sebo1982", cote1.nom)
         assertEquals("BRAVIA 4K", cote2.nom)
         assertTrue(cote1.cleOctets().contentEquals(cote2.cleOctets()))
         assertTrue(cote1.ilMePilote && !cote1.jeLePilote)
@@ -247,7 +247,7 @@ class ProtocoleBesoLinkTest {
         assertEquals("INTERDIT", (envoi as ClientBesoLink.Envoi.Refuse).reponse)
         // La télé renvoie son état au téléphone, mais ne peut pas lui donner d'ordre
         val ecranTelephone = EcranTest()
-        val serveurTelephone = ServeurBesoLink(telephone, { "S25 Seb" })
+        val serveurTelephone = ServeurBesoLink(telephone, { "S25 sebo1982" })
         val clientTele = ClientBesoLink(tele, { "BRAVIA 4K" })
         val (etat, recu) = envoyer("STATE {\"position\":5}", clientTele, serveurTelephone, ecranTelephone)
         assertEquals(ClientBesoLink.Envoi.Ok, etat)

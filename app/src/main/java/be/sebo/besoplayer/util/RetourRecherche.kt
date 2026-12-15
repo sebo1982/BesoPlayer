@@ -3,7 +3,7 @@ package be.sebo.besoplayer.util
 /**
  * Télé : quand la touche Retour referme la recherche d'une liste (Chaînes, Films, Séries, Radio).
  *
- * Sébastien, 08/12/2026 08:43 : « Accueil -> séries tendances de la semaine -> MobLand -> recherche dans séries ->
+ * sebo1982, 08/12/2026 08:43 : « Accueil -> séries tendances de la semaine -> MobLand -> recherche dans séries ->
  * clic sur un dossier proposé -> affiche -> retour -> dossier série sans recherche (j'aimerais retourner sur le
  * résultat de la recherche) ».
  *

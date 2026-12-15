@@ -5,7 +5,7 @@ package be.sebo.besoplayer.util
  *
  * OK les accepte, Retour les masque, que le curseur soit sur elles ou non. Avant, le curseur leur était donné une
  * demi-seconde après leur apparition, sans vérification ; resté sur le fond de l'écran, OK ouvrait les menus et la
- * fenêtre ne pouvait pas être choisie (Sébastien, 24/11/2026 : « il n'a pas été possible de cliquer dessus »).
+ * fenêtre ne pouvait pas être choisie (sebo1982, 24/11/2026 : « il n'a pas été possible de cliquer dessus »).
  *
  * Menus, écran scindé ou fiche affichés : les touches gardent leur rôle habituel. Les deux fenêtres à la fois
  * (vidéo très courte) : « épisode suivant » passe d'abord, comme pour le curseur.

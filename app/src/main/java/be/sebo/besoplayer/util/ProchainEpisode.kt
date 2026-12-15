@@ -4,7 +4,7 @@ import be.sebo.besoplayer.data.model.PlaybackProgress
 import be.sebo.besoplayer.data.model.PlaylistItem
 
 /**
- * L'épisode à proposer dans la fiche d'une série (lot 4b4, 17/11/2026, demande de Sébastien).
+ * L'épisode à proposer dans la fiche d'une série (lot 4b4, 17/11/2026, demande de sebo1982).
  * C'est l'épisode regardé le plus récemment qui décide :
  * - arrêté avant 90 % : on le reprend ;
  * - vu à 90 % ou plus : on passe au suivant, dans l'ordre des saisons puis des épisodes ;

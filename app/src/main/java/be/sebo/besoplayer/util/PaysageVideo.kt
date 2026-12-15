@@ -3,7 +3,7 @@ package be.sebo.besoplayer.util
 import be.sebo.besoplayer.viewmodel.Screen
 
 /**
- * Paysage pendant les vidéos du téléphone (Sébastien, 11/12/2026 14:26 : « est-il possible de forcer le mode paysage
+ * Paysage pendant les vidéos du téléphone (sebo1982, 11/12/2026 14:26 : « est-il possible de forcer le mode paysage
  * d'un smartphone lorsqu'une vidéo est jouée malgré que l'option paysage du smartphone soit désactivée ? », puis
  * 14:34 : dès le début de la vidéo, avec les listes discrètes en paysage par-dessus, et un réglage « Paysage pendant
  * les vidéos » dans Options > Lecture, allumé par défaut).
@@ -13,7 +13,7 @@ import be.sebo.besoplayer.viewmodel.Screen
  *   (élément activity, sensorLandscape) : « The sensor is used even if the user has locked sensor-based rotation ».
  * - LIBRE : l'appli suit de nouveau le réglage du téléphone (ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED).
  * - INCHANGEE : on ne touche à rien. Image dans l'image (la petite fenêtre garde sa forme, l'orientation est revue à
- *   la sortie), et réglage pas encore lu au démarrage (pas de bascule pour rien si Sébastien l'a coupé).
+ *   la sortie), et réglage pas encore lu au démarrage (pas de bascule pour rien si sebo1982 l'a coupé).
  *
  * Paysage seulement pour une VIDÉO sur le téléphone même (ListeSurVideo.videoSurLeTelephone : une chaîne ou un titre
  * lancé, ni radio, ni envoi à un Chromecast ou à la télé, dont l'écran « Lecture sur votre TV » reste en portrait),

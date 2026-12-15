@@ -23,7 +23,7 @@ class PaysageVideoTest {
 
     @Test
     fun paysageAussiSousLesListesLAccueilLeGuideEtLesReglages() {
-        // Sébastien, 11/12/2026 14:34 : « dès le début de la vidéo, avec les listes discrètes en paysage par-dessus »
+        // sebo1982, 11/12/2026 14:34 : « dès le début de la vidéo, avec les listes discrètes en paysage par-dessus »
         for (ecran in Screen.entries.filter { it != Screen.REMOTE_CONTROL }) {
             assertEquals(ecran.name, Orientation.PAYSAGE, decider(ecran = ecran))
         }

@@ -15,7 +15,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 /**
- * Listes gardées quand un serveur répond vide (règle de SÉBASTIEN, 14/12/2026) : une liste vide ne remplace jamais
+ * Listes gardées quand un serveur répond vide (règle de sebo1982, 14/12/2026) : une liste vide ne remplace jamais
  * une liste pleine, nouvelle demande 30 min plus tard, « Actualiser » redemande sans rien effacer.
  */
 class ListesGardeesTest {

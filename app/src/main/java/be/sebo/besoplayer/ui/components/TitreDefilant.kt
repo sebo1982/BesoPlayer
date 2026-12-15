@@ -8,7 +8,7 @@ import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.text.style.TextOverflow
 
 /**
- * Titres coupés qui défilent (23/11/2026, demande de Sébastien : « faire défiler le titre lorsqu'il n'est pas
+ * Titres coupés qui défilent (23/11/2026, demande de sebo1982 : « faire défiler le titre lorsqu'il n'est pas
  * visible complètement à l'écran », pour les chaînes, les films, les séries et les radios).
  *
  * - Télécommande ou clavier (la télé) : seul l'élément sous le curseur défile. Une seule animation à la fois,

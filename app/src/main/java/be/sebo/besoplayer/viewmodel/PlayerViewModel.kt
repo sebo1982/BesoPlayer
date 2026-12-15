@@ -110,7 +110,7 @@ data class PinnedFolder(
     val screen: String = "CHANNELS",
     val group: String? = null,
     val accountId: Long? = null,
-    // Gardés à l'épinglage (07/12/2026, Sébastien : « il enregistrera l'id tmdb ce qui lui permettra d'avoir l'image et
+    // Gardés à l'épinglage (07/12/2026, sebo1982 : « il enregistrera l'id tmdb ce qui lui permettra d'avoir l'image et
     // le synopsis ») : la carte et la bulle de l'accueil s'affichent sans rien chercher. Toujours en dernier et null par
     // défaut : Gson n'écrit pas les null, le texte enregistré d'un dossier épinglé avant ne change donc pas.
     val tmdbId: String? = null,
@@ -1300,7 +1300,7 @@ class PlayerViewModel @Inject constructor(
     val trendingSeries = _trendingSeries.asStateFlow()
 
     /**
-     * Comptes actifs où se trouve une tendance de l'accueil (fenêtre flottante de la télé, Sébastien 07/12/2026 13:31) :
+     * Comptes actifs où se trouve une tendance de l'accueil (fenêtre flottante de la télé, sebo1982 07/12/2026 13:31) :
      * titres de l'index qui portent son numéro TheMovieDB, films et séries à part (un même numéro désigne un film ET une
      * série différente). Noms des comptes, dans l'ordre des comptes actifs. Une liste vide ne prouve pas l'absence : la
      * plupart des comptes ne notent pas ces numéros (Prime : 99 %), d'où « Sur … » affiché seulement quand c'est trouvé.
@@ -1578,7 +1578,7 @@ class PlayerViewModel @Inject constructor(
     // ── RAPPELS D'ÉMISSIONS (08/12/2026, util/RappelsEmissions) ─────────────────────────────────────────────────────
     // Une émission à venir de la recherche générale peut recevoir un rappel. La carte s'affiche 2 minutes avant le
     // début, en bas à droite, si BesoPlayer est ouvert ; « Y aller » propose les chaînes de tous les comptes actifs qui
-    // la diffusent. Rappels propres à cet appareil (choix de Sébastien, 08/12/2026 11:05).
+    // la diffusent. Rappels propres à cet appareil (choix de sebo1982, 08/12/2026 11:05).
     private val prefsRappels = context.getSharedPreferences("besoplayer_rappels", Context.MODE_PRIVATE)
 
     private val _rappels = MutableStateFlow(
@@ -1730,7 +1730,7 @@ class PlayerViewModel @Inject constructor(
 
     /**
      * Épingle un dossier, une série ou un film à l'accueil. [element] = le titre lui-même (dossier d'une série, film) :
-     * sa fiche est gardée avec lui (Sébastien, 07/12/2026 23:33 : « lorsque j'épinglerai un ou une film/série il
+     * sa fiche est gardée avec lui (sebo1982, 07/12/2026 23:33 : « lorsque j'épinglerai un ou une film/série il
      * enregistrera l'id tmdb ce qui lui permettra d'avoir l'image et le synopsis ») : numéro TheMovieDB, affiche,
      * résumé, année et note. Gardés aussi quand TheMovieDB ne connaît pas le titre (« Power : Nemesis »).
      */
@@ -1744,7 +1744,7 @@ class PlayerViewModel @Inject constructor(
             val base = PinnedFolder(id, title, screen, group, compte)
             val film = !radio && element != null && !f.aUneFiche(id) && isMovieItem(element)
             val folder = if (radio && element != null) {
-                // Une radio (Sébastien, 07/12/2026 23:46 : « tu peux épingler une radio aussi ») : son logo et la radio
+                // Une radio (sebo1982, 07/12/2026 23:46 : « tu peux épingler une radio aussi ») : son logo et la radio
                 // elle-même, pour la lancer depuis l'accueil ; rien à chercher (ni liste, ni TheMovieDB)
                 base.copy(affiche = f.utile(element.logo), element = element)
             } else if (element != null && (film || f.aUneFiche(id))) {
@@ -1828,7 +1828,7 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    // Affiche et bulle des dossiers épinglés qui sont des séries (télé, Sébastien 07/12/2026 : « mettre l'image sur les
+    // Affiche et bulle des dossiers épinglés qui sont des séries (télé, sebo1982 07/12/2026 : « mettre l'image sur les
     // dossiers ajoutés à l'écran d'accueil avec la bulle comme sur les films/tendances »). Une fiche par dossier, gardée
     // tant que l'appli tourne ; un dossier sans fiche (pas d'internet, rien trouvé) est redemandé au prochain accueil.
     private val _fichesDossiers = MutableStateFlow<Map<String, be.sebo.besoplayer.util.FichesDossiers.Fiche>>(emptyMap())
@@ -1869,7 +1869,7 @@ class PlayerViewModel @Inject constructor(
      * Fiche d'un dossier épinglé : affiche, résumé, année et note de la liste du compte (index de recherche), puis du
      * fournisseur Xtream (sa liste des séries ne garde pas le résumé), sinon de TheMovieDB (par son numéro s'il est
      * connu, sinon par son nom sans « |FR| » ni « (MULTI) »). Null si rien d'utile.
-     * Correction du 07/12/2026 23:00 (Sébastien : « le dossier épinglé n'a pas d'affiche et de synopsis en bulle ») :
+     * Correction du 07/12/2026 23:00 (sebo1982 : « le dossier épinglé n'a pas d'affiche et de synopsis en bulle ») :
      * la liste range ses titres avec « [compte] » devant, le compte du dossier peut avoir changé de numéro depuis son
      * épinglage, et TheMovieDB ne connaît pas toutes les séries (« Power : Nemesis » : 0 résultat).
      */
@@ -2123,7 +2123,7 @@ class PlayerViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // Émission en cours de la chaîne qui joue, pour la barre de lecture (télé et téléphone) et la notification du
-    // téléphone (Sébastien, 01/12/2026 : « voir le titre joué dans la barre de lecture (le programme joué pour une
+    // téléphone (sebo1982, 01/12/2026 : « voir le titre joué dans la barre de lecture (le programme joué pour une
     // chaîne) »). Une lecture du guide au changement de chaîne, puis à la fin de chaque émission (util/ProgrammeEnCours),
     // même appli cachée puisque la notification et l'écran verrouillé la montrent : pas de boucle à la minute.
     // Même règle que les listes (updateEpgSnapshot) : le guide d'abord, sinon l'émission annoncée par le serveur Enigma.
@@ -2186,7 +2186,7 @@ class PlayerViewModel @Inject constructor(
 
     // Historiques pour le bouton Retour
     private val navigationStack = Stack<Screen>()
-    // Un niveau de la pile des dossiers : ses lignes ET son titre (06/12/2026, Sébastien : « remonter d'un
+    // Un niveau de la pile des dossiers : ses lignes ET son titre (06/12/2026, sebo1982 : « remonter d'un
     // sous-dossier laisse le titre du sous-dossier »). Avant, seules les lignes étaient gardées : backToFolders
     // rendait la liste du dossier parent sous le titre du sous-dossier qu'on venait de quitter.
     private data class NiveauDossier(val lignes: List<PlaylistItem>, val titre: String)
@@ -2244,7 +2244,7 @@ class PlayerViewModel @Inject constructor(
     private val tmdbFilmsEnigma = java.util.concurrent.ConcurrentHashMap<String, String>()
     // Séries Enigma déjà lues en entier (saisons et épisodes), redemandées au serveur seulement après 30 minutes, et
     // jamais plus de deux demandes à la fois (23/11/2026) : un fournisseur peut bloquer une adresse qui l'interroge
-    // trop souvent (crainte de Sébastien), et la fiche, son aperçu et l'épisode suivant relisent la même série.
+    // trop souvent (crainte de sebo1982), et la fiche, son aperçu et l'épisode suivant relisent la même série.
     private val seriesEnigmaLues = Collections.synchronizedMap(object : LinkedHashMap<String, SerieEnigma>(20, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SerieEnigma>?): Boolean = size > 30
     })
@@ -2710,7 +2710,7 @@ class PlayerViewModel @Inject constructor(
                 }
 
                 // 1. Index de l'appareil. Chaînes, films et séries (29/11/2026, util/RechercheComptes) : TOUS les comptes
-                // actifs (règle de Sébastien), par le titre et, pour les films et les séries, par les numéros
+                // actifs (règle de sebo1982), par le titre et, pour les films et les séries, par les numéros
                 // TheMovieDB en tête. Avant : l'index du seul compte affiché, et à chaque lettre le chargement en
                 // mémoire des listes complètes des autres comptes (setSearchQuery), pour le repli ci-dessous.
                 val sectionIndex = categoryType?.takeIf { it == "live" || it == "vod" || it == "series" }
@@ -3907,7 +3907,7 @@ class PlayerViewModel @Inject constructor(
         effacerRefus(account.id)
 
         // 1. Les copies gardées du compte ne servent plus sans redemander au serveur, et la session Stalker est oubliée ;
-        // rien n'est effacé avant d'avoir mieux (util/ListesGardees, règle de SÉBASTIEN du 14/12/2026). Avant, un
+        // rien n'est effacé avant d'avoir mieux (util/ListesGardees, règle de sebo1982 du 14/12/2026). Avant, un
         // testConnection lancé à part ne changeait rien aux copies : « Actualiser » relisait les mêmes pendant 24 h.
         // Lancé tout de suite (Main.immediate) : les copies sont marquées avant que le rechargement ne parte.
         when (account.getAccountType()) {
@@ -3972,7 +3972,7 @@ class PlayerViewModel @Inject constructor(
             // 1. Sauvegarder l'état de l'ancien écran TEL QU'IL EST. Avant le 25/11/2026, avec plusieurs comptes, la
             // catégorie ouverte était refermée (et le compte replié) AVANT cette sauvegarde quand on allait vers
             // Chaînes, Films ou Séries : en revenant, la section montrait la liste des sources et la catégorie était
-            // perdue (Sébastien : « je dois revenir en arrière et recliquer dessus »). Voir util/MemoireSections.
+            // perdue (sebo1982 : « je dois revenir en arrière et recliquer dessus »). Voir util/MemoireSections.
             screenInsideFolder[oldScreen] = _isInsideFolder.value
             screenFolderItems[oldScreen] = _currentFolderItems.value
             screenPlaylist[oldScreen] = _playlist.value
@@ -4078,7 +4078,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     /**
-     * Télé : referme le serveur déplié de la liste des sources et pose le curseur sur sa ligne (Sébastien, 07/12/2026 :
+     * Télé : referme le serveur déplié de la liste des sources et pose le curseur sur sa ligne (sebo1982, 07/12/2026 :
      * « un appui retour pour fermer la liste d'un serveur avant qu'un autre appui retour ne dirige vers le menu
      * latéral »). Faux si le Retour doit suivre son chemin habituel (util/RetourServeur).
      */
@@ -4126,7 +4126,7 @@ class PlayerViewModel @Inject constructor(
         }
 
         // 1 bis. Télé, film ou épisode en pause : le retour mène aux menus sans arrêter la vidéo, puis y ramène
-        // (Sébastien, 21/11/2026 : « impossible de mettre en pause puis revenir aux menus », il fallait faire stop).
+        // (sebo1982, 21/11/2026 : « impossible de mettre en pause puis revenir aux menus », il fallait faire stop).
         val enCours = _currentChannel.value
         when (RetourEnPause.decider(
             estTele = DeviceUtils.isTv(context),
@@ -4187,7 +4187,7 @@ class PlayerViewModel @Inject constructor(
         if (_currentChannel.value != null) {
             if (!isMenuVisible.value) {
                 if (DeviceUtils.isTv(context) && _currentChannel.value?.let { isTvChannel(it) } == true) {
-                    // Le curseur revient sur la chaîne qui joue, même changée en plein écran (Sébastien, 06/12/2026
+                    // Le curseur revient sur la chaîne qui joue, même changée en plein écran (sebo1982, 06/12/2026
                     // 22:47 : « il pourrait se rendre sur la chaîne lue directement »). Seulement dans une liste :
                     // l'Accueil n'applique pas de consigne, elle y resterait posée. Absente de la liste ouverte : la
                     // liste prend sa ligne habituelle (CurseurListe.cible).
@@ -6513,7 +6513,7 @@ class PlayerViewModel @Inject constructor(
                         val freshList = parseCacheFile(fichierNeuf)
 
                         // Mise à jour automatique : une liste vide ou effondrée (moins de 10 % de l'ancienne) est un refus
-                        // et ne remplace pas l'ancienne, qui reste affichée (util/EchecsListes, Sébastien 07/12/2026 13:31)
+                        // et ne remplace pas l'ancienne, qui reste affichée (util/EchecsListes, sebo1982 07/12/2026 13:31)
                         if (be.sebo.besoplayer.util.EchecsListes.listeRecue(freshList, isBackgroundDownload, ancienneTaille) == null) {
                             fichierNeuf.delete()
                             val raison = be.sebo.besoplayer.util.EchecsListes.raisonListe(freshList.size, ancienneTaille)
@@ -6680,7 +6680,7 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    // --- Marquer « vu » ou « non vu » depuis le menu de l'appui long (demande de Sébastien, 01/12/2026, util/MarquageVu) ---
+    // --- Marquer « vu » ou « non vu » depuis le menu de l'appui long (demande de sebo1982, 01/12/2026, util/MarquageVu) ---
 
     /** Ce que le menu d'options peut marquer pour ce titre : lui-même, sa saison, sa série, ou rien. */
     fun porteeMarquageVu(item: PlaylistItem): be.sebo.besoplayer.util.MarquageVu.Portee = be.sebo.besoplayer.util.MarquageVu.portee(item)
@@ -6781,7 +6781,7 @@ class PlayerViewModel @Inject constructor(
 
     /**
      * Titre à AFFICHER dans les listes, les cartes et les fenêtres : le titre mis en forme sans ses parenthèses vides
-     * (Sébastien, 07/12/2026 : « Le FR reste mais les parenthèses peuvent partir », puis les cartes « Séries à
+     * (sebo1982, 07/12/2026 : « Le FR reste mais les parenthèses peuvent partir », puis les cartes « Séries à
      * terminer »). Jamais pour un identifiant : getFormattedTitleForItem fabrique ceux de la progression.
      */
     fun titreAffiche(item: PlaylistItem): String = be.sebo.besoplayer.util.BarreLecture.sansParenthesesVides(getFormattedTitleForItem(item))
@@ -6893,7 +6893,7 @@ class PlayerViewModel @Inject constructor(
 
     /**
      * Télé, chaîne en direct sous les menus discrets (écran scindé) : 10 s sans touche, les menus s'effacent et la
-     * chaîne passe en plein écran, comme au 2e appui sur OK (Sébastien, 05/12/2026, util/ListeSurVideo). Le retour
+     * chaîne passe en plein écran, comme au 2e appui sur OK (sebo1982, 05/12/2026, util/ListeSurVideo). Le retour
      * les rouvre (handleBack, point 2). Ailleurs, seulement les menus.
      */
     fun pleinEcranDirect() {
@@ -7268,7 +7268,7 @@ class PlayerViewModel @Inject constructor(
     /**
      * Mise à jour automatique refusée : nouvel essai dans 24 h ; au 2e refus de suite, compte en erreur.
      * [vide] (14/12/2026) : la liste est revenue vide d'un compte qui accepte encore la connexion : nouvel essai dans
-     * 24 h aussi, mais le compte n'est jamais désactivé pour ça (règle de SÉBASTIEN, util/EchecsListes.apresVide).
+     * 24 h aussi, mais le compte n'est jamais désactivé pour ça (règle de sebo1982, util/EchecsListes.apresVide).
      */
     private suspend fun noterListeRefusee(account: M3UAccount, type: String, raison: String, vide: Boolean = false) {
         val regle = be.sebo.besoplayer.util.EchecsListes
@@ -7282,7 +7282,7 @@ class PlayerViewModel @Inject constructor(
             return
         }
         val maintenant = System.currentTimeMillis()
-        // Abonnement fini (Sébastien, 07/12/2026 13:31) : date de fin donnée par le portail Stalker de CE compte il y a
+        // Abonnement fini (sebo1982, 07/12/2026 13:31) : date de fin donnée par le portail Stalker de CE compte il y a
         // moins de 24 h, et déjà passée = erreur dès ce 1er refus, avec la date, sans attendre 24 h de plus.
         val fin = finAbonnementPassee(account, maintenant)
         val raisonNotee = if (fin != null) be.sebo.besoplayer.util.FinAbonnement.raison(fin) else raison
@@ -7313,7 +7313,7 @@ class PlayerViewModel @Inject constructor(
             be.sebo.besoplayer.util.BoiteNoire.evenement("Compte ${account.name} en erreur et désactivé : $quoi refusée, ${etat.raison}")
             _statusMessage.emit("⚠️ [${account.name}] ${etat.raison} : compte désactivé. Comptes pour le réactiver")
         } else if (regle.enErreur(etat)) {
-            // Règle de Sébastien (07/12/2026 13:07) : au 2e refus, le compte est désactivé, avec le message d'erreur sur
+            // Règle de sebo1982 (07/12/2026 13:07) : au 2e refus, le compte est désactivé, avec le message d'erreur sur
             // sa carte dans Comptes. Il sort des sections et de la recherche ; s'il était affiché, l'appli passe au
             // compte actif suivant (collecte des comptes actifs). Le réactiver efface ses refus (AccountViewModel).
             try {
@@ -7514,7 +7514,7 @@ class PlayerViewModel @Inject constructor(
         // Vrai quand une liste a été reçue et rangée ; sinon, pour une mise à jour automatique, c'est un refus. Une liste
         // vide reçue alors que l'ancienne avait des titres est un refus et ne la remplace pas (compte expiré).
         var listeRecue = false
-        // Depuis le 07/12/2026 13:31 (Sébastien) : une liste qui s'effondre (moins de 10 % de l'ancienne, ancienne d'au
+        // Depuis le 07/12/2026 13:31 (sebo1982) : une liste qui s'effondre (moins de 10 % de l'ancienne, ancienne d'au
         // moins 100 titres) est aussi un refus, et ne remplace pas l'ancienne. [raisonRefus] le dit sur la carte du compte.
         var raisonRefus: String? = null
         // Vrai quand la liste est revenue VIDE sans erreur (14/12/2026) : si le compte accepte encore la connexion, ce
@@ -9116,7 +9116,7 @@ class PlayerViewModel @Inject constructor(
         // Ce qui est À L'ÉCRAN reste : la liste des catégories (_playlist), les éléments de la catégorie ouverte
         // (_currentFolderItems) et la mémoire des sections. Avant le 25/11/2026, ils étaient vidés ici alors que la
         // catégorie restait « ouverte » : en revenant dans l'appli, son titre s'affichait au-dessus d'une liste vide
-        // (Sébastien : « je dois revenir en arrière et recliquer dessus »). Ils pèsent peu ; les index complets des
+        // (sebo1982 : « je dois revenir en arrière et recliquer dessus »). Ils pèsent peu ; les index complets des
         // comptes, eux, se relisent sur le disque (util/MemoireSections).
         cacheLive.clear()
         cacheFolders.clear()

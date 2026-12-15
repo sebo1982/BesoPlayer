@@ -3,7 +3,7 @@ package be.sebo.besoplayer.util
 import be.sebo.besoplayer.data.model.PlaylistItem
 
 /**
- * Ordre des saisons d'une série (07/12/2026, Sébastien : « mettre les saisons dans l'ordre en commençant par la
+ * Ordre des saisons d'une série (07/12/2026, sebo1982 : « mettre les saisons dans l'ordre en commençant par la
  * dernière en 1er » ; « j'ai encore eu un mélange de saisons, mais je ne sais plus sur laquelle »).
  *
  * Le tri voulait déjà la plus récente d'abord, par le numéro de la saison (TitresMedia.parseSeasonSortKey). Cause du

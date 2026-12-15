@@ -1,12 +1,12 @@
 package be.sebo.besoplayer.util
 
 /**
- * Barre de lecture discrète du téléphone (Sébastien, 05/12/2026 : « peux tu rendre la barre de lecture plus
+ * Barre de lecture discrète du téléphone (sebo1982, 05/12/2026 : « peux tu rendre la barre de lecture plus
  * discrète » et « peux tu réduire la visibilité à 10 sec au lieu de 15 sec »).
  *
  * Plus de cadre noir : un dégradé qui monte du bas de l'image. Le nom de ce qui joue et l'émission en cours tiennent
  * sur une seule ligne, « TF1 HD · Grands reportages », au lieu de deux lignes l'une sous l'autre.
- * La télé suit le même modèle depuis le 07/12/2026 (Sébastien : « rendre plus discrète la barre de lecture comme sur
+ * La télé suit le même modèle depuis le 07/12/2026 (sebo1982 : « rendre plus discrète la barre de lecture comme sur
  * le téléphone ») : TvPlaybackControls, en une bande comme le téléphone couché, avec le même délai.
  */
 object BarreLecture {
@@ -38,7 +38,7 @@ object BarreLecture {
     private val ESPACES = Regex("""\s{2,}""")
 
     /**
-     * Titre AFFICHÉ sans parenthèses vides (Sébastien, 07/12/2026 : « |FR| Power : Nemesis () S01 E08 », « le FR
+     * Titre AFFICHÉ sans parenthèses vides (sebo1982, 07/12/2026 : « |FR| Power : Nemesis () S01 E08 », « le FR
      * reste mais les parenthèses peuvent partir ») : « |FR| Power : Nemesis S01 E08 ». Le fournisseur donne une
      * année vide. Seulement à l'affichage : le titre mis en forme (TitresMedia.getFormattedTitleForItem, cleanTitle)
      * sert aussi aux identifiants de progression et ne doit pas changer.

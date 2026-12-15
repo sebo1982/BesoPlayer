@@ -4,7 +4,7 @@ package be.sebo.besoplayer.util
  * Mémoire du curseur (focus) d'un écran de la télé : les éléments affichés s'y inscrivent sous une clé,
  * et elle retient le dernier qui a eu le curseur.
  *
- * 21/11/2026, Sébastien : « quand tu es sur le menu et que tu vas sur les items, il repasse toujours par le
+ * 21/11/2026, sebo1982 : « quand tu es sur le menu et que tu vas sur les items, il repasse toujours par le
  * premier item (historique) avant de se rendre sur le dernier item où l'on était ». CAUSE : en entrant dans
  * un écran, Compose pose d'abord le curseur sur l'élément en haut à gauche (la première carte de « Dernières
  * chaînes », un bouton de l'en-tête…), puis la règle d'entrée de l'écran le déplaçait UN INSTANT PLUS TARD

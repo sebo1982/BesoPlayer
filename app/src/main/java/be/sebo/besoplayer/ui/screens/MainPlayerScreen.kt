@@ -130,7 +130,7 @@ private fun <T> rememberLoggedState(
 fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()) {
     val context = LocalContext.current
     // Position de chaque liste (et ses groupes ouverts), gardée pendant que la vidéo occupe l'écran : la liste quitte
-    // l'écran pendant la lecture et revenait en haut, groupes repliés (Sébastien, 25/11/2026). Une mémoire par section
+    // l'écran pendant la lecture et revenait en haut, groupes repliés (sebo1982, 25/11/2026). Une mémoire par section
     // et par catégorie : entrer dans une catégorie part du haut, en ressortir retrouve l'endroit d'où l'on venait.
     val etatsDesListes = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
@@ -243,7 +243,7 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                 logThrottled("MainPlayer", "Focus request failed: ${e.message}")
             }
 
-            // 10 s sans geste (Sébastien, 05/12/2026 : « réduire la visibilité à 10 sec au lieu de 15 sec »)
+            // 10 s sans geste (sebo1982, 05/12/2026 : « réduire la visibilité à 10 sec au lieu de 15 sec »)
             val delayTime = be.sebo.besoplayer.util.BarreLecture.DELAI_MASQUAGE_MS
 
             kotlinx.coroutines.delay(delayTime)
@@ -278,7 +278,7 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
-    // ── Listes discrètes par-dessus une vidéo (Sébastien, 05/12/2026 : « le menu des chaînes est opaque (noir) et
+    // ── Listes discrètes par-dessus une vidéo (sebo1982, 05/12/2026 : « le menu des chaînes est opaque (noir) et
     // ne disparaît pas au bout de 10 sec », « peux tu le rendre aussi discret ») : util/ListeSurVideo ──────────────
     val estTele = remember { be.sebo.besoplayer.util.DeviceUtils.isTv(context) }
     val videoSurLeTelephone = be.sebo.besoplayer.util.ListeSurVideo.videoSurLeTelephone(
@@ -288,7 +288,7 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
     )
     val listeDiscrete = be.sebo.besoplayer.util.ListeSurVideo.discrete(estTele, currentScreen, videoSurLeTelephone)
 
-    // ── Paysage pendant les vidéos (Sébastien, 11/12/2026 14:34 : dès le début de la vidéo, listes discrètes en paysage
+    // ── Paysage pendant les vidéos (sebo1982, 11/12/2026 14:34 : dès le début de la vidéo, listes discrètes en paysage
     // par-dessus, réglage allumé par défaut) : util/PaysageVideo. Même rotation automatique coupée ; l'écran n'est
     // pas recréé au basculement (configChanges du manifeste), la vidéo continue. ──────────────────────────────────────
     val paysageVideo by viewModel.paysageVideo.collectAsStateWithLifecycle()
@@ -817,7 +817,7 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                             onChannelClick = { channel, program -> resetTimer(); viewModel.playChannel(channel, program) },
                             onClose = { viewModel.navigateTo(Screen.CHANNELS, addToStack = false) },
                             onRefreshEpg = { viewModel.forceRefreshEpgGuide() },
-                            // Discret par-dessus une vidéo, comme les listes (Sébastien, 05/12/2026 16:06)
+                            // Discret par-dessus une vidéo, comme les listes (sebo1982, 05/12/2026 16:06)
                             surVideo = listeDiscrete,
                             onFenetre = { fenetreDeLaListe = it }
                         )
@@ -831,9 +831,9 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
         }
 
         // Barre du lecteur du téléphone : seulement par-dessus la vidéo, plus par-dessus les listes, comme sur la télé
-        // (Sébastien, 23/11/2026 : « la barre de lecture reste au premier plan lorsque je me balade dans les menus
+        // (sebo1982, 23/11/2026 : « la barre de lecture reste au premier plan lorsque je me balade dans les menus
         // durant la radio »). Retour depuis une liste la ramène, la lecture continuant. Jamais sur la télécommande,
-        // qui a sa propre carte de lecture de la télé au même endroit (capture de Sébastien, 20/11/2026).
+        // qui a sa propre carte de lecture de la télé au même endroit (capture de sebo1982, 20/11/2026).
         AnimatedVisibility(
             visible = isMenuVisible && !isMenuContentVisible && currentChannel != null && !isInPip && currentScreen != Screen.REMOTE_CONTROL,
             enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically(),
@@ -861,7 +861,7 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                 activeProfile = activeProfile,
                 onNavigate = { resetTimer(); viewModel.navigateTo(it); viewModel.showFullMenu() },
                 onDismiss = { viewModel.hideMenu() },
-                // Couché : compact, et discret par-dessus la vidéo (Sébastien, 05/12/2026) ; tenu droit : inchangé
+                // Couché : compact, et discret par-dessus la vidéo (sebo1982, 05/12/2026) ; tenu droit : inchangé
                 style = be.sebo.besoplayer.util.MenuHaut.style(
                     couche = isLandscape,
                     listesVisibles = isMenuContentVisible,
@@ -992,7 +992,7 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                         Button(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.toggleFavorite(item); itemWithOptions = null }) {
                             Text(if (favorites.contains(item.id)) "Retirer des favoris" else "Ajouter aux favoris")
                         }
-                        // Un film sur l'accueil (Sébastien, 07/12/2026) ; sa fiche est gardée avec lui. Une radio aussi,
+                        // Un film sur l'accueil (sebo1982, 07/12/2026) ; sa fiche est gardée avec lui. Une radio aussi,
                         // avec son logo (07/12/2026 23:46)
                         if (viewModel.isMovieItem(item) || be.sebo.besoplayer.util.FichesDossiers.estRadio(item)) {
                             val epingles by viewModel.pinnedHomeFolders.collectAsStateWithLifecycle()
@@ -1199,7 +1199,7 @@ private fun PlaybackControls(
         }
     }
 
-    // Barre discrète (Sébastien, 05/12/2026 : « peux tu rendre la barre de lecture plus discrète », style choisi :
+    // Barre discrète (sebo1982, 05/12/2026 : « peux tu rendre la barre de lecture plus discrète », style choisi :
     // dégradé sans cadre, téléphone seulement). Plus de cadre noir presque opaque : un dégradé qui monte du bas de
     // l'image et s'efface vers le haut. Nom et émission sur une ligne, heures et position en trait fin, boutons plus
     // petits (zones de toucher gardées). Téléphone couché : infos à gauche, boutons à droite, sur une seule bande.

@@ -4,7 +4,7 @@ import be.sebo.besoplayer.viewmodel.Screen
 
 /**
  * Listes du téléphone (Chaînes, Films, Séries, Radios, Favoris), puis l'Accueil et le Guide, ouverts par-dessus une vidéo qui joue
- * (Sébastien, 05/12/2026 : « si je clique sur un menu (chaîne par exemple), pendant qu'une vidéo est lue, le menu
+ * (sebo1982, 05/12/2026 : « si je clique sur un menu (chaîne par exemple), pendant qu'une vidéo est lue, le menu
  * des chaînes est opaque (noir) et ne disparaît pas au bout de 10 sec », puis « peux tu le rendre aussi discret »).
  *
  * - Discrète : la colonne de la liste laisse voir la vidéo (noir 75 % à gauche, 55 % à droite, au lieu de 95 %),
@@ -29,7 +29,7 @@ object ListeSurVideo {
     const val FONDU_DP = 24
 
     /**
-     * Guide des programmes discret (Sébastien, 05/12/2026 16:06 : l'Accueil et le Guide aussi) : fond noir 80 % à
+     * Guide des programmes discret (sebo1982, 05/12/2026 16:06 : l'Accueil et le Guide aussi) : fond noir 80 % à
      * gauche, sous les noms des chaînes, 65 % vers la droite, au lieu du noir plein. Plus sombre que la liste : la grille
      * est pleine de petits textes (heures, émissions passées en gris).
      */
@@ -82,7 +82,7 @@ object ListeSurVideo {
         depuisDernierGesteMs >= BarreLecture.DELAI_MASQUAGE_MS
 
     // ── Télé : le menu de gauche et ses écrans par-dessus une vidéo ─────────────────────────────────────────────────
-    // Sébastien, 05/12/2026 16:06 : « sur la tv, la barre de navigation peut subir la même chose aussi », puis à 18:21
+    // sebo1982, 05/12/2026 16:06 : « sur la tv, la barre de navigation peut subir la même chose aussi », puis à 18:21
     // « 2 » : le menu de gauche (Accueil, Chaînes, Films…) avec ses listes. Avant : chaîne en direct = écran scindé, menu
     // sur fond noir plein et vidéo en petit en haut à droite ; film ou épisode en pause = voile noir 80 % sur tout
     // l'écran, liste noire à 95 % par-dessus (presque opaque).

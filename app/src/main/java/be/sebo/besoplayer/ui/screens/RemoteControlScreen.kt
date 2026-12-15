@@ -221,7 +221,7 @@ fun RemoteControlScreen(
     // questionnait encore la télé toutes les 15 s ; elle ne s'arrêtait pas avec l'appli). Écran éteint ou autre
     // appli : la boucle s'arrête, le service de l'écran verrouillé prend le relais (une question par minute) ;
     // au retour, une question part tout de suite.
-    // Appairage dès l'ouverture (24/11/2026, demande de Sébastien) : la première question qui joint la télé peut
+    // Appairage dès l'ouverture (24/11/2026, demande de sebo1982) : la première question qui joint la télé peut
     // ouvrir l'appairage (avant : seulement à la première touche) ; une seule fois par ouverture et par télé, et
     // rien d'autre ne part pendant la saisie du code (util/OuvertureTelecommande.kt).
     val ouverture = remember { be.sebo.besoplayer.util.OuvertureTelecommande() }
@@ -267,7 +267,7 @@ fun RemoteControlScreen(
         }
     }
 
-    // Saisie sur le téléphone (Sébastien, 08/12/2026 10:48 : « il y a un chevauchement entre le clavier et la
+    // Saisie sur le téléphone (sebo1982, 08/12/2026 10:48 : « il y a un chevauchement entre le clavier et la
     // télécommande du tel quand on écrit sur l'écran du téléphone »).
     // Cause : l'appli dessine tout l'écran elle-même (enableEdgeToEdge) ; Android ne remonte donc plus rien quand le
     // clavier s'ouvre, et le clavier se posait par-dessus la croix de direction et les boutons.

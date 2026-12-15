@@ -403,7 +403,7 @@ private fun TvLayout(
                 .padding(horizontal = 48.dp, vertical = 32.dp)
         ) {
             // Le titre reste fixe ; genre, saisons et épisodes sur UNE ligne, qui s'efface quand le curseur descend
-            // vers les saisons et les épisodes, et revient quand il remonte (demande de Sébastien, 07/12/2026).
+            // vers les saisons et les épisodes, et revient quand il remonte (demande de sebo1982, 07/12/2026).
             // Suivi par le curseur, pas par le défilement : à l'ouverture, la liste glisse déjà au tiers (pivot de
             // la télé) et une ligne posée dans la liste serait partie avant d'être lue.
             var infosVisibles by remember(detail.item.id) { mutableStateOf(true) }
@@ -411,7 +411,7 @@ private fun TvLayout(
             val cacherInfos = Modifier.onFocusChanged { if (it.hasFocus) infosVisibles = false }
 
             // Une série se dessine en série dès l'ouverture, même avant ses saisons, sur tous les comptes
-            // (07/12/2026, Sébastien : « j'ai d'abord l'ancienne affiche visible 1 seconde avec regarder, ajouter en
+            // (07/12/2026, sebo1982 : « j'ai d'abord l'ancienne affiche visible 1 seconde avec regarder, ajouter en
             // favoris, rechercher d'autres sources »). Filmé : fiche d'un film 0,4 s, puis celle de la série.
             val ficheSerie = be.sebo.besoplayer.util.InfosFiche.ficheDeSerie(
                 saisonsPresentes = detail.seasons.isNotEmpty(),
@@ -443,7 +443,7 @@ private fun TvLayout(
 
             val listState = androidx.compose.foundation.lazy.rememberLazyListState()
 
-            // Glissement de la liste (demande de Sébastien, 07/12/2026 : « que le synopsis reste visible lorsque
+            // Glissement de la liste (demande de sebo1982, 07/12/2026 : « que le synopsis reste visible lorsque
             // j'arrive sur la fiche et disparaisse lorsque je descends »). Sur une télé, Compose place TOUJOURS
             // l'élément choisi au tiers de la liste (PivotBringIntoViewSpec) : à l'arrivée, le bouton « Visionner »
             // montait au tiers et cachait le synopsis. Ici : tant que le curseur est en haut de la fiche (synopsis,
@@ -480,7 +480,7 @@ private fun TvLayout(
                     },
                 state = listState,
                 // 8 dp entre les éléments (16 avant) : les épisodes compacts se suivent de près ; les blocs du haut
-                // gardent leurs propres espaces (demande de Sébastien, 07/12/2026 : voir plus d'épisodes)
+                // gardent leurs propres espaces (demande de sebo1982, 07/12/2026 : voir plus d'épisodes)
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
@@ -507,7 +507,7 @@ private fun TvLayout(
                 if (ficheSerie) {
                     item {
                         // Bouton Visionner Rapide pour les séries, et le favori à côté, en cœur seul
-                        // (demande de Sébastien, 07/12/2026 : « redimensionné et à côté de visionner S1 E1 »)
+                        // (demande de sebo1982, 07/12/2026 : « redimensionné et à côté de visionner S1 E1 »)
                         val isTmdb = detail.item.url.startsWith("tmdb://")
                         Row(
                             modifier = Modifier.fillMaxWidth().then(montrerInfos),
@@ -542,7 +542,7 @@ private fun TvLayout(
                                 TvBoutonChargement(Modifier.weight(1f))
                             }
 
-                            // La série en favori, comme sur la fiche d'un film (demande de Sébastien, 22/11/2026)
+                            // La série en favori, comme sur la fiche d'un film (demande de sebo1982, 22/11/2026)
                             TvBoutonFavoriCompact(isFavorite, onToggleFavorite)
                         }
 
@@ -622,11 +622,11 @@ private fun TvSeasonSelector(
     onSeasonLongClick: (String) -> Unit = {}
 ) {
     // La case qui a le curseur grossit de 10 % : avec 4 dp de marge, son bord gauche était coupé par la rangée
-    // (Sébastien, 07/12/2026). La rangée déborde maintenant de 16 dp de chaque côté (la liste de la fiche laisse
+    // (sebo1982, 07/12/2026). La rangée déborde maintenant de 16 dp de chaque côté (la liste de la fiche laisse
     // dépasser jusqu'à 30 dp, ClipScrollableContainer de Compose) et ses marges intérieures passent à 20 dp :
     // les cases restent exactement à la même place qu'avant, avec de la place pour grossir.
     //
-    // Saison suivie par le curseur (Sébastien, 08/12/2026 : « le curseur se trouve sur la saison 3, les épisodes de
+    // Saison suivie par le curseur (sebo1982, 08/12/2026 : « le curseur se trouve sur la saison 3, les épisodes de
     // cette saison seront affichés, sans devoir faire un clic ») : la case qui garde le curseur 0,2 s devient la saison
     // affichée (un balayage rapide ne recharge pas chaque saison au passage). En arrivant sur la rangée (depuis
     // Visionner ou les épisodes), le curseur se pose sur la saison affichée, pas sur la première : sinon l'arrivée
@@ -750,7 +750,7 @@ private fun TvActionButton(
 }
 
 /**
- * Favori de la fiche d'une série sur la télé, en cœur seul à côté du bouton de lecture (demande de Sébastien,
+ * Favori de la fiche d'une série sur la télé, en cœur seul à côté du bouton de lecture (demande de sebo1982,
  * 07/12/2026). Cœur vide = pas en favori ; fond rouge et cœur plein = en favori ; OK bascule.
  */
 @Composable
@@ -872,7 +872,7 @@ private fun RangeeInfosTv(content: @Composable RowScope.() -> Unit) {
 
 /**
  * Ajouter aux favoris ou en retirer, sur la fiche de la télé (film ou série), comme le bouton du téléphone :
- * rouge et « RETIRER DES FAVORIS » quand l'élément y est déjà (demande de Sébastien, 22/11/2026).
+ * rouge et « RETIRER DES FAVORIS » quand l'élément y est déjà (demande de sebo1982, 22/11/2026).
  */
 @Composable
 private fun TvBoutonFavori(isFavorite: Boolean, onToggleFavorite: () -> Unit) {
@@ -930,7 +930,7 @@ private fun TvMovieAction(
 }
 
 /**
- * Carte d'un épisode sur la télé, compacte (demande de Sébastien, 07/12/2026 : voir plus d'épisodes sur la fiche).
+ * Carte d'un épisode sur la télé, compacte (demande de sebo1982, 07/12/2026 : voir plus d'épisodes sur la fiche).
  * Avant : vignette 160 x 90, marge 12, 16 dp entre les cartes = 130 dp par épisode, 2,8 visibles.
  * Maintenant : vignette 96 x 54 (16:9), marge 6, 8 dp entre les cartes = 74 dp par épisode, près de 5 visibles.
  * Le titre garde sa taille (lisible à distance) et ses deux lignes, qui tiennent dans les 54 dp de la vignette.
@@ -1164,7 +1164,7 @@ private fun LandscapeLayout(
                         if (nextEpisode != null && !detail.item.url.startsWith("tmdb://")) {
                             BoutonProchainEpisode(nextEpisode, playbackProgressMap[getUniversalId(nextEpisode)] ?: playbackProgressMap[nextEpisode.id], onPlay, ProchainEpisode.saisonDe(nextEpisode, detail.seasons, detail.episodes))
                         }
-                        // La série en favori, comme sur la fiche d'un film (demande de Sébastien, 22/11/2026)
+                        // La série en favori, comme sur la fiche d'un film (demande de sebo1982, 22/11/2026)
                         BoutonFavori(isFavorite, onToggleFavorite)
                         Spacer(modifier = Modifier.height(16.dp))
                         Text("Saisons", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
@@ -1323,7 +1323,7 @@ private fun PortraitLayout(
                         if (nextEpisode != null && !detail.item.url.startsWith("tmdb://")) {
                             BoutonProchainEpisode(nextEpisode, playbackProgressMap[getUniversalId(nextEpisode)] ?: playbackProgressMap[nextEpisode.id], onPlay, ProchainEpisode.saisonDe(nextEpisode, detail.seasons, detail.episodes))
                         }
-                        // La série en favori, comme sur la fiche d'un film (demande de Sébastien, 22/11/2026)
+                        // La série en favori, comme sur la fiche d'un film (demande de sebo1982, 22/11/2026)
                         BoutonFavori(isFavorite, onToggleFavorite)
                         Spacer(modifier = Modifier.height(16.dp))
                         Text("Saisons", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)

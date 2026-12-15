@@ -11,7 +11,7 @@ import kotlinx.coroutines.sync.withPermit
 /**
  * Lecture complète d'une liste Stalker, page par page (07/12/2026).
  *
- * Avant : au plus 100 pages, avec 14 titres par page supposés. Les 4 comptes Stalker de Sébastien avaient pile
+ * Avant : au plus 100 pages, avec 14 titres par page supposés. Les 4 comptes Stalker de sebo1982 avaient pile
  * 1 400 chaînes, 1 400 films et 1 400 séries : leurs listes étaient coupées, et la recherche ne voyait pas le reste.
  * Désormais :
  *  - la taille d'une page est celle que le portail annonce (« max_page_items »), sinon celle de la 1re page ;

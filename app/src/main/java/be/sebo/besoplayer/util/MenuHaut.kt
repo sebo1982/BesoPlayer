@@ -3,7 +3,7 @@ package be.sebo.besoplayer.util
 /**
  * Allure du menu du haut du téléphone (Accueil, Chaînes, Films, Séries, Radio, Paramètres).
  *
- * Sébastien, 05/12/2026, après la barre de lecture discrète : le menu couvrait encore environ un cinquième du haut
+ * sebo1982, 05/12/2026, après la barre de lecture discrète : le menu couvrait encore environ un cinquième du haut
  * de l'image quand le téléphone est couché. Tenu droit, il est au-dessus de la vidéo, sans la couvrir : il ne change
  * pas. La télé a son propre menu, non concerné.
  */

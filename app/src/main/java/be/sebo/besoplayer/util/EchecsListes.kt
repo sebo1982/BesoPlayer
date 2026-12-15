@@ -3,7 +3,7 @@ package be.sebo.besoplayer.util
 /**
  * Listes refusées par un serveur (07/12/2026).
  *
- * Règle de Sébastien (07/12/2026) : « un compte qui refuse le téléchargement de la liste pourra recommencer 24 h plus
+ * Règle de sebo1982 (07/12/2026) : « un compte qui refuse le téléchargement de la liste pourra recommencer 24 h plus
  * tard et non 15 min. Si à la 2e fois le compte ne se recharge toujours pas, il faudrait que le compte soit signalé en
  * erreur et ne soit plus retéléchargé ».
  *
@@ -12,18 +12,18 @@ package be.sebo.besoplayer.util
  *  - un refus = nouvel essai automatique 24 h après ;
  *  - un 2e refus de suite = plus aucun essai automatique, et le compte est signalé en erreur dans Comptes ;
  *  - une liste reçue efface tout, comme « Actualiser » sur le compte (seul moyen de réessayer après l'erreur).
- * Depuis le 07/12 13:30 (Sébastien) : au 2e refus, le compte est DÉSACTIVÉ (il sort des sections et de la recherche),
+ * Depuis le 07/12 13:30 (sebo1982) : au 2e refus, le compte est DÉSACTIVÉ (il sort des sections et de la recherche),
  * et sa carte dans Comptes dit depuis quand et pourquoi ; le réactiver (ou « Actualiser ») efface ses refus.
  * Seules les mises à jour automatiques comptent (une ancienne liste existe sur l'appareil) : un premier chargement
  * ou « Actualiser » passent toujours. Une liste vide reçue alors que l'ancienne avait des titres compte comme un
  * refus : elle ne remplace pas l'ancienne (un compte expiré répond souvent par une liste vide).
- * Depuis le 07/12 13:31 (Sébastien, « oui » aux 2 propositions de 12:50) :
+ * Depuis le 07/12 13:31 (sebo1982, « oui » aux 2 propositions de 12:50) :
  *  - une liste qui s'effondre (moins de 10 % de l'ancienne, quand l'ancienne avait au moins 100 titres) compte aussi
  *    comme un refus et ne la remplace pas : un fournisseur remplace souvent toute la liste par 1 ou 2 lignes du genre
  *    « abonnement expiré » (cas probable d'Iplay, une seule ligne) ;
  *  - un compte dont l'abonnement est fini (date donnée par le portail Stalker, util/FinAbonnement) passe en erreur dès
  *    le 1er refus, avec « Abonnement fini le … » (raison qui commence par [RAISON_FIN]).
- * Depuis le 14/12/2026 (règle de SÉBASTIEN, 10:58 : « conserver les liens déjà chargés tant que le compte accepte la
+ * Depuis le 14/12/2026 (règle de sebo1982, 10:58 : « conserver les liens déjà chargés tant que le compte accepte la
  * connexion », complétée à 12:00) : une réponse VIDE d'un compte qui accepte encore la connexion ([apresVide] : session
  * Stalker donnée et box pas refusée, compte Xtream reconnu et actif, fichier M3U reçu) garde l'ancienne liste et attend
  * 24 h avant le nouvel essai, mais ne compte plus jamais pour désactiver le compte. Avant, 2 jours de réponses vides
@@ -110,7 +110,7 @@ object EchecsListes {
     }
 
     /**
-     * Réponse vide d'un compte qui accepte encore la connexion (règle de SÉBASTIEN, 14/12/2026) : l'ancienne liste reste,
+     * Réponse vide d'un compte qui accepte encore la connexion (règle de sebo1982, 14/12/2026) : l'ancienne liste reste,
      * le nouvel essai automatique attend 24 h comme après un refus, et le compte n'est jamais désactivé, même après
      * plusieurs réponses vides de suite. Un refus noté avant est oublié : la connexion vient d'être acceptée.
      */
@@ -171,7 +171,7 @@ object EchecsListes {
         cles.filter { it.startsWith("${compteId}_") }
 
     /**
-     * Ligne de la carte du compte dans Comptes (règle de Sébastien, 07/12/2026 13:07 : « quand une liste ne se
+     * Ligne de la carte du compte dans Comptes (règle de sebo1982, 07/12/2026 13:07 : « quand une liste ne se
      * télécharge pas au bout de deux essais, elle pourrait être désactivée et avoir un message erreur dans le menu
      * compte »). Compte désactivé : depuis quand, quoi, pourquoi, et comment réessayer.
      */
@@ -218,7 +218,7 @@ object EchecsListes {
      * La liste reçue d'une mise à jour, ou null si c'est un refus : rien reçu, ou, quand une ancienne liste existe
      * ([miseAJourAutomatique], [ancienne] = son nombre de titres), une liste vide ou effondrée ([effondree]). Un
      * premier chargement reste toujours accepté, même vide (compte sans séries).
-     * Depuis le 14/12/2026 (règle de SÉBASTIEN, util/ListesGardees) : une liste VIDE ne remplace jamais une ancienne
+     * Depuis le 14/12/2026 (règle de sebo1982, util/ListesGardees) : une liste VIDE ne remplace jamais une ancienne
      * liste pleine, même au premier plan (« Actualiser », compte rouvert) ; une liste réduite y reste acceptée.
      */
     fun <T> listeRecue(liste: List<T>?, miseAJourAutomatique: Boolean, ancienne: Int = 0): List<T>? = when {

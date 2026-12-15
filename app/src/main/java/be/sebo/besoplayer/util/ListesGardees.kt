@@ -3,7 +3,7 @@ package be.sebo.besoplayer.util
 /**
  * Listes gardées quand un serveur répond vide (lot listes-gardees, 1.0.18, 14/12/2026).
  *
- * Règle de SÉBASTIEN (14/12/2026 10:58) : « conserver une liste chargée précédemment malgré un nouveau retour vide sans
+ * Règle de sebo1982 (14/12/2026 10:58) : « conserver une liste chargée précédemment malgré un nouveau retour vide sans
  * erreur. Cela permettrait de conserver les liens déjà chargés tant que le compte accepte la connexion. »
  *
  * Cas qui l'a fait naître (14/12/2026, compte Stalker « pure » sur l'émulateur) : le portail répondait « 200 OK » avec

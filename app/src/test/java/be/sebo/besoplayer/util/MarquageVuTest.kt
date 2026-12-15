@@ -10,7 +10,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Marquer « vu » ou « non vu » depuis le menu de l'appui long (demande de Sébastien, 01/12/2026). */
+/** Marquer « vu » ou « non vu » depuis le menu de l'appui long (demande de sebo1982, 01/12/2026). */
 class MarquageVuTest {
     private fun ep(s: Int, e: Int, serie: String? = "Vigil") = PlaylistItem(
         title = "Vigil S0${s}E0$e", url = "http://x/series/u/p/$s$e.mkv", id = "xtream_ep_3_$s$e",

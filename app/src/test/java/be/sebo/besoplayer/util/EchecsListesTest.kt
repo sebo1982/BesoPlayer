@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Listes refusées par un serveur (07/12/2026, règle de Sébastien) : nouvel essai 24 h après un refus, compte en
+ * Listes refusées par un serveur (07/12/2026, règle de sebo1982) : nouvel essai 24 h après un refus, compte en
  * erreur et plus de mise à jour automatique après 2 refus de suite.
  */
 class EchecsListesTest {
@@ -146,7 +146,7 @@ class EchecsListesTest {
 
     @Test
     fun `une liste vide ne remplace jamais une liste pleine, même par Actualiser`() {
-        // Règle de SÉBASTIEN du 14/12/2026 (compte « pure » : portail qui répondait vide à tout)
+        // Règle de sebo1982 du 14/12/2026 (compte « pure » : portail qui répondait vide à tout)
         assertNull(EchecsListes.listeRecue(emptyList<String>(), miseAJourAutomatique = false, ancienne = 1400))
         assertNull(EchecsListes.listeRecue(emptyList<String>(), miseAJourAutomatique = true, ancienne = 1400))
         // Sans ancienne liste : acceptée (compte sans séries)
@@ -203,7 +203,7 @@ class EchecsListesTest {
         )
     }
 
-    // --- Réponses vides d'un compte qui accepte la connexion (règle de SÉBASTIEN, 14/12/2026) ---
+    // --- Réponses vides d'un compte qui accepte la connexion (règle de sebo1982, 14/12/2026) ---
 
     @Test
     fun `des réponses vides de suite ne désactivent jamais le compte, mais attendent 24 h`() {

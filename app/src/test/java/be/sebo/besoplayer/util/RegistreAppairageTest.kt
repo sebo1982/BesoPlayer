@@ -38,7 +38,7 @@ class RegistreAppairageTest {
         val m = Memoire()
         val r = RegistreAppairage(m)
         r.enregistrer(idTele, "BRAVIA 4K « salon » é", cle, ilMePilote = false, maintenant = 1_000L)
-        r.enregistrer(idAutre, "Galaxy S25 de Seb", cle.reversedArray(), ilMePilote = true, maintenant = 2_000L)
+        r.enregistrer(idAutre, "Galaxy S25 de sebo1982", cle.reversedArray(), ilMePilote = true, maintenant = 2_000L)
         val relu = RegistreAppairage(m)
         assertEquals(r.idLocal(), relu.idLocal())
         val t = relu.trouver(idTele)!!

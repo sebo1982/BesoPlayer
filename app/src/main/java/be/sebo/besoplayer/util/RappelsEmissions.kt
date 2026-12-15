@@ -10,7 +10,7 @@ import java.util.TimeZone
 import kotlin.math.roundToLong
 
 /**
- * Rappels d'émissions (Sébastien, 08/12/2026 : « lorsque je fais une recherche, je reçois aussi des propositions pour
+ * Rappels d'émissions (sebo1982, 08/12/2026 : « lorsque je fais une recherche, je reçois aussi des propositions pour
  * un programme à venir ou dépassé. Pour les programmes à venir, on pourrait créer un rappel qui s'afficherait à l'écran
  * en popup en bas à droite comme les autres avec la possibilité de se rendre au programme via une recherche automatique
  * qui proposerait les liens vers les différents comptes proposant l'émission »).
@@ -32,7 +32,7 @@ import kotlin.math.roundToLong
  */
 object RappelsEmissions {
 
-    /** La carte s'affiche 2 minutes avant le début (choix de Sébastien). */
+    /** La carte s'affiche 2 minutes avant le début (choix de sebo1982). */
     const val AVANCE_MS = 2 * 60_000L
 
     /** Elle reste au plus 10 minutes après le début (ou jusqu'à la fin de l'émission si elle vient avant). */

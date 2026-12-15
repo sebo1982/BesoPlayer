@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Boîte noire de la télé (28/11/2026).
  *
- * Le 28/11 de 09:10 à 10:03, la Bravia a saccadé sans arrêt ; Sébastien l'a redémarrée et tout est revenu. Le
+ * Le 28/11 de 09:10 à 10:03, la Bravia a saccadé sans arrêt ; sebo1982 l'a redémarrée et tout est revenu. Le
  * redémarrage avait effacé le journal d'Android : impossible de savoir si la cause était la télé (14,5 jours sans
  * redémarrer), BesoPlayer (11 h sans être relancé) ou le serveur. Cette boîte noire note chaque minute, dans un
  * fichier qui reste après un redémarrage :

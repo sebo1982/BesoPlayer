@@ -9,7 +9,7 @@ import java.util.TimeZone
 
 /**
  * Émission en cours de la chaîne qui joue, dans la barre de lecture (télé et téléphone) et dans la notification du
- * téléphone (Sébastien, 01/12/2026 : « voir le titre joué dans la barre de lecture (le programme joué pour une
+ * téléphone (sebo1982, 01/12/2026 : « voir le titre joué dans la barre de lecture (le programme joué pour une
  * chaîne) »).
  *
  * Avant, les deux barres n'affichaient que le nom de la chaîne, et la notification la chaîne et sa catégorie ;

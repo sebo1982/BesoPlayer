@@ -4,7 +4,7 @@ package be.sebo.besoplayer.util
  * Télé : la touche Retour referme d'abord le serveur déplié dans la liste des sources (Chaînes, Films, Séries avec
  * plusieurs comptes actifs), avant d'aller plus loin (menu de gauche, écran précédent).
  *
- * Sébastien, 07/12/2026 : « l'appui retour sur un dossier de chaînes revient en arrière, serait-il possible d'ajouter
+ * sebo1982, 07/12/2026 : « l'appui retour sur un dossier de chaînes revient en arrière, serait-il possible d'ajouter
  * un appui retour pour fermer la liste d'un serveur avant qu'un autre appui retour ne dirige vers le menu latéral ».
  * Avant : dossier -> liste des sources, serveur toujours déplié -> menu de gauche.
  * Maintenant : dossier -> liste des sources -> serveur refermé, curseur sur sa ligne -> menu de gauche.

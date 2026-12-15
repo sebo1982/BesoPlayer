@@ -1,7 +1,7 @@
 package be.sebo.besoplayer.util
 
 /**
- * Reprise d'un direct au réveil de la télé (06/12/2026, Sébastien : « redémarrer le flux vidéo lors du réveil de la
+ * Reprise d'un direct au réveil de la télé (06/12/2026, sebo1982 : « redémarrer le flux vidéo lors du réveil de la
  * télé si une chaîne était regardée lors de la mise en veille »).
  *
  * Constaté sur la Bravia (boîte noire du 04 au 06/12/2026 et historique des applis d'Android) : la télécommande ne
@@ -59,7 +59,7 @@ class RepriseReveil {
     }
 
     /**
-     * Le réglage « Relancer la chaîne au réveil de la télé » est éteint (07/12/2026, Sébastien : « la possibilité
+     * Le réglage « Relancer la chaîne au réveil de la télé » est éteint (07/12/2026, sebo1982 : « la possibilité
      * d'activer ou non le redémarrage de la dernière chaîne dans menu > options > lecture ») : rien n'est retenu,
      * et ce qui l'était est oublié.
      */

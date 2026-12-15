@@ -5,7 +5,7 @@ import be.sebo.besoplayer.data.model.M3UAccount
 /**
  * Ce que l'appli garde de chaque section (Chaînes, Films, Séries…) et quand elle y touche.
  *
- * Sébastien, 25/11/2026 : « lorsque je regarde une chaîne/films/séries et que je reviens en arrière, je perds bien
+ * sebo1982, 25/11/2026 : « lorsque je regarde une chaîne/films/séries et que je reviens en arrière, je perds bien
  * souvent la liste des items dans la section dans laquelle je me trouvais. Je dois revenir en arrière et recliquer
  * dessus afin de la récupérer » (constaté dans l'émulateur Android de son PC). Le code avait cinq façons de la perdre :
  * 1. Android prévient l'appli à CHAQUE passage en arrière-plan (niveau « interface cachée ») : elle vidait alors la

@@ -110,7 +110,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
     val contentFocusRequester = remember { FocusRequester() }
 
     // Position de la liste (et ses groupes ouverts) gardée pendant que la vidéo occupe tout l'écran, comme sur le
-    // téléphone depuis le 25/11/2026. Sébastien, 06/12/2026 22:47 : « lors de la lecture d'une chaîne, j'appuie sur
+    // téléphone depuis le 25/11/2026. sebo1982, 06/12/2026 22:47 : « lors de la lecture d'une chaîne, j'appuie sur
     // retour, il repasse d'abord par le premier item avant de se rendre sur le nom de la chaîne ». Filmé sur M6 HD :
     // le menu et la liste sont effacés en plein écran, puis recréés au Retour, la liste en haut (TF1 HD) pendant
     // 0,37 s, puis 2 sauts jusqu'à M6 HD. Maintenant la liste revient telle qu'elle était, la chaîne déjà à sa place.
@@ -176,7 +176,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
     }
 
     // Fiche d'un film ou d'une série, ou recherche globale, dessinée par-dessus le menu et le contenu : rien en
-    // dessous ne doit prendre le curseur. Sébastien, 22/11/2026 : « lorsqu'un épisode est fini et qu'on retourne sur
+    // dessous ne doit prendre le curseur. sebo1982, 22/11/2026 : « lorsqu'un épisode est fini et qu'on retourne sur
     // la vignette », perte du curseur. À la fin d'un épisode lancé depuis une fiche, stopPlayback rouvre la fiche ET
     // réaffiche le menu : l'écran du dessous, recréé, redemande le curseur pour sa dernière ligne (ChannelListScreen,
     // 200 à 350 ms) ou sa première carte (HomeDashboard, 300 ms), après la fiche (200 ms) : le curseur partait sous
@@ -201,7 +201,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
 
     // Minuteur d'inactivité pour cacher les contrôles : après la DERNIÈRE touche, et jamais pendant la fenêtre
     // des langues (27/11/2026). Avant, 15 s après l'apparition de la barre, même en pleine utilisation : la fenêtre
-    // des langues, dessinée dans la barre, disparaissait avec elle (Sébastien : « difficilement accessible »).
+    // des langues, dessinée dans la barre, disparaissait avec elle (sebo1982 : « difficilement accessible »).
     // 10 s depuis le 07/12/2026 (barre discrète « comme sur le téléphone », même délai que lui : BarreLecture).
     LaunchedEffect(isMenuVisible, isMenuContentVisible, currentChannel, currentScreen, isImeActive, showTrackSettingsGlobal) {
         if (isMenuVisible && !isMenuContentVisible && currentChannel != null
@@ -230,7 +230,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
 
     val scope = rememberCoroutineScope()
 
-    // ── Menus discrets par-dessus une vidéo (Sébastien, 05/12/2026 18:21 : « 2 », util/ListeSurVideo) ──────────────
+    // ── Menus discrets par-dessus une vidéo (sebo1982, 05/12/2026 18:21 : « 2 », util/ListeSurVideo) ──────────────
     // Une vidéo est derrière les menus : chaîne en direct (écran scindé) ou film et épisode en pause. Pas la radio.
     val videoDerriere = be.sebo.besoplayer.util.ListeSurVideo.videoDerriereTele(
         chaineLancee = currentChannel != null,
@@ -306,7 +306,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
     }
 
     // Ramène un curseur perdu (sur la racine invisible, menus affichés) DIRECTEMENT dans le contenu : la règle
-    // d'entrée de l'écran choisit la bonne ligne. Sébastien, 06/12/2026 : « il passe par le menu de gauche et
+    // d'entrée de l'écran choisit la bonne ligne. sebo1982, 06/12/2026 : « il passe par le menu de gauche et
     // revient sur l'item de la chaîne » ; avant, le filet passait exprès par l'entrée du menu (« Chaînes »), visible
     // 0,2 à 0,5 s sur les films de la télé. Le menu ne sert plus que si le contenu ne prend pas le curseur. Une
     // liste qui attend sa nouvelle liste (consigne d'un dossier, util/CurseurListe) le retient au plus 2 s : on
@@ -518,7 +518,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                 }
                 // Touches de lecture de la télécommande : traitées ici une seule fois, au relâchement, et leur APPUI est
                 // gardé aussi. Avant, Android passait l'appui au service de lecture (Media3 agit à l'appui) : la touche
-                // agissait deux fois, pause puis reprise aussitôt, avance rapide = épisode suivant (Sébastien,
+                // agissait deux fois, pause puis reprise aussitôt, avance rapide = épisode suivant (sebo1982,
                 // 22/11/2026, voir TouchesLecture). La télécommande du téléphone, elle, commande le lecteur directement.
                 val toucheLecture = when (event.key) {
                     Key.MediaPlay -> be.sebo.besoplayer.util.TouchesLecture.Touche.LECTURE
@@ -676,7 +676,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
         // entrée où il se trouvait, ou sur l'entrée de l'écran ouvert (PassageCurseur.entreeDeRetour).
         // La demande est faite dans la règle d'entrée elle-même, sans attendre : Compose (1.12.1, FocusTargetNode.
         // fetchCustomEnterOrExit) voit le curseur changer de cible et abandonne l'entrée qu'il visait, qui ne
-        // s'allume donc jamais (Sébastien, 21/11/2026 : « le curseur passe par un menu intermédiaire »).
+        // s'allume donc jamais (sebo1982, 21/11/2026 : « le curseur passe par un menu intermédiaire »).
         // Les déplacements haut et bas DANS le menu ne passent pas par cette règle. Si la demande échoue,
         // l'entrée choisie par Compose garde le curseur. Ordre voulu : règle, puis groupe (elle s'applique au groupe).
         // Fiche ou recherche par-dessus : le menu, caché dessous, refuse le curseur (flèche gauche depuis la fiche,
@@ -1043,7 +1043,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
             val seconds = totalSeconds % 60
             val timeStr = "%02d:%02d".format(minutes, seconds)
 
-            // Boutons de choix de la télé (Sébastien 07/12/2026 22:29 : « la couleur du bouton de choix est difficile à
+            // Boutons de choix de la télé (sebo1982 07/12/2026 22:29 : « la couleur du bouton de choix est difficile à
             // reconnaître à cause de sa lumière ») : celui qui a le curseur est plein blanc, texte noir, sans lueur ;
             // le curseur arrive sur « Reprendre ». Titre affiché sans parenthèses vides.
             AlertDialog(
@@ -1152,7 +1152,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                             onClick = { viewModel.toggleFavorite(item); itemWithOptions = null },
                             focusInitial = true
                         )
-                        // Un film sur l'accueil, avec son affiche et sa bulle (Sébastien, 07/12/2026) ; une radio aussi,
+                        // Un film sur l'accueil, avec son affiche et sa bulle (sebo1982, 07/12/2026) ; une radio aussi,
                         // avec son logo (07/12/2026 23:46)
                         if (viewModel.isMovieItem(item) || be.sebo.besoplayer.util.FichesDossiers.estRadio(item)) {
                             val epingles by viewModel.pinnedHomeFolders.collectAsStateWithLifecycle()
@@ -1620,7 +1620,7 @@ fun TvMenuContent(
 private val LARGEUR_MENU_SCINDE = 500.dp
 
 /**
- * Programme de la chaîne en direct, en bas de l'image, à droite des menus discrets (Sébastien, 05/12/2026 18:21) :
+ * Programme de la chaîne en direct, en bas de l'image, à droite des menus discrets (sebo1982, 05/12/2026 18:21) :
  * l'émission en cours (la même que la barre de lecture : [enCours], guide ou serveur Enigma), ses heures et son
  * avancement, puis l'émission suivante. Sur un dégradé qui monte du bas, sans cadre : il remplace le panneau
  * « Programme TV » de l'écran scindé, noir, qui cachait la moitié droite de la vidéo. Il ne prend jamais le curseur.

@@ -55,12 +55,12 @@ const val LIBELLE_OPTIONS_LECTURE = "Langue, sous-titres et image"
 /**
  * Barre de lecture de la télé.
  *
- * 27/11/2026 (Sébastien : « il m'est difficilement accessible le menu durant la lecture… le curseur n'est pas très
+ * 27/11/2026 (sebo1982 : « il m'est difficilement accessible le menu durant la lecture… le curseur n'est pas très
  * visible ») : la fenêtre des langues n'est plus dessinée DANS la barre, où elle disparaissait avec elle ; l'écran
  * télé l'ouvre par-dessus tout (onOpenOptions). Le bouton a une icône de sous-titres, et le nom du bouton qui a le
  * curseur s'affiche sous les boutons.
  *
- * 07/12/2026 (Sébastien : « rendre plus discrète la barre de lecture comme sur le téléphone ») : comme la barre du
+ * 07/12/2026 (sebo1982 : « rendre plus discrète la barre de lecture comme sur le téléphone ») : comme la barre du
  * téléphone couché (util/BarreLecture, 05/12/2026). Plus de cadre noir à 85 % posé au-dessus du bas de l'écran : un
  * dégradé qui monte du bord bas de l'image et s'efface vers le haut. Le nom et l'émission en cours sur UNE ligne,
  * « TF1 HD · Grands reportages », à gauche ; dessous, les heures de l'émission (direct) ou la position (film,
@@ -550,7 +550,7 @@ fun TvSelectionItem(
 /**
  * Un bouton de la barre de lecture de la télé. Barre discrète (07/12/2026) : plus petit (40 dp, 52 dp pour
  * lecture/pause, contre 56 et 72), sans fond tant qu'il n'a pas le curseur. Le curseur : rond BLANC plein, icône
- * NOIRE, agrandi (Sébastien, 07/12/2026 22:09 : l'icône blanche sur le rond lavande clair ressortait peu de loin).
+ * NOIRE, agrandi (sebo1982, 07/12/2026 22:09 : l'icône blanche sur le rond lavande clair ressortait peu de loin).
  */
 @Composable
 fun TvControlButton(

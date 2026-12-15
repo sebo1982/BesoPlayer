@@ -24,7 +24,7 @@ class ListeSurVideoTest {
 
     @Test
     fun accueilEtGuideAussi() {
-        // Sébastien, 05/12/2026 16:06 : « L'Accueil et le Guide… le même traitement »
+        // sebo1982, 05/12/2026 16:06 : « L'Accueil et le Guide… le même traitement »
         assertTrue(ListeSurVideo.discrete(estTele = false, ecran = Screen.HOME, video = true))
         assertTrue(ListeSurVideo.discrete(estTele = false, ecran = Screen.EPG_GUIDE, video = true))
         assertFalse(ListeSurVideo.discrete(estTele = true, ecran = Screen.EPG_GUIDE, video = true))
@@ -92,7 +92,7 @@ class ListeSurVideoTest {
         assertFalse(cacher(depuis = 30_000L, discrete = false))
     }
 
-    // ── Télé : le menu de gauche et ses écrans (Sébastien, 05/12/2026 18:21 : « 2 ») ──────────────────────────────
+    // ── Télé : le menu de gauche et ses écrans (sebo1982, 05/12/2026 18:21 : « 2 ») ──────────────────────────────
 
     @Test
     fun teleDiscreteSurListesAccueilEtGuideAvecUneVideo() {

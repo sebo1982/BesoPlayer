@@ -3,7 +3,7 @@ package be.sebo.besoplayer.util
 /*
  * Écran « Lecture sur votre TV » du téléphone, après un envoi BesoLink.
  *
- * Signalé par Sébastien le 22/11/2026 : à 0 h 17, le téléphone affichait encore « MobLand S02 E09 » alors que la
+ * Signalé par sebo1982 le 22/11/2026 : à 0 h 17, le téléphone affichait encore « MobLand S02 E09 » alors que la
  * télé lisait TF1 depuis un moment. L'écran montrait toujours la vidéo du téléphone et jamais ce que la télé
  * disait lire, et il restait ouvert même quand la télé avait tout arrêté.
  *

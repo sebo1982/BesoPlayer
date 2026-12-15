@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Fiches des comptes Enigma (23/11/2026) : formes réelles du serveur de Sébastien, identifiants remplacés.
+ * Fiches des comptes Enigma (23/11/2026) : formes réelles du serveur de sebo1982, identifiants remplacés.
  */
 class FicheEnigmaTest {
 
