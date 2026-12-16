@@ -180,6 +180,17 @@
             android:name=".service.MiseAJourReceiver"
             android:exported="false" />
 
+        <!-- BesoPlayer remplacé par sa nouvelle version après « Mettre à jour » (16/12/2026, MiseAJourFaiteReceiver) :
+             il se rouvre seul jusqu'à Android 9, sinon une notification « BesoPlayer est à jour » le rouvre.
+             Non exporté : MY_PACKAGE_REPLACED n'est envoyé que par Android, à l'appli remplacée. -->
+        <receiver
+            android:name=".service.MiseAJourFaiteReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Widget de télécommande pour l'écran d'accueil -->
         <receiver
             android:name=".widget.RemoteWidgetProvider"

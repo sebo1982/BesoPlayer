@@ -1264,6 +1264,10 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                             androidx.compose.material3.Icon(Icons.Default.Error, null, tint = Color.Red, modifier = Modifier.size(28.dp))
                         } else if (currentStatus?.contains("✅") == true) {
                             androidx.compose.material3.Icon(Icons.Default.CheckCircle, null, tint = Color.Green, modifier = Modifier.size(28.dp))
+                        } else if (currentStatus != null && !be.sebo.besoplayer.util.MessagesEcrans.estEnCours(currentStatus)) {
+                            // Message final sans ✅ ni ❌ (« Intro passée », « Mise à jour reportée à demain »…) : un « i »,
+                            // plus le cercle qui laissait croire qu'un travail tournait encore (16/12/2026)
+                            androidx.compose.material3.Icon(Icons.Default.Info, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
                         } else {
                             CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
                         }

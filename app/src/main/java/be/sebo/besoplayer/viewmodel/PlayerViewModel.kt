@@ -1256,9 +1256,8 @@ class PlayerViewModel @Inject constructor(
     /** L'activité est à l'écran (onStart) ou cachée (onStop) : le guide ne travaille pas pour un écran caché. */
     fun appliVisible(visible: Boolean) {
         _appliVisible.value = visible
-        // Mise à jour automatique (11/12/2026) : sans confirmation, elle attend que BesoPlayer soit quitté depuis 1 min
-        miseAJour.appliVisible = visible
-        if (!visible) quitteeDepuis = android.os.SystemClock.elapsedRealtime()
+        // Mise à jour (16/12/2026) : chaque retour à l'écran peut faire proposer une nouvelle version
+        miseAJour.noterVisibilite(visible)
         // Réveil de la télé (06/12/2026) : la Bravia remet BesoPlayer au premier plan quelques secondes après l'accueil
         if (visible) relancerApresReveil()
     }
@@ -2328,80 +2327,115 @@ class PlayerViewModel @Inject constructor(
     val paysageVideo: StateFlow<Boolean?> =
         settingsDataStore.paysageVideo.stateIn<Boolean?>(viewModelScope, SharingStarted.Eagerly, null)
 
-    // ── MISE À JOUR AUTOMATIQUE (11/12/2026, util/MiseAJour, service/MiseAJourManager) ─────────────────────────────────
-    // Source : le dépôt public sebo1982/BesoPlayer (depuis la 1.0.19). Contrôle toutes les 6 h, jamais pendant une lecture (vidéo ou
-    // radio : _videoEnCours suit le lecteur). Placé après _videoEnCours, que la boucle lit.
-    /** Où en est la mise à jour, pour Réglages > À propos. */
+    // ── MISE À JOUR PROPOSÉE À L'OUVERTURE (11/12/2026 ; à l'ouverture depuis le 16/12/2026 : util/MiseAJour,
+    // service/MiseAJourManager, ui/components/FenetreMiseAJour) ─────────────────────────────────────────────────────────
+    // Source : le dépôt public sebo1982/BesoPlayer (depuis la 1.0.19). Contrôle à l'ouverture et à chaque retour dans
+    // l'appli (au plus un toutes les 15 min), jamais pendant une lecture (vidéo ou radio : _videoEnCours suit le
+    // lecteur) : la fenêtre attend 5 s de suite sans lecture, appli à l'écran. Rien ne se télécharge ni ne s'installe
+    // sans « Mettre à jour » ; « Plus tard » = plus de fenêtre avant le lendemain. Placé après _videoEnCours.
+    /** Où en est la mise à jour, pour la fenêtre et Réglages > À propos. */
     val etatMiseAJour: StateFlow<be.sebo.besoplayer.util.MiseAJour.Etat> = miseAJour.etat
-    /** Réglage « Mises à jour automatiques » (À propos), allumé par défaut. */
+    /** Réglage « Proposer les mises à jour à l'ouverture » (À propos), allumé par défaut. */
     val majAuto: StateFlow<Boolean> = miseAJour.auto
     /** Faux dans les versions d'essai et du banc : la section Mises à jour n'est pas affichée. */
     val majPossible: Boolean get() = miseAJour.actif
     /** Android 12+ et BesoPlayer autorisé à installer des applis : installation sans confirmation. */
     val majSansConfirmation: Boolean get() = miseAJour.sansConfirmationPossible
+    /** Fenêtre de mise à jour (proposition, ou ce qui a changé après l'installation), affichée par l'activité. */
+    val fenetreMiseAJour: StateFlow<be.sebo.besoplayer.util.MiseAJour.Fenetre?> = miseAJour.fenetre
     fun dernierControleMiseAJour(): Long = miseAJour.dernierControle
-    // Moment où BesoPlayer a été quitté (onStop), horloge depuis le démarrage de l'appareil
-    @Volatile private var quitteeDepuis = 0L
+
+    /** Ce que la fenêtre annonce avant « Mettre à jour » : fermeture, confirmation d'Android, réouverture. */
+    fun texteInstallationMiseAJour(tele: Boolean): String = be.sebo.besoplayer.util.MiseAJour.texteInstallation(
+        sansConfirmation = miseAJour.sansConfirmationPossible,
+        sdk = android.os.Build.VERSION.SDK_INT,
+        tele = tele,
+        notifications = miseAJour.notificationsPermises
+    )
 
     init {
         if (miseAJour.actif && miseAJour.prendreLaMain(this)) {
             viewModelScope.launch {
                 miseAJour.preparer()
-                // L'écran se pose d'abord ; le message « passé en version … » arrive ensuite
-                kotlinx.coroutines.delay(8_000)
-                miseAJour.messageApresMiseAJour()?.let { _statusMessage.emit(it) }
+                launch { miseAJour.messages.collect { _statusMessage.emit(it) } }
+                // L'écran se pose d'abord
+                kotlinx.coroutines.delay(4_000)
+                // Première ouverture après une mise à jour : ce qui a changé (fenêtre), sinon un message court
+                miseAJour.apresMiseAJour()?.let { apres ->
+                    val note = apres.fenetre
+                    if (note == null) {
+                        _statusMessage.emit(apres.message)
+                    } else {
+                        attendreMomentFenetreMiseAJour()
+                        miseAJour.montrer(note)
+                    }
+                }
                 while (isActive) {
-                    be.sebo.besoplayer.util.HorsVideo.attendreCalme(_videoEnCours)
-                    val maintenant = System.currentTimeMillis()
-                    val etat = miseAJour.etat.value
-                    if (miseAJour.auto.value) {
-                        val attendWifi = etat is be.sebo.besoplayer.util.MiseAJour.Etat.Disponible
-                        if (attendWifi || be.sebo.besoplayer.util.MiseAJour.doitVerifier(miseAJour.dernierControle, maintenant)) {
-                            miseAJour.verifier(force = false)
+                    miseAJour.fenetre.first { it == null }
+                    attendreMomentFenetreMiseAJour()
+                    if (miseAJour.auto.value && !miseAJour.reporteeAujourdhui()) {
+                        if (be.sebo.besoplayer.util.MiseAJour.doitControler(miseAJour.dernierControle, System.currentTimeMillis())) {
+                            miseAJour.verifier()
+                        }
+                        // Le contrôle a pu durer : l'écran et la lecture sont regardés de nouveau
+                        val moment = miseAJour.visible.value && !_videoEnCours.value && miseAJour.fenetre.value == null
+                        if (moment && !miseAJour.reporteeAujourdhui()) {
+                            miseAJour.fenetreProposition()?.let { miseAJour.montrer(it) }
                         }
                     }
-                    tenterInstallationMiseAJour()
-                    kotlinx.coroutines.delay(60_000)
+                    // Jusqu'au prochain retour dans l'appli
+                    val retour = miseAJour.retours.value
+                    miseAJour.retours.first { it != retour }
                 }
             }
         }
     }
 
-    private suspend fun tenterInstallationMiseAJour() {
-        val maintenant = System.currentTimeMillis()
-        val etat = miseAJour.etat.value
-        val absence = android.os.SystemClock.elapsedRealtime() - quitteeDepuis
-        val visible = _appliVisible.value || absence < be.sebo.besoplayer.util.MiseAJour.ABSENCE_MS
-        val geste = be.sebo.besoplayer.util.MiseAJour.geste(
-            auto = miseAJour.auto.value,
-            prete = etat is be.sebo.besoplayer.util.MiseAJour.Etat.Prete,
-            lectureEnCours = _videoEnCours.value,
-            visible = visible,
-            sansConfirmation = miseAJour.sansConfirmationPossible,
-            demandeRecente = miseAJour.demandeRecente(maintenant)
-        )
-        when (geste) {
-            be.sebo.besoplayer.util.MiseAJour.Geste.INSTALLER_SANS_ECRAN -> miseAJour.installer()
-            be.sebo.besoplayer.util.MiseAJour.Geste.DEMANDER_A_L_ECRAN -> {
-                val numero = (etat as be.sebo.besoplayer.util.MiseAJour.Etat.Prete).numero
-                miseAJour.noterDemande(maintenant)
-                _statusMessage.emit("BesoPlayer $numero est prête : confirmez l'installation")
-                if (!miseAJour.ouvrirConfirmation()) miseAJour.installer()
-            }
-            be.sebo.besoplayer.util.MiseAJour.Geste.RIEN -> Unit
+    /** Appli à l'écran et rien ne joue depuis 5 s (un changement de chaîne ne suffit pas). */
+    private suspend fun attendreMomentFenetreMiseAJour() {
+        while (true) {
+            miseAJour.visible.first { it }
+            be.sebo.besoplayer.util.HorsVideo.attendreCalme(_videoEnCours, be.sebo.besoplayer.util.MiseAJour.CALME_MS)
+            if (miseAJour.visible.value) return
         }
     }
 
-    /** Réglages > À propos : « Rechercher une mise à jour » (télécharge aussi sur le réseau mobile). */
-    fun verifierMiseAJour() {
-        viewModelScope.launch { miseAJour.verifier(force = true) }
+    /** Fenêtre : « Mettre à jour » (ou « Réessayer ») : télécharge, vérifie, installe. */
+    fun accepterMiseAJour() {
+        viewModelScope.launch {
+            // Écran « Installer » d'Android déjà reçu (télé) : on le remontre
+            if (miseAJour.ouvrirConfirmation()) return@launch
+            if (miseAJour.telechargerVersion()) miseAJour.installer()
+        }
     }
 
-    /** Réglages > À propos : « Installer la version … » (BesoPlayer se ferme pour s'installer). */
+    /** Fenêtre : « Plus tard » (ou Retour) : plus de fenêtre avant demain, Réglages > À propos reste possible. */
+    fun reporterMiseAJour() {
+        miseAJour.reporter()
+        miseAJour.fermerFenetre()
+        viewModelScope.launch {
+            _statusMessage.emit("Mise à jour reportée à demain · Réglages > À propos pour l'installer avant")
+        }
+    }
+
+    /** Fenêtre de ce qui a changé : « OK ». */
+    fun fermerFenetreMiseAJour() = miseAJour.fermerFenetre()
+
+    /** Réglages > À propos : « Rechercher une mise à jour » : contrôle tout de suite, fenêtre s'il y a du neuf. */
+    fun verifierMiseAJour() {
+        viewModelScope.launch {
+            if (miseAJour.verifier()) miseAJour.fenetreProposition()?.let { miseAJour.montrer(it) }
+        }
+    }
+
+    /** Réglages > À propos : « Installer la version … » : la fenêtre, et le téléchargement commence tout de suite. */
     fun installerMiseAJour() {
         viewModelScope.launch {
-            miseAJour.noterDemande(System.currentTimeMillis())
-            if (!miseAJour.ouvrirConfirmation()) miseAJour.installer()
+            val fenetre = miseAJour.fenetreProposition()
+                ?: if (miseAJour.verifier()) miseAJour.fenetreProposition() else null
+            fenetre?.let { miseAJour.montrer(it) }
+            if (miseAJour.ouvrirConfirmation()) return@launch
+            if (miseAJour.telechargerVersion()) miseAJour.installer()
         }
     }
 

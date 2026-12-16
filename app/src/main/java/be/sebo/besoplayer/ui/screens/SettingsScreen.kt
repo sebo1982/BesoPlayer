@@ -1552,18 +1552,18 @@ fun SettingsScreen(
                         // « À propos » affichait encore 0.95 après le passage en 0.96 (sebo1982, 25/11/2026).
                         // Depuis la 1.0, versionName ne contient que le numéro : « Version 1.0 » sous le nom.
                         Text(text = "Version ${be.sebo.besoplayer.BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                        // Mises à jour automatiques (11/12/2026, util/MiseAJour) : depuis le dépôt public
-                        // sebo1982/BesoPlayer (depuis la 1.0.19). Absent des versions d'essai et du banc.
+                        // Mises à jour (11/12/2026 ; proposées à l'ouverture depuis le 16/12/2026, util/MiseAJour) :
+                        // depuis le dépôt public sebo1982/BesoPlayer (depuis la 1.0.19). Absent des versions d'essai
+                        // et du banc. Les deux boutons ouvrent la fenêtre de mise à jour (FenetreMiseAJour).
                         if (viewModel.majPossible) {
                             val etatMaj by viewModel.etatMiseAJour.collectAsStateWithLifecycle()
                             val majAuto by viewModel.majAuto.collectAsStateWithLifecycle()
                             val controle = viewModel.dernierControleMiseAJour().takeIf { it > 0L }?.let {
                                 SimpleDateFormat("dd/MM 'à' HH:mm", Locale.FRANCE).format(java.util.Date(it))
                             }
-                            val sansConfirmation = viewModel.majSansConfirmation
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                text = be.sebo.besoplayer.util.MiseAJour.texteEtat(etatMaj, controle, sansConfirmation),
+                                text = be.sebo.besoplayer.util.MiseAJour.texteEtat(etatMaj, controle),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.8f),
                                 textAlign = TextAlign.Center
@@ -1572,10 +1572,11 @@ fun SettingsScreen(
                             val occupe = etatMaj is be.sebo.besoplayer.util.MiseAJour.Etat.Verification ||
                                 etatMaj is be.sebo.besoplayer.util.MiseAJour.Etat.Telechargement ||
                                 etatMaj is be.sebo.besoplayer.util.MiseAJour.Etat.Installation
-                            val prete = etatMaj as? be.sebo.besoplayer.util.MiseAJour.Etat.Prete
-                            if (prete != null) {
+                            val numeroConnu = (etatMaj as? be.sebo.besoplayer.util.MiseAJour.Etat.Prete)?.numero
+                                ?: (etatMaj as? be.sebo.besoplayer.util.MiseAJour.Etat.Disponible)?.numero
+                            if (numeroConnu != null) {
                                 BoutonFenetre(
-                                    "Installer la version ${prete.numero}",
+                                    "Installer la version $numeroConnu",
                                     onClick = { viewModel.installerMiseAJour() },
                                     principal = true
                                 )
@@ -1588,10 +1589,8 @@ fun SettingsScreen(
                             }
                             Spacer(modifier = Modifier.height(8.dp))
                             LigneInterrupteur(
-                                titre = "Mises à jour automatiques",
-                                // Selon l'appareil, pas selon téléphone ou télé : une télé Android 12+ s'installe seule
-                                detail = if (sansConfirmation) "Les nouvelles versions s'installent seules quand rien ne joue"
-                                    else "Les nouvelles versions se téléchargent seules ; Android demande de confirmer l'installation",
+                                titre = "Proposer les mises à jour à l'ouverture",
+                                detail = "Une fenêtre présente la nouvelle version et ce qui change ; rien ne s'installe sans votre accord",
                                 coche = majAuto,
                                 isTv = isTv,
                                 onChange = { viewModel.setMajAuto(it) }

@@ -227,6 +227,25 @@ class MainActivity : AppCompatActivity() {
                                 )
                             }
 
+                            // Mise à jour (16/12/2026, ui/components/FenetreMiseAJour) : nouvelle version proposée à
+                            // l'ouverture, ou ce qui a changé après l'installation ; après le choix du mode et le
+                            // rapport de plantage, jamais par-dessus
+                            if (!showDialog && rapport == null) {
+                                val fenetreMaj by viewModel.fenetreMiseAJour.collectAsStateWithLifecycle()
+                                val etatMaj by viewModel.etatMiseAJour.collectAsStateWithLifecycle()
+                                fenetreMaj?.let { f ->
+                                    be.sebo.besoplayer.ui.components.FenetreMiseAJour(
+                                        fenetre = f,
+                                        etat = etatMaj,
+                                        tele = isTv,
+                                        texteInstallation = remember(f.numero, isTv) { viewModel.texteInstallationMiseAJour(isTv) },
+                                        onMettreAJour = { viewModel.accepterMiseAJour() },
+                                        onPlusTard = { viewModel.reporterMiseAJour() },
+                                        onFermer = { viewModel.fermerFenetreMiseAJour() }
+                                    )
+                                }
+                            }
+
                             // Appairage BesoLink (code affiché ou à taper) et sauvegarde reçue à confirmer, au-dessus
                             // de tout l'écran (24/11/2026). Avant, la sauvegarde ne se confirmait que dans les réglages,
                             // et le service de lecture de la télé l'importait d'office.

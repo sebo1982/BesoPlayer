@@ -1023,6 +1023,10 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                             Icon(Icons.Default.Error, null, tint = Color.Red)
                         } else if (currentStatus?.contains("✅") == true) {
                             Icon(Icons.Default.CheckCircle, null, tint = Color.Green)
+                        } else if (currentStatus != null && !be.sebo.besoplayer.util.MessagesEcrans.estEnCours(currentStatus)) {
+                            // Message final sans ✅ ni ❌ (« Intro passée », « Mise à jour reportée à demain »…) : un « i »,
+                            // plus le cercle qui laissait croire qu'un travail tournait encore (16/12/2026)
+                            Icon(Icons.Default.Info, null, tint = MaterialTheme.colorScheme.primary)
                         } else {
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
                         }
