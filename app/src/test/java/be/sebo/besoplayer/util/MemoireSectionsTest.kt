@@ -35,6 +35,34 @@ class MemoireSectionsTest {
         assertFalse(MemoireSections.viderSurNiveau(10)) // TRIM_MEMORY_RUNNING_LOW
     }
 
+    // ── Avis « mémoire basse » (onLowMemory), 17/12/2026 ────────────────────────────────────────────────────────
+
+    private val mo = 1_048_576L
+
+    @Test
+    fun faussesAlertesDeLEmulateurIgnorees() {
+        // Émulateur du portable le 17/12 : 4,7 Go libres sur 6, seuil 221 Mo, avis toutes les 10 minutes
+        assertFalse(MemoireSections.viderSurAlerte(memoireBasse = false, disponibleOctets = 4_663L * mo, seuilOctets = 216L * mo))
+    }
+
+    @Test
+    fun vraieMemoireBasseVideToujours() {
+        assertTrue(MemoireSections.viderSurAlerte(memoireBasse = true, disponibleOctets = 4_663L * mo, seuilOctets = 216L * mo))
+        // Télé de 2 Go presque pleine : sous 3 fois le seuil
+        assertTrue(MemoireSections.viderSurAlerte(memoireBasse = false, disponibleOctets = 300L * mo, seuilOctets = 150L * mo))
+    }
+
+    @Test
+    fun seuilInconnuVideCommeAvant() {
+        assertTrue(MemoireSections.viderSurAlerte(memoireBasse = false, disponibleOctets = 4_000L * mo, seuilOctets = 0L))
+    }
+
+    @Test
+    fun margeDeTroisFoisLeSeuil() {
+        assertTrue(MemoireSections.viderSurAlerte(false, 3L * 200L * mo - 1L, 200L * mo))
+        assertFalse(MemoireSections.viderSurAlerte(false, 3L * 200L * mo, 200L * mo))
+    }
+
     // ── Arrivée dans une section ────────────────────────────────────────────────────────────────────────────────
 
     @Test

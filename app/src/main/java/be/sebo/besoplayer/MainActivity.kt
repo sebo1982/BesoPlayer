@@ -564,6 +564,20 @@ class MainActivity : AppCompatActivity() {
 
     override fun onLowMemory() {
         super.onLowMemory()
+        // Avis vérifié d'abord (17/12/2026, util/MemoireSections.viderSurAlerte) : l'émulateur Android de Windows l'envoie
+        // toutes les 10 minutes à toutes les applis, mémoire libre ou pas
+        val memoire = android.app.ActivityManager.MemoryInfo()
+        val lue = try {
+            (getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(memoire)
+            true
+        } catch (e: Exception) { false }
+        if (lue && !be.sebo.besoplayer.util.MemoireSections.viderSurAlerte(memoire.lowMemory, memoire.availMem, memoire.threshold)) {
+            val texte = "Avis « mémoire basse » d'Android ignoré : ${memoire.availMem / 1_048_576} Mo libres " +
+                "(seuil ${memoire.threshold / 1_048_576} Mo), listes et fiches gardées"
+            android.util.Log.w("PlayerViewModel", texte)
+            be.sebo.besoplayer.util.BoiteNoire.evenement(texte)
+            return
+        }
         be.sebo.besoplayer.util.BoiteNoire.evenement("Android manque de mémoire : listes vidées, réserve des films limitée à 15 s pendant 5 min")
         be.sebo.besoplayer.util.ReserveLecture.freiner(android.os.SystemClock.elapsedRealtime())
         viewModel.clearMemoryCaches()

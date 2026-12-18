@@ -4810,6 +4810,14 @@ class PlayerViewModel @Inject constructor(
 
     private var _lastMediaDetailItemBeforePlayback: PlaylistItem? = null
 
+    /**
+     * La fiche entière (saisons et épisodes compris) au lancement d'une vidéo depuis elle (17/12/2026, util/FicheGardee).
+     * À part de la mémoire des fiches, qu'Android peut faire vider pendant un épisode (clearMemoryCaches) : la fiche
+     * rouverte à l'arrêt se montre aussitôt avec ses saisons et ses épisodes. Gardée jusqu'à la vidéo suivante lancée
+     * depuis une fiche (la reprise d'une vidéo en pause sous les menus passe par une fermeture ordinaire de la fiche).
+     */
+    private var ficheAvantLecture: MediaDetail? = null
+
     fun dismissMediaDetail(forPlayback: Boolean = false) {
         // Page d'un acteur cachée sous cette fiche (10/12/2026) : Retour la rend ; une vidéo lancée la ferme
         if (_pageActeur.value != null) {
@@ -4817,6 +4825,7 @@ class PlayerViewModel @Inject constructor(
         }
         if (forPlayback) {
             _lastMediaDetailItemBeforePlayback = _selectedMediaDetail.value?.item
+            _selectedMediaDetail.value?.let { ficheAvantLecture = it }
         } else {
             _lastMediaDetailItemBeforePlayback = null
         }
@@ -4861,19 +4870,56 @@ class PlayerViewModel @Inject constructor(
 
         // On utilise la même logique que la preview pour charger les détails
         detailFetchJob = viewModelScope.launch {
-            // Si on a déjà la preview chargée, on l'utilise immédiatement
-            if (_previewDetail.value?.item?.id == item.id) {
-                _selectedMediaDetail.value = _previewDetail.value
-            } else {
-                _selectedMediaDetail.value = MediaDetail(item = item, isSeasonsLoading = true)
+            // Fiche déjà connue avec ses saisons (mémoire, fiche gardée au lancement de la vidéo, aperçu) : montrée tout
+            // de suite, puis mise à jour. Avant le 17/12/2026 : l'aperçu seul, sinon « Chargement » ; à la fin d'un
+            // épisode, la fiche rouverte attendait le fournisseur et restait vide s'il répondait vide (util/FicheGardee).
+            val connue = ficheConnue(item)
+            _selectedMediaDetail.value = when {
+                connue != null -> connue
+                _previewDetail.value?.item?.id == item.id -> _previewDetail.value
+                else -> MediaDetail(item = item, isSeasonsLoading = true)
             }
 
-            val fullDetail = fetchMediaDetailInternal(item)
-            _selectedMediaDetail.value = fullDetail
+            val fullDetail = garderSaisons(connue, fetchMediaDetailInternal(item))
+            // Seulement si la fiche est encore ouverte : la fiche connue montre « Visionner » aussitôt, et une vidéo
+            // lancée avant la réponse a fermé la fiche ; la réponse ne doit pas la rouvrir par-dessus la vidéo
+            if (_selectedMediaDetail.value?.item?.id == item.id) _selectedMediaDetail.value = fullDetail
             _mediaDetailCache[item.id] = fullDetail
+            if (ficheAvantLecture?.item?.id == item.id) ficheAvantLecture = fullDetail
             // Visages de TheMovieDB pas encore demandés pour cette fiche (serveur complet) : à part (10/12/2026)
             if (!fullDetail.visagesCherches && fullDetail.visages.none { it.id != null }) chargerVisages(item)
         }
+    }
+
+    /**
+     * Fiche déjà connue de cet élément, la plus complète (le plus d'épisodes, puis de saisons ; à égalité, la mémoire
+     * des fiches) : mémoire des fiches, fiche gardée au lancement de la vidéo (elle survit au ménage de mémoire
+     * d'Android), puis aperçu. Null si aucune n'a de saisons ni d'épisodes (film, série jamais ouverte).
+     */
+    private fun ficheConnue(item: PlaylistItem): MediaDetail? =
+        listOfNotNull(_mediaDetailCache[item.id], ficheAvantLecture, _previewDetail.value)
+            .filter { it.item.id == item.id && (it.seasons.isNotEmpty() || it.episodes.isNotEmpty()) }
+            .maxWithOrNull(compareBy<MediaDetail>({ be.sebo.besoplayer.util.FicheGardee.nombreEpisodes(it.episodes) }, { it.seasons.size }))
+
+    /**
+     * Réponse du fournisseur pour une fiche, sans jamais perdre les saisons et les épisodes déjà connus
+     * (util/FicheGardee, 17/12/2026). [noter] : trace au journal et dans la boîte noire de la télé quand l'ancienne
+     * fiche a servi ; pas pour l'aperçu, qui sur un serveur Enigma ne lit jamais les épisodes.
+     */
+    private fun garderSaisons(ancienne: MediaDetail?, recue: MediaDetail, noter: Boolean = true): MediaDetail {
+        if (ancienne == null || ancienne.item.id != recue.item.id) return recue
+        val f = be.sebo.besoplayer.util.FicheGardee.fusionner(
+            be.sebo.besoplayer.util.FicheGardee.Contenu(ancienne.seasons, ancienne.episodes, ancienne.isSeasonsLoading),
+            be.sebo.besoplayer.util.FicheGardee.Contenu(recue.seasons, recue.episodes, recue.isSeasonsLoading)
+        )
+        if (!f.gardes) return recue
+        if (noter) {
+            val texte = "Fiche « ${recue.item.title} » : réponse incomplète du fournisseur, saisons et épisodes gardés " +
+                "(${f.contenu.saisons.size} saisons, ${be.sebo.besoplayer.util.FicheGardee.nombreEpisodes(f.contenu.episodes)} épisodes)"
+            Log.w("PlayerViewModel", texte)
+            be.sebo.besoplayer.util.BoiteNoire.evenement(texte)
+        }
+        return recue.copy(seasons = f.contenu.saisons, episodes = f.contenu.episodes, isSeasonsLoading = f.contenu.enChargement)
     }
 
     /**
@@ -7177,8 +7223,10 @@ class PlayerViewModel @Inject constructor(
         previewJob = viewModelScope.launch {
             kotlinx.coroutines.delay(300) // Plus réactif pour l'affichage à droite (vignette)
 
-            // Chargement complet (Synopsis, Acteurs, Saisons, Épisodes) ; serveur Enigma : saisons seulement
-            val fullDetail = fetchMediaDetailInternal(item, apercu = true)
+            // Chargement complet (Synopsis, Acteurs, Saisons, Épisodes) ; serveur Enigma : saisons seulement.
+            // Une fiche déjà ouverte en entier garde ses épisodes (avant le 17/12/2026, l'aperçu les effaçait de la
+            // mémoire des fiches, util/FicheGardee)
+            val fullDetail = garderSaisons(_mediaDetailCache[item.id], fetchMediaDetailInternal(item, apercu = true), noter = false)
             _previewDetail.value = fullDetail
             _mediaDetailCache[item.id] = fullDetail
 

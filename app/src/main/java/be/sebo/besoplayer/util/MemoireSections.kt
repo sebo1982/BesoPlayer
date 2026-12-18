@@ -33,6 +33,21 @@ object MemoireSections {
     fun viderSurNiveau(niveau: Int): Boolean =
         niveau == NIVEAU_EN_COURS_CRITIQUE || niveau >= NIVEAU_ARRIERE_PLAN
 
+    /** Marge au-dessus du seuil « mémoire basse » d'Android en deçà de laquelle l'avis est pris au sérieux. */
+    const val MARGE_ALERTE = 3
+
+    /**
+     * Avis « mémoire basse » d'Android (onLowMemory) : vider seulement si la mémoire manque vraiment (17/12/2026).
+     * L'émulateur Android de Windows ferme toutes les applis en arrière-plan toutes les 10 minutes (interface système de
+     * Microsoft : « CommonHelper : Killing all background processes ») ; Android envoie alors cet avis à chaque appli,
+     * même à celle qu'on regarde et avec 4,7 Go libres sur 6 (seuil 221 Mo) : BesoPlayer vidait ses listes et ses fiches
+     * toutes les 10 minutes pendant la lecture (fiche d'une série vide à la fin d'un épisode, util/FicheGardee).
+     * [memoireBasse], [disponibleOctets], [seuilOctets] : ActivityManager.MemoryInfo (lowMemory, availMem, threshold).
+     * Seuil inconnu : on vide, comme avant.
+     */
+    fun viderSurAlerte(memoireBasse: Boolean, disponibleOctets: Long, seuilOctets: Long): Boolean =
+        memoireBasse || seuilOctets <= 0L || disponibleOctets < seuilOctets * MARGE_ALERTE
+
     enum class Arrivee {
         /** La section a déjà été vue : elle revient telle qu'elle a été laissée (catégorie, compte ouvert…). */
         RESTAURER,
