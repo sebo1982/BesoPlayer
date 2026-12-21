@@ -70,6 +70,11 @@ class StalkerRepository @Inject constructor(
     private var currentDeviceId: String = ""
     private var currentDeviceId2: String = ""
     private var currentStbType: String = ""
+    // 21/12/2026 : connexion annoncée (« Link: Ethernet ») et agent personnalisé du compte, et l'empreinte de l'identité
+    // avec laquelle le jeton en mémoire a été obtenu (StalkerIdentite.Identite.empreinte).
+    private var currentLien: String = ""
+    private var currentAgent: String = ""
+    private var sessionEmpreinte: String = ""
 
     private fun cleIdentite(baseUrl: String, mac: String): String {
         val base = baseUrl.trim().removeSuffix("/").removeSuffix("/c")
@@ -77,15 +82,32 @@ class StalkerRepository @Inject constructor(
     }
 
     /** Déclare l'identité d'une box pour un compte Stalker. Appelé avant d'utiliser le compte (test, activation). */
-    fun enregistrerIdentite(baseUrl: String, mac: String, sn: String?, deviceId: String?, deviceId2: String?, stbType: String?) {
+    fun enregistrerIdentite(
+        baseUrl: String,
+        mac: String,
+        sn: String?,
+        deviceId: String?,
+        deviceId2: String?,
+        stbType: String?,
+        lien: String? = null,
+        agent: String? = null
+    ) {
         if (mac.isBlank()) return
         identites[cleIdentite(baseUrl, mac)] = be.sebo.besoplayer.util.StalkerIdentite.Identite(
             be.sebo.besoplayer.util.StalkerIdentite.propre(sn),
             be.sebo.besoplayer.util.StalkerIdentite.propre(deviceId),
             be.sebo.besoplayer.util.StalkerIdentite.propre(deviceId2),
-            be.sebo.besoplayer.util.StalkerIdentite.propre(stbType)
+            be.sebo.besoplayer.util.StalkerIdentite.propre(stbType),
+            be.sebo.besoplayer.util.StalkerIdentite.lienEnregistre(lien),
+            be.sebo.besoplayer.util.StalkerIdentite.agentPropre(agent)
         )
     }
+
+    /** Déclare l'identité de la box d'un compte Stalker enregistré (toutes ses options, 21/12/2026). */
+    fun enregistrerCompte(compte: be.sebo.besoplayer.data.model.M3UAccount) = enregistrerIdentite(
+        compte.url, compte.macAddress.orEmpty(), compte.stalkerSn, compte.stalkerDeviceId, compte.stalkerDeviceId2,
+        compte.stalkerStbType, compte.stalkerLink, compte.stalkerUserAgent
+    )
 
     private fun chargerIdentite(baseUrl: String, mac: String) {
         val id = identites[cleIdentite(baseUrl, mac)]
@@ -93,7 +115,14 @@ class StalkerRepository @Inject constructor(
         currentDeviceId = id?.deviceId ?: ""
         currentDeviceId2 = id?.deviceId2 ?: ""
         currentStbType = id?.stbType ?: ""
+        currentLien = id?.lien ?: ""
+        currentAgent = id?.agent ?: ""
     }
+
+    /** Empreinte de l'identité chargée (tout ce que la box annonce), pour ne pas garder une session d'une autre identité. */
+    private fun empreinteCourante(): String = be.sebo.besoplayer.util.StalkerIdentite.Identite(
+        currentSn, currentDeviceId, currentDeviceId2, currentStbType, currentLien, currentAgent
+    ).empreinte()
 
     private fun getCacheKey(baseUrl: String, mac: String, type: String, extra: String = "") = "stalker_${(baseUrl + mac + type + extra).hashCode()}"
 
@@ -146,6 +175,14 @@ class StalkerRepository @Inject constructor(
     private suspend fun ensureAuthenticated(baseUrl: String, mac: String): Result<Unit> = authMutex.withLock {
         resetSession(baseUrl, mac)
         chargerIdentite(baseUrl, mac)
+        val empreinte = empreinteCourante()
+
+        // 21/12/2026 : un jeton obtenu avec une autre identité (modèle, connexion, agent, sn…) ne sert plus : le portail
+        // doit recevoir la nouvelle au get_profile.
+        if (sessionToken.isNotBlank() && sessionEmpreinte != empreinte) {
+            Log.w(TAG, "Identité de la box changée : nouvelle identification")
+            sessionToken = ""
+        }
 
         // 1. Si on a déjà un token valide en mémoire, on continue
         if (sessionToken.isNotBlank()) return Result.success(Unit)
@@ -155,7 +192,12 @@ class StalkerRepository @Inject constructor(
         if (isRecent(authCacheKey, hours = 12)) {
             try {
                 val cachedAuth = cacheManager.loadCache(authCacheKey, object : TypeToken<Map<String, String>>() {})
-                if (cachedAuth != null) {
+                // Session enregistrée avec une autre identité (21/12/2026) : ignorée. Sans empreinte (enregistrée avant
+                // la 1.2.3) : gardée comme avant ; un changement d'options du compte l'efface (oublierSession).
+                val autreIdentite = cachedAuth?.get("ident")?.let { it != empreinte } == true
+                if (autreIdentite) Log.w(TAG, "Session gardée d'une autre identité de box : ignorée")
+                if (cachedAuth != null && !autreIdentite) {
+                    sessionEmpreinte = empreinte
                     sessionToken = cachedAuth["token"] ?: ""
                     deviceModel = cachedAuth["model"] ?: "MAG250"
                     expirationDate = cachedAuth["expiry"] ?: ""
@@ -186,7 +228,8 @@ class StalkerRepository @Inject constructor(
                 
                 if (token.isNullOrBlank()) return@withContext Result.failure(Exception("Handshake failed: No token"))
                 sessionToken = token
-                
+                sessionEmpreinte = empreinte
+
                 val verString = "ImageDescription: 0.2.18-r23-250; ImageDate: Thu Sep 13 11:31:16 EEST 2018; PORTAL version: 5.3.1; API Version: JS API version: 343"
                 val identiteParams = be.sebo.besoplayer.util.StalkerIdentite.parametresProfil(currentSn, currentDeviceId, currentDeviceId2, currentStbType)
                 val profileUrl = "$cleanBaseUrl$portalPath?type=stb&action=get_profile&hd=1&ver=${URLEncoder.encode(verString, "UTF-8")}$identiteParams&JsHttpRequest=1-xml"
@@ -206,7 +249,7 @@ class StalkerRepository @Inject constructor(
                 noterFinAbonnement(baseUrl, mac, expirationDate, System.currentTimeMillis())
 
                 // Sauvegarder la session en cache
-                val authData = mapOf("token" to sessionToken, "model" to deviceModel, "expiry" to expirationDate, "box" to etatBox.name)
+                val authData = mapOf("token" to sessionToken, "model" to deviceModel, "expiry" to expirationDate, "box" to etatBox.name, "ident" to empreinte)
                 cacheManager.saveCache(authCacheKey, authData)
 
                 Result.success(Unit)
@@ -254,6 +297,24 @@ class StalkerRepository @Inject constructor(
         authMutex.withLock {
             if (cleIdentite(lastBaseUrl, currentMac) == cle) sessionToken = ""
             cacheManager.remove(getCacheKey(cleanUrl, mac, "auth_session"))
+            identifieLe.remove(cle)
+        }
+    }
+
+    /**
+     * Options de la box d'un compte changées, ou compte ajouté (21/12/2026) : sa session est oubliée, en mémoire et
+     * gardée, pour que la prochaine demande refasse l'identification avec le nouveau modèle, la nouvelle connexion et le
+     * nouvel agent. Les listes ne sont pas touchées. Les 2 formes de la MAC servent de clé selon l'appel (test : MAC mise
+     * en forme ; listes : MAC du compte).
+     */
+    suspend fun oublierSession(baseUrl: String, mac: String) {
+        if (mac.isBlank()) return
+        val cle = cleIdentite(baseUrl, mac)
+        val cleanUrl = baseUrl.trim().removeSuffix("/").removeSuffix("/c")
+        authMutex.withLock {
+            if (cleIdentite(lastBaseUrl, currentMac) == cle) sessionToken = ""
+            cacheManager.remove(getCacheKey(cleanUrl, mac, "auth_session"))
+            cacheManager.remove(getCacheKey(cleanUrl, formatMacAddress(mac), "auth_session"))
             identifieLe.remove(cle)
         }
     }
@@ -678,9 +739,10 @@ class StalkerRepository @Inject constructor(
     }
 
     private fun buildStalkerRequest(url: String, mac: String, token: String? = null): Request {
-        // User-Agent et X-User-Agent calés sur le stb_type du compte (MAG250 par défaut), au lieu d'une chaîne figée.
-        val userAgent = be.sebo.besoplayer.util.StalkerIdentite.userAgent(currentStbType)
-        val xUserAgent = be.sebo.besoplayer.util.StalkerIdentite.xUserAgent(currentStbType)
+        // User-Agent et X-User-Agent calés sur le stb_type du compte (MAG250 par défaut), au lieu d'une chaîne figée ;
+        // depuis le 21/12/2026, avec la connexion choisie (« Link: Ethernet ») et l'agent personnalisé s'il est rempli.
+        val userAgent = be.sebo.besoplayer.util.StalkerIdentite.userAgent(currentStbType, currentAgent)
+        val xUserAgent = be.sebo.besoplayer.util.StalkerIdentite.xUserAgent(currentStbType, currentLien)
         val builder = Request.Builder().url(url).header("User-Agent", userAgent).header("Referer", "${url.toHttpUrl().scheme}://${url.toHttpUrl().host}/c/index.html").header("Accept", "*/*").header("Accept-Language", "en-US,en;q=0.5").header("X-User-Agent", xUserAgent).header("Pragma", "no-cache").header("Connection", "Close")
         if (mac.isNotBlank()) builder.header("X-MAC", mac.uppercase()).header("Cookie", "mac=${URLEncoder.encode(mac.uppercase(), "UTF-8")}; stb_lang=en; timezone=Europe/Paris")
         if (!token.isNullOrBlank()) builder.header("Authorization", "Bearer $token")

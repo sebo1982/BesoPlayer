@@ -27,7 +27,9 @@ import be.sebo.besoplayer.data.model.PlaylistItemFtsEntity
     // comptes et progression compris.
     // 17 (06/12/2026) : 4 colonnes d'identité Stalker (stalkerSn, stalkerDeviceId, stalkerDeviceId2, stalkerStbType)
     // sur m3u_accounts, ajoutées par MIGRATION_16_17.
-    version = 17,
+    // 18 (21/12/2026) : connexion annoncée et agent personnalisé des comptes Stalker (stalkerLink, stalkerUserAgent)
+    // sur m3u_accounts, ajoutés par MIGRATION_17_18.
+    version = 18,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

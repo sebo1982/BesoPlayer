@@ -3805,11 +3805,14 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    /** Déclare au dépôt Stalker l'identité (sn, device_id, device_id2, stb_type) de chaque compte Stalker actif. */
+    /**
+     * Déclare au dépôt Stalker l'identité de la box (sn, device_id, device_id2, stb_type ; connexion et agent depuis le
+     * 21/12/2026) de chaque compte Stalker actif.
+     */
     private fun enregistrerIdentitesStalker(accounts: List<M3UAccount>) {
         accounts.forEach { c ->
             if (c.getAccountType() == be.sebo.besoplayer.data.model.AccountType.STALKER) {
-                stalkerRepository.enregistrerIdentite(c.url, c.macAddress.orEmpty(), c.stalkerSn, c.stalkerDeviceId, c.stalkerDeviceId2, c.stalkerStbType)
+                stalkerRepository.enregistrerCompte(c)
             }
         }
     }

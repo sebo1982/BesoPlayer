@@ -364,7 +364,17 @@ class AccountViewModel @Inject constructor(
      * Ajoute un compte Stalker (MAC Portal)
      * Effectue un handshake pour valider la MAC avant de sauvegarder
      */
-    fun addStalkerAccount(name: String, portalUrl: String, macAddress: String, sn: String = "", deviceId: String = "", deviceId2: String = "", stbType: String = "") {
+    fun addStalkerAccount(
+        name: String,
+        portalUrl: String,
+        macAddress: String,
+        sn: String = "",
+        deviceId: String = "",
+        deviceId2: String = "",
+        stbType: String = "",
+        lien: String = "",
+        agent: String = ""
+    ) {
         if (portalUrl.isBlank() || macAddress.isBlank()) {
             _uiState.value = AccountUiState.Error("URL et MAC obligatoires")
             return
@@ -379,13 +389,15 @@ class AccountViewModel @Inject constructor(
         }
 
         // Identité facultative de la box : prise en compte dès le handshake de validation.
-        stalkerRepository.enregistrerIdentite(portalUrl, cleanMac, sn, deviceId, deviceId2, stbType)
+        stalkerRepository.enregistrerIdentite(portalUrl, cleanMac, sn, deviceId, deviceId2, stbType, lien, agent)
 
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.value = AccountUiState.LoadingAccounts
             startValidation(listOf("Handshake", "Chargement profil", "Vérification expiration"))
             try {
-                // Tester la connexion avant de sauvegarder
+                // Tester la connexion avant de sauvegarder. Une session gardée pour ce portail et cette MAC (compte
+                // supprimé puis rajouté, autre modèle) est oubliée : la validation se fait avec cette identité (21/12/2026).
+                stalkerRepository.oublierSession(portalUrl, cleanMac)
                 updateStep("Handshake", StepStatus.LOADING)
                 val testResult = stalkerRepository.testConnection(portalUrl, cleanMac)
 
@@ -405,7 +417,9 @@ class AccountViewModel @Inject constructor(
                         stalkerSn = sn.trim().ifBlank { null },
                         stalkerDeviceId = deviceId.trim().ifBlank { null },
                         stalkerDeviceId2 = deviceId2.trim().ifBlank { null },
-                        stalkerStbType = stbType.trim().ifBlank { null }
+                        stalkerStbType = be.sebo.besoplayer.util.StalkerIdentite.modeleEnregistre(stbType),
+                        stalkerLink = be.sebo.besoplayer.util.StalkerIdentite.lienEnregistre(lien),
+                        stalkerUserAgent = be.sebo.besoplayer.util.StalkerIdentite.agentPropre(agent)
                     )
                     _uiState.value = AccountUiState.Success("Compte Stalker ajouté")
                 } else {
@@ -431,6 +445,8 @@ class AccountViewModel @Inject constructor(
         deviceId: String = "",
         deviceId2: String = "",
         stbType: String = "",
+        lien: String = "",
+        agent: String = "",
         onResult: (Boolean, String) -> Unit
     ) {
         val cleanMac = macAddress.uppercase().trim()
@@ -440,7 +456,7 @@ class AccountViewModel @Inject constructor(
             return
         }
 
-        stalkerRepository.enregistrerIdentite(portalUrl, cleanMac, sn, deviceId, deviceId2, stbType)
+        stalkerRepository.enregistrerIdentite(portalUrl, cleanMac, sn, deviceId, deviceId2, stbType, lien, agent)
         viewModelScope.launch(Dispatchers.IO) {
             val result = stalkerRepository.testConnection(portalUrl, cleanMac)
             if (result.isSuccess) {
@@ -451,7 +467,18 @@ class AccountViewModel @Inject constructor(
         }
     }
 
-    fun updateStalkerAccount(id: Long, name: String, portalUrl: String, macAddress: String, sn: String = "", deviceId: String = "", deviceId2: String = "", stbType: String = "") {
+    fun updateStalkerAccount(
+        id: Long,
+        name: String,
+        portalUrl: String,
+        macAddress: String,
+        sn: String = "",
+        deviceId: String = "",
+        deviceId2: String = "",
+        stbType: String = "",
+        lien: String = "",
+        agent: String = ""
+    ) {
         if (portalUrl.isBlank() || macAddress.isBlank()) {
             _uiState.value = AccountUiState.Error("URL et MAC obligatoires")
             return
@@ -466,8 +493,10 @@ class AccountViewModel @Inject constructor(
         val snPropre = sn.trim().ifBlank { null }
         val deviceIdPropre = deviceId.trim().ifBlank { null }
         val deviceId2Propre = deviceId2.trim().ifBlank { null }
-        val stbTypePropre = stbType.trim().ifBlank { null }
-        stalkerRepository.enregistrerIdentite(portalUrl, cleanMac, snPropre, deviceIdPropre, deviceId2Propre, stbTypePropre)
+        val stbTypePropre = be.sebo.besoplayer.util.StalkerIdentite.modeleEnregistre(stbType)
+        val lienPropre = be.sebo.besoplayer.util.StalkerIdentite.lienEnregistre(lien)
+        val agentPropre = be.sebo.besoplayer.util.StalkerIdentite.agentPropre(agent)
+        stalkerRepository.enregistrerIdentite(portalUrl, cleanMac, snPropre, deviceIdPropre, deviceId2Propre, stbTypePropre, lienPropre, agentPropre)
 
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.value = AccountUiState.LoadingAccounts
@@ -482,8 +511,24 @@ class AccountViewModel @Inject constructor(
                         stalkerSn = snPropre,
                         stalkerDeviceId = deviceIdPropre,
                         stalkerDeviceId2 = deviceId2Propre,
-                        stalkerStbType = stbTypePropre
+                        stalkerStbType = stbTypePropre,
+                        stalkerLink = lienPropre,
+                        stalkerUserAgent = agentPropre
                     )
+                    // Options de la box changées (21/12/2026) : la session gardée a été obtenue avec l'ancienne identité ;
+                    // elle est oubliée pour que la prochaine demande s'identifie avec la nouvelle (get_profile compris).
+                    val identiteChangee = listOf(
+                        existing.stalkerSn to updated.stalkerSn,
+                        existing.stalkerDeviceId to updated.stalkerDeviceId,
+                        existing.stalkerDeviceId2 to updated.stalkerDeviceId2,
+                        existing.stalkerStbType to updated.stalkerStbType,
+                        existing.stalkerLink to updated.stalkerLink,
+                        existing.stalkerUserAgent to updated.stalkerUserAgent
+                    ).any { (avant, apres) -> avant != apres }
+                    if (identiteChangee) {
+                        stalkerRepository.oublierSession(existing.url, existing.macAddress.orEmpty())
+                        stalkerRepository.oublierSession(updated.url, cleanMac)
+                    }
                     repository.updateAccount(updated)
                     _uiState.value = AccountUiState.Success("Compte Stalker mis à jour")
                 }
@@ -589,7 +634,7 @@ class AccountViewModel @Inject constructor(
                         (live + vod + series).mapNotNull { it.category_name }.distinct().sorted()
                     }
                     be.sebo.besoplayer.data.model.AccountType.STALKER -> {
-                        stalkerRepository.enregistrerIdentite(account.url, account.macAddress.orEmpty(), account.stalkerSn, account.stalkerDeviceId, account.stalkerDeviceId2, account.stalkerStbType)
+                        stalkerRepository.enregistrerCompte(account)
                         val live = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), "live").getOrNull() ?: emptyList()
                         val vod = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), "vod").getOrNull() ?: emptyList()
                         val series = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), "series").getOrNull() ?: emptyList()
@@ -672,7 +717,7 @@ class AccountViewModel @Inject constructor(
                         Triple(live.distinct().sorted(), vod.distinct().sorted(), series.distinct().sorted())
                     }
                     be.sebo.besoplayer.data.model.AccountType.STALKER -> {
-                        stalkerRepository.enregistrerIdentite(account.url, account.macAddress.orEmpty(), account.stalkerSn, account.stalkerDeviceId, account.stalkerDeviceId2, account.stalkerStbType)
+                        stalkerRepository.enregistrerCompte(account)
                         val liveRes = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), "live")
                         val vodRes = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), "vod")
                         val seriesRes = stalkerRepository.getFolders(account.url, account.macAddress.orEmpty(), "series")

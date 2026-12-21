@@ -16,6 +16,8 @@ data class M3UAccount(
     val stalkerDeviceId: String? = null, // Stalker (facultatif): device_id
     val stalkerDeviceId2: String? = null, // Stalker (facultatif): device_id2
     val stalkerStbType: String? = null, // Stalker (facultatif): type de box (MAG250, MAG254...)
+    val stalkerLink: String? = null, // Stalker (facultatif, 21/12/2026): connexion annoncée, "Ethernet" ou null = WiFi
+    val stalkerUserAgent: String? = null, // Stalker (facultatif, 21/12/2026): agent personnalisé, remplace celui du modèle
     val expiryDate: String? = null, // Date d'expiration (Stalker/Xtream)
     val isActive: Boolean = false, // Compte actuellement sélectionné
     val createdAt: Long = System.currentTimeMillis(),

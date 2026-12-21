@@ -468,6 +468,167 @@ private fun LigneDepliable(texte: String, onClick: () -> Unit) {
     )
 }
 
+/** Texte de la ligne qui déplie les options de la box d'un compte Stalker (21/12/2026 : dit ce qu'on y trouve). */
+private fun texteOptionsBox(deplie: Boolean): String =
+    (if (deplie) "▼ " else "▶ ") + "Box MAG : modèle, connexion, agent (facultatif)"
+
+/**
+ * Ligne de choix « Titre : valeur ▾ » qui ouvre un menu déroulant (21/12/2026 : modèle de box, connexion d'un compte
+ * Stalker). Sous le curseur de la télé : fond blanc, texte noir, comme LigneDepliable ; dans le menu, le choix actuel
+ * est marqué et prend le curseur de la télé à l'ouverture. Téléphone : la ligne se touche, le menu s'ouvre dessous.
+ */
+@Composable
+private fun LigneChoix(titre: String, valeur: String, choix: List<String>, actuel: Int, onChoix: (Int) -> Unit) {
+    val context = LocalContext.current
+    val estTele = remember { DeviceUtils.isTv(context) }
+    var choisi by remember { mutableStateOf(false) }
+    var ouvert by remember { mutableStateOf(false) }
+    val blanc = estTele && choisi
+    Box {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { choisi = it.isFocused }
+                .fondCurseur(blanc, RoundedCornerShape(8.dp))
+                .clickable { ouvert = true }
+                .padding(vertical = 8.dp)
+                .padding(horizontal = if (estTele) 8.dp else 0.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "$titre : ",
+                color = if (blanc) CurseurTv.texte else Color.Gray,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Text(
+                text = valeur,
+                color = if (blanc) CurseurTv.texte else Color.White,
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = if (blanc) CurseurTv.texte else Color.White)
+        }
+        DropdownMenu(
+            expanded = ouvert,
+            onDismissRequest = { ouvert = false },
+            modifier = Modifier.background(MaterialTheme.colorScheme.surface)
+        ) {
+            choix.forEachIndexed { i, texte ->
+                ElementChoix(texte = texte, coche = i == actuel, focusInitial = estTele && i == actuel) {
+                    ouvert = false
+                    onChoix(i)
+                }
+            }
+        }
+    }
+}
+
+/** Une ligne du menu de LigneChoix : rond plein pour le choix actuel ; sous le curseur de la télé, fond blanc. */
+@Composable
+private fun ElementChoix(texte: String, coche: Boolean, focusInitial: Boolean, onClick: () -> Unit) {
+    var choisi by remember { mutableStateOf(false) }
+    val demande = remember { FocusRequester() }
+    DropdownMenuItem(
+        text = {
+            Text(
+                text = texte,
+                color = if (choisi) CurseurTv.texte else Color.Unspecified,
+                fontWeight = if (choisi || coche) FontWeight.Bold else null
+            )
+        },
+        onClick = onClick,
+        leadingIcon = {
+            Icon(
+                if (coche) Icons.Default.RadioButtonChecked else Icons.Default.RadioButtonUnchecked,
+                contentDescription = null,
+                tint = if (choisi) CurseurTv.texte else LocalContentColor.current
+            )
+        },
+        modifier = Modifier
+            .focusRequester(demande)
+            .onFocusChanged { choisi = it.isFocused }
+            .fondCurseur(choisi, RoundedCornerShape(8.dp))
+    )
+    if (focusInitial) {
+        LaunchedEffect(Unit) {
+            // Le menu peut ne pas être encore posé au premier passage : quelques essais courts (comme BoutonChoixTv)
+            repeat(5) {
+                if (runCatching { demande.requestFocus() }.isSuccess) return@LaunchedEffect
+                kotlinx.coroutines.delay(60)
+            }
+        }
+    }
+}
+
+/**
+ * Options de la box MAG d'un compte Stalker, sous la ligne dépliable (ajout et modification du compte).
+ * 21/12/2026, sebo1982 : « modifier l'agent et le type de connection dans les parametres pour ajouter un compte stalker.
+ * ex : MAG254 et link: Ethernet ». Modèle dans une liste (ou « Autre… » à écrire), connexion Wi-Fi ou Ethernet, agent
+ * personnalisé, puis sn et device_id ; en bas, en gris, exactement ce qui partira vers le portail (mêmes fonctions que
+ * les demandes, util/StalkerIdentite). Tout laissé par défaut = ce que BesoPlayer envoyait avant (MAG250, Wi-Fi).
+ */
+@Composable
+private fun OptionsBoxMag(
+    stbType: String, onStbType: (String) -> Unit,
+    lien: String, onLien: (String) -> Unit,
+    agent: String, onAgent: (String) -> Unit,
+    sn: String, onSn: (String) -> Unit,
+    deviceId: String, onDeviceId: (String) -> Unit,
+    deviceId2: String, onDeviceId2: (String) -> Unit
+) {
+    val identite = be.sebo.besoplayer.util.StalkerIdentite
+    val modeles = identite.MODELES
+    val connu = modeles.indexOfFirst { it.equals(stbType.trim(), ignoreCase = true) }
+    var autre by remember { mutableStateOf(stbType.isNotBlank() && connu < 0) }
+    val choixModeles = listOf("${modeles.first()} (par défaut)") + modeles.drop(1) + "Autre…"
+    val actuelModele = when {
+        autre -> choixModeles.lastIndex
+        connu > 0 -> connu
+        else -> 0
+    }
+    LigneChoix(
+        titre = "Modèle de box",
+        valeur = if (autre) "Autre" else choixModeles[actuelModele],
+        choix = choixModeles,
+        actuel = actuelModele
+    ) { i ->
+        when (i) {
+            0 -> { autre = false; onStbType("") }
+            choixModeles.lastIndex -> { if (!autre) onStbType(""); autre = true }
+            else -> { autre = false; onStbType(modeles[i]) }
+        }
+    }
+    if (autre) {
+        Spacer(Modifier.height(8.dp))
+        TvTextField(value = stbType, onValueChange = onStbType, label = "Modèle de box (ex: MAG540)")
+    }
+    Spacer(Modifier.height(8.dp))
+    val ethernet = identite.lien(lien) == identite.LIEN_ETHERNET
+    LigneChoix(
+        titre = "Connexion",
+        valeur = if (ethernet) "Ethernet" else "Wi-Fi (par défaut)",
+        choix = listOf("Wi-Fi (par défaut)", "Ethernet"),
+        actuel = if (ethernet) 1 else 0
+    ) { i ->
+        onLien(if (i == 1) identite.LIEN_ETHERNET else "")
+    }
+    Spacer(Modifier.height(8.dp))
+    TvTextField(value = agent, onValueChange = onAgent, label = "Agent personnalisé (facultatif)")
+    Spacer(Modifier.height(8.dp))
+    TvTextField(value = sn, onValueChange = onSn, label = "Numéro de série (sn)")
+    Spacer(Modifier.height(8.dp))
+    TvTextField(value = deviceId, onValueChange = onDeviceId, label = "Device ID 1")
+    Spacer(Modifier.height(8.dp))
+    TvTextField(value = deviceId2, onValueChange = onDeviceId2, label = "Device ID 2")
+    Spacer(Modifier.height(8.dp))
+    Text(
+        text = "Envoyé au portail :\n" + identite.xUserAgent(stbType, lien) + "\n" + identite.userAgent(stbType, agent),
+        color = Color.Gray,
+        style = MaterialTheme.typography.bodySmall
+    )
+}
+
 @Composable
 fun AccountItem(
     account: M3UAccount, 
@@ -763,7 +924,14 @@ fun EditStalkerDialog(account: M3UAccount, viewModel: AccountViewModel, onDismis
     var deviceId by remember { mutableStateOf(account.stalkerDeviceId ?: "") }
     var deviceId2 by remember { mutableStateOf(account.stalkerDeviceId2 ?: "") }
     var stbType by remember { mutableStateOf(account.stalkerStbType ?: "") }
-    var showAdv by remember { mutableStateOf(account.stalkerSn != null || account.stalkerDeviceId != null || account.stalkerDeviceId2 != null || account.stalkerStbType != null) }
+    var lien by remember { mutableStateOf(account.stalkerLink ?: "") }
+    var agent by remember { mutableStateOf(account.stalkerUserAgent ?: "") }
+    var showAdv by remember {
+        mutableStateOf(
+            account.stalkerSn != null || account.stalkerDeviceId != null || account.stalkerDeviceId2 != null ||
+                account.stalkerStbType != null || account.stalkerLink != null || account.stalkerUserAgent != null
+        )
+    }
 
     val playerViewModel = be.sebo.besoplayer.viewmodel.LocalPlayerViewModel.current
     val isImeActive by playerViewModel?.isImeActive?.collectAsState() ?: remember { mutableStateOf(false) }
@@ -783,24 +951,25 @@ fun EditStalkerDialog(account: M3UAccount, viewModel: AccountViewModel, onDismis
                 TvTextField(value = mac, onValueChange = { mac = it }, label = "Adresse MAC")
                 Spacer(Modifier.height(8.dp))
                 LigneDepliable(
-                    texte = if (showAdv) "▼ Options box MAG (facultatif)" else "▶ Options box MAG (facultatif)",
+                    texte = texteOptionsBox(showAdv),
                     onClick = { showAdv = !showAdv }
                 )
                 if (showAdv) {
                     Spacer(Modifier.height(8.dp))
-                    TvTextField(value = sn, onValueChange = { sn = it }, label = "Numéro de série (sn)")
-                    Spacer(Modifier.height(8.dp))
-                    TvTextField(value = deviceId, onValueChange = { deviceId = it }, label = "Device ID 1")
-                    Spacer(Modifier.height(8.dp))
-                    TvTextField(value = deviceId2, onValueChange = { deviceId2 = it }, label = "Device ID 2")
-                    Spacer(Modifier.height(8.dp))
-                    TvTextField(value = stbType, onValueChange = { stbType = it }, label = "Type de box (ex: MAG250)")
+                    OptionsBoxMag(
+                        stbType = stbType, onStbType = { stbType = it },
+                        lien = lien, onLien = { lien = it },
+                        agent = agent, onAgent = { agent = it },
+                        sn = sn, onSn = { sn = it },
+                        deviceId = deviceId, onDeviceId = { deviceId = it },
+                        deviceId2 = deviceId2, onDeviceId2 = { deviceId2 = it }
+                    )
                 }
             }
         },
         confirmButton = {
             ScaledButton(onClick = {
-                viewModel.updateStalkerAccount(account.id, name, url, mac, sn, deviceId, deviceId2, stbType)
+                viewModel.updateStalkerAccount(account.id, name, url, mac, sn, deviceId, deviceId2, stbType, lien, agent)
                 onDismiss()
             }) { Text("Enregistrer") }
         },
@@ -949,6 +1118,8 @@ fun AddStalkerDialog(viewModel: AccountViewModel, onDismiss: () -> Unit) {
     var deviceId by remember { mutableStateOf("") }
     var deviceId2 by remember { mutableStateOf("") }
     var stbType by remember { mutableStateOf("") }
+    var lien by remember { mutableStateOf("") }
+    var agent by remember { mutableStateOf("") }
     var showAdv by remember { mutableStateOf(false) }
 
     val playerViewModel = be.sebo.besoplayer.viewmodel.LocalPlayerViewModel.current
@@ -982,18 +1153,19 @@ fun AddStalkerDialog(viewModel: AccountViewModel, onDismiss: () -> Unit) {
                     TvTextField(value = mac, onValueChange = { mac = it }, label = "Adresse MAC")
                     Spacer(Modifier.height(8.dp))
                     LigneDepliable(
-                        texte = if (showAdv) "▼ Options box MAG (facultatif)" else "▶ Options box MAG (facultatif)",
+                        texte = texteOptionsBox(showAdv),
                         onClick = { showAdv = !showAdv }
                     )
                     if (showAdv) {
                         Spacer(Modifier.height(8.dp))
-                        TvTextField(value = sn, onValueChange = { sn = it }, label = "Numéro de série (sn)")
-                        Spacer(Modifier.height(8.dp))
-                        TvTextField(value = deviceId, onValueChange = { deviceId = it }, label = "Device ID 1")
-                        Spacer(Modifier.height(8.dp))
-                        TvTextField(value = deviceId2, onValueChange = { deviceId2 = it }, label = "Device ID 2")
-                        Spacer(Modifier.height(8.dp))
-                        TvTextField(value = stbType, onValueChange = { stbType = it }, label = "Type de box (ex: MAG250)")
+                        OptionsBoxMag(
+                            stbType = stbType, onStbType = { stbType = it },
+                            lien = lien, onLien = { lien = it },
+                            agent = agent, onAgent = { agent = it },
+                            sn = sn, onSn = { sn = it },
+                            deviceId = deviceId, onDeviceId = { deviceId = it },
+                            deviceId2 = deviceId2, onDeviceId2 = { deviceId2 = it }
+                        )
                     }
 
                     if (uiState is AccountUiState.Error) {
@@ -1011,7 +1183,7 @@ fun AddStalkerDialog(viewModel: AccountViewModel, onDismiss: () -> Unit) {
             } else if (uiState !is AccountUiState.LoadingAccounts) {
                 ScaledButton(onClick = { 
                     if (name.isNotBlank() && url.isNotBlank() && mac.isNotBlank()) {
-                        viewModel.addStalkerAccount(name, url, mac, sn, deviceId, deviceId2, stbType)
+                        viewModel.addStalkerAccount(name, url, mac, sn, deviceId, deviceId2, stbType, lien, agent)
                     }
                 }) { Text("Ajouter") }
             }

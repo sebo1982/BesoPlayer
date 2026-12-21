@@ -52,6 +52,16 @@ val MIGRATION_16_17 = object : Migration(16, 17) {
     }
 }
 
+// 21/12/2026 : connexion annoncée (« Link: Ethernet ») et agent personnalisé des comptes Stalker. 2 colonnes TEXT
+// nullables ajoutées sans défaut, comme MIGRATION_16_17 : null = Wi-Fi et agent du modèle, comme avant ; aucune
+// donnée existante touchée, comptes et progression gardés.
+val MIGRATION_17_18 = object : Migration(17, 18) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `m3u_accounts` ADD COLUMN `stalkerLink` TEXT")
+        db.execSQL("ALTER TABLE `m3u_accounts` ADD COLUMN `stalkerUserAgent` TEXT")
+    }
+}
+
 @Module
 @InstallIn(SingletonComponent::class)
 object DatabaseModule {
@@ -64,7 +74,7 @@ object DatabaseModule {
             AppDatabase::class.java,
             "besoplayer_database"
         )
-            .addMigrations(MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
+            .addMigrations(MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18)
             .fallbackToDestructiveMigration()
             .build()
     }

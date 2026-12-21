@@ -36,7 +36,9 @@ class M3UAccountRepository @Inject constructor(
         stalkerSn: String? = null,
         stalkerDeviceId: String? = null,
         stalkerDeviceId2: String? = null,
-        stalkerStbType: String? = null
+        stalkerStbType: String? = null,
+        stalkerLink: String? = null,
+        stalkerUserAgent: String? = null
     ) {
         val account = M3UAccount(
             name = name,
@@ -49,7 +51,9 @@ class M3UAccountRepository @Inject constructor(
             stalkerSn = stalkerSn,
             stalkerDeviceId = stalkerDeviceId,
             stalkerDeviceId2 = stalkerDeviceId2,
-            stalkerStbType = stalkerStbType
+            stalkerStbType = stalkerStbType,
+            stalkerLink = stalkerLink,
+            stalkerUserAgent = stalkerUserAgent
         )
         withContext(Dispatchers.IO) {
             accountDao.insertAccount(account)

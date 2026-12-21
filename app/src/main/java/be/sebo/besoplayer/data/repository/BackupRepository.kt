@@ -130,7 +130,16 @@ class BackupRepository @Inject constructor(
                             password = bAcc.password,
                             macAddress = bAcc.macAddress,
                             expiryDate = bAcc.expiryDate,
-                            isActive = false // Les comptes synchronisés/importés sont inactifs par défaut pour éviter la saturation
+                            isActive = false, // Les comptes synchronisés/importés sont inactifs par défaut pour éviter la saturation
+                            // Options de la box MAG d'un compte Stalker (21/12/2026) : la sauvegarde les contenait déjà
+                            // (compte entier), mais l'import les laissait tomber ; un compte transféré vers la télé
+                            // repartait en MAG250 Wi-Fi. Absentes d'une ancienne sauvegarde : null, comme avant.
+                            stalkerSn = bAcc.stalkerSn,
+                            stalkerDeviceId = bAcc.stalkerDeviceId,
+                            stalkerDeviceId2 = bAcc.stalkerDeviceId2,
+                            stalkerStbType = bAcc.stalkerStbType,
+                            stalkerLink = bAcc.stalkerLink,
+                            stalkerUserAgent = bAcc.stalkerUserAgent
                         )
                         accAdded++
                     }
