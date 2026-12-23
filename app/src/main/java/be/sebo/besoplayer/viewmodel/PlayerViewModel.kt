@@ -394,7 +394,9 @@ class PlayerViewModel @Inject constructor(
     private val _traktQrCode = MutableStateFlow<android.graphics.Bitmap?>(null)
     val traktQrCode: StateFlow<android.graphics.Bitmap?> = _traktQrCode.asStateFlow()
 
-    private val _remoteText = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    // Texte de la télécommande pour le champ sélectionné. S'il en arrive plusieurs d'affilée, le plus récent l'emporte
+    // (chacun contient tout le champ du téléphone) ; avant, le plus récent était perdu si la place était prise.
+    private val _remoteText = MutableSharedFlow<String>(extraBufferCapacity = 1, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
     val remoteText = _remoteText.asSharedFlow()
 
     private val _currentInputText = MutableStateFlow("")
@@ -7248,12 +7250,35 @@ class PlayerViewModel @Inject constructor(
         // La recherche passe par l'index de tous les comptes actifs (filteredPlaylist, util/RechercheComptes).
     }
 
-    fun syncRemoteText(text: String) {
-        _remoteText.tryEmit(text)
-        // Auto-sync search query if we are in a searchable screen
-        if (_currentScreen.value == Screen.CHANNELS || _currentScreen.value == Screen.MOVIES || _currentScreen.value == Screen.SERIES) {
-            setSearchQuery(text)
+    // Champs de BesoPlayer qui ont le curseur en ce moment (0 ou 1, 2 le temps de passer de l'un à l'autre), que le
+    // clavier de l'appareil soit ouvert ou non. Fil de l'écran seulement.
+    private val champsSelectionnes = mutableSetOf<Any>()
+
+    /** Un champ prend ou perd le curseur (ui/components/TvTextField, TexteDuTelephone) ; [jeton] : le sien. */
+    fun champSelectionne(jeton: Any, selectionne: Boolean) {
+        if (selectionne) champsSelectionnes.add(jeton) else champsSelectionnes.remove(jeton)
+    }
+
+    /**
+     * Texte écrit ou collé dans la télécommande du téléphone. Il prend un seul chemin (23/12/2026,
+     * util/TexteTelecommande). Faux si rien de BesoPlayer ne l'attend : l'appelant l'envoie alors comme des touches.
+     */
+    fun recevoirTexteTelephone(texte: String): Boolean {
+        val ecran = _currentScreen.value
+        val destination = be.sebo.besoplayer.util.TexteTelecommande.destination(
+            champSelectionne = champsSelectionnes.isNotEmpty(),
+            rechercheGlobale = _isGlobalSearchOpen.value && selectedMediaDetail.value == null && pageActeur.value == null,
+            liste = ecran == Screen.CHANNELS || ecran == Screen.MOVIES || ecran == Screen.SERIES
+        )
+        // Jamais le texte lui-même : ce peut être un mot de passe
+        android.util.Log.w("BesoLink", "Texte du téléphone : ${texte.length} caractère(s), clavier ${if (_isImeActive.value) "ouvert" else "fermé"} -> $destination")
+        when (destination) {
+            be.sebo.besoplayer.util.TexteTelecommande.Destination.CHAMP -> _remoteText.tryEmit(texte)
+            be.sebo.besoplayer.util.TexteTelecommande.Destination.RECHERCHE_GLOBALE -> setGlobalSearchQuery(texte)
+            be.sebo.besoplayer.util.TexteTelecommande.Destination.LISTE -> setSearchQuery(texte)
+            be.sebo.besoplayer.util.TexteTelecommande.Destination.TOUCHES -> return false
         }
+        return true
     }
 
     private val _isImeActive = MutableStateFlow(false)

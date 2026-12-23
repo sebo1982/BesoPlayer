@@ -18,6 +18,30 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import be.sebo.besoplayer.util.DeviceUtils
+import kotlinx.coroutines.flow.onSubscription
+
+/**
+ * À placer dans un champ tant qu'il a le curseur : le texte écrit ou collé dans la télécommande du téléphone remplace
+ * son contenu (23/12/2026, util/TexteTelecommande). Le champ se déclare au moment précis où il écoute, et se retire
+ * dès qu'il perd le curseur ou disparaît.
+ * Chaque texte reçu est appliqué, même identique au précédent. Avant, coller 2 fois le même titre (après avoir vidé le
+ * champ depuis la télé) ne faisait rien la 2e fois.
+ */
+@androidx.media3.common.util.UnstableApi
+@Composable
+fun TexteDuTelephone(viewModel: be.sebo.besoplayer.viewmodel.PlayerViewModel, onTexte: (String) -> Unit) {
+    val onTexteActuel by rememberUpdatedState(onTexte)
+    LaunchedEffect(viewModel) {
+        val jeton = Any()
+        try {
+            viewModel.remoteText
+                .onSubscription { viewModel.champSelectionne(jeton, true) }
+                .collect { onTexteActuel(it) }
+        } finally {
+            viewModel.champSelectionne(jeton, false)
+        }
+    }
+}
 
 @androidx.media3.common.util.UnstableApi
 @Composable
@@ -37,7 +61,6 @@ fun TvTextField(
     var isFocused by remember { mutableStateOf(false) }
 
     if (isFocused && viewModel != null) {
-        val remoteInput by viewModel.remoteText.collectAsState(initial = null)
         LaunchedEffect(Unit) {
             viewModel.setImeActive(true)
         }
@@ -45,10 +68,8 @@ fun TvTextField(
             onDispose { viewModel.setImeActive(false) }
         }
 
-        LaunchedEffect(remoteInput) {
-            remoteInput?.let { onValueChange(it) }
-        }
-        
+        TexteDuTelephone(viewModel, onValueChange)
+
         LaunchedEffect(value) {
             viewModel.updateCurrentInputText(value)
         }

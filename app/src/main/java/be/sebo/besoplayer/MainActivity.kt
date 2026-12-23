@@ -118,16 +118,16 @@ class MainActivity : AppCompatActivity() {
                                     runOnUiThread { viewModel.player.seekTo(command.position) }
                                 }
                                 is be.sebo.besoplayer.service.BesoLinkManager.BesoLinkCommand.Text -> {
+                                    // Un seul chemin par texte (23/12/2026, util/TexteTelecommande). Avant, clavier de la
+                                    // télé fermé, le champ recevait le texte entier ET ses lettres une par une : un
+                                    // texte collé depuis le téléphone finissait en mélange des deux.
                                     runOnUiThread {
-                                        val isImeActive = viewModel.isImeActive.value
-                                        android.util.Log.d("BesoLink", "Text command received: ${command.text}, isImeActive: $isImeActive")
-                                        
-                                        viewModel.syncRemoteText(command.text)
-                                        
-                                        if (!isImeActive) {
-                                            handleRemoteText(command.text)
+                                        val texte = be.sebo.besoplayer.util.TexteTelecommande.nettoyer(command.text)
+                                        if (viewModel.recevoirTexteTelephone(texte)) {
+                                            // Rien n'a été tapé comme des touches : la prochaine fois, tout est à taper
+                                            lastInjectedText = ""
                                         } else {
-                                            lastInjectedText = command.text
+                                            handleRemoteText(texte)
                                         }
                                     }
                                 }

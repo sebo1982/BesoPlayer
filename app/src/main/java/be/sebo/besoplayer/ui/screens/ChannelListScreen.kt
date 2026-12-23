@@ -851,18 +851,15 @@ fun ChannelListScreen(
 
             if (isSearchExpanded) {
                 var isSearchFocused by remember { mutableStateOf(false) }
-                val remoteInput by viewModel.remoteText.collectAsState(initial = null)
-                
+
                 LaunchedEffect(isSearchFocused) {
                     viewModel.setImeActive(isSearchFocused)
                 }
-                
-                LaunchedEffect(remoteInput) {
-                    if (isSearchFocused) {
-                        remoteInput?.let { onSearchQueryChange(it) }
-                    }
-                }
-                
+
+                // Texte écrit ou collé dans la télécommande du téléphone (23/12/2026, util/TexteTelecommande)
+                if (isSearchFocused) be.sebo.besoplayer.ui.components.TexteDuTelephone(viewModel, onSearchQueryChange)
+
+
                 LaunchedEffect(searchQuery) {
                     if (isSearchFocused) {
                         viewModel.updateCurrentInputText(searchQuery)

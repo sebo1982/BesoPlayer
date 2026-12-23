@@ -676,6 +676,8 @@ class BesoLinkManager @Inject constructor(
     fun sendRemoteCommand(tv: NsdServiceInfo, key: String, onResult: (Boolean) -> Unit = {}) {
         scope.launch {
             val ligne = "REMOTE $key"
+            // OK juste après un texte : le texte arrive d'abord, sinon la télé quitte le champ avant de l'avoir reçu
+            ordreTexte.laisserPasserTexte(1_500)
             try {
                 val motif = envoyerSecurise(adresse(tv), ligne, interactif = true, rejouer = false)
                 if (motif == null) Log.d("BesoLink", "Remote Command $key sent to ${tv.serviceName}")
@@ -701,8 +703,11 @@ class BesoLinkManager @Inject constructor(
         }
     }
 
+    // Textes de la télécommande envoyés l'un après l'autre, le plus récent en dernier (23/12/2026, util/OrdreTexte)
+    private val ordreTexte = be.sebo.besoplayer.util.OrdreTexte()
+
     fun sendTextCommand(tv: NsdServiceInfo, text: String, onResult: (Boolean) -> Unit = {}) {
-        scope.launch {
+        ordreTexte.lancer(scope) {
             val ligne = "TEXT $text"
             try {
                 val motif = envoyerSecurise(adresse(tv), ligne, interactif = true, rejouer = false)

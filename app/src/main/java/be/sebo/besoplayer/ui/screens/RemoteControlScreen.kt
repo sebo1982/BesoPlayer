@@ -423,11 +423,13 @@ fun RemoteControlScreen(
                     ) {
                         OutlinedTextField(
                             value = textInput,
-                            onValueChange = { 
-                                textInput = it 
+                            onValueChange = {
+                                // Texte collé : sans retour à la ligne ni caractère invisible (util/TexteTelecommande)
+                                val texte = be.sebo.besoplayer.util.TexteTelecommande.nettoyer(it)
+                                textInput = texte
                                 // ENVOI EN TEMPS RÉEL
                                 selectedTv?.let { tv ->
-                                    besoLink.sendTextCommand(tv, it)
+                                    besoLink.sendTextCommand(tv, texte)
                                 }
                             },
                             placeholder = { Text("Écrire URL, recherche, etc...", color = Color.Gray, fontSize = 14.sp) },
