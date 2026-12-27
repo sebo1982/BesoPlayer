@@ -780,7 +780,7 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                                     onClick = { viewModel.skipIntro() },
                                     onLongClick = { viewModel.setIntroDurationForCurrentSeries() }
                                 ),
-                            color = Color.Black.copy(alpha = 0.6f),
+                            color = Color.Black.copy(alpha = 0.55f),
                             shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f))
                         ) {
@@ -805,7 +805,7 @@ fun MainPlayerScreen(viewModel: PlayerViewModel = androidx.lifecycle.viewmodel.c
                             Surface(
                                 modifier = Modifier
                                     .clickable { viewModel.playNext() },
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
                                 shape = RoundedCornerShape(8.dp),
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f))
                             ) {

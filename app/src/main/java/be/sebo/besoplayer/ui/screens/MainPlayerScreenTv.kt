@@ -945,7 +945,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                                 }
                                 .focusable()
                                 .clickable { viewModel.playNext() },
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(3.dp, Color.White),
                             tonalElevation = 8.dp
@@ -997,7 +997,7 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                                     onClick = { viewModel.skipIntro() },
                                     onLongClick = { viewModel.setIntroDurationForCurrentSeries() }
                                 ),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(3.dp, Color.White),
                             tonalElevation = 8.dp
@@ -1007,18 +1007,18 @@ fun MainPlayerScreenTv(viewModel: PlayerViewModel) {
                                 horizontalAlignment = Alignment.End
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.KeyboardArrowUp, null, tint = Color.Black)
+                                    Icon(Icons.Default.KeyboardArrowUp, null, tint = Color.White)
                                     Spacer(Modifier.width(8.dp))
-                                    Icon(Icons.Default.FastForward, null, tint = Color.Black)
+                                    Icon(Icons.Default.FastForward, null, tint = Color.White)
                                     Spacer(Modifier.width(12.dp))
-                                    Text("PASSER L'INTRO", color = Color.Black, fontWeight = FontWeight.Black)
+                                    Text("PASSER L'INTRO", color = Color.White, fontWeight = FontWeight.Black)
                                 }
                                 // Même mode d'emploi que « épisode suivant » (24/11/2026)
                                 if (!isMenuVisible && !isSplitMode) {
                                     Spacer(Modifier.height(6.dp))
                                     Text(
                                         "OK : passer   ·   Retour : masquer",
-                                        color = Color.Black.copy(alpha = 0.85f),
+                                        color = Color.White.copy(alpha = 0.9f),
                                         fontWeight = FontWeight.Medium,
                                         fontSize = 12.sp
                                     )
