@@ -3345,6 +3345,8 @@ class PlayerViewModel @Inject constructor(
                         }
                     }
                 }
+                // Serveurs Enigma : index de recherche refait après 24 h (30/12/2026), à côté pour ne pas retenir la boucle
+                viewModelScope.launch { indexerServeursEnigma() }
                 kotlinx.coroutines.delay(15 * 60 * 1000L) // Répéter toutes les 15 minutes
             }
         }
@@ -3385,6 +3387,9 @@ class PlayerViewModel @Inject constructor(
             if (isTvDevice) be.sebo.besoplayer.util.HorsVideo.attendreCalme(_videoEnCours)
             reparerIndexRecherche()
             rattraperListesStalker()
+            // Serveurs Enigma (30/12/2026) : rangés dans l'index s'il n'a rien pour eux, puis toutes les 24 h
+            // (boucle des 15 min) ; sans cela la recherche ne trouvait aucun de leurs titres
+            indexerServeursEnigma()
             if (isTvDevice) {
                 val noms = try {
                     accountRepository.allAccounts.first().associate { it.id to it.name }
@@ -7535,6 +7540,145 @@ class PlayerViewModel @Inject constructor(
         } catch (e: Exception) {
             Log.e("PlayerViewModel", "Réparation de l'index de recherche impossible", e)
         }
+    }
+
+    private val indexEnigmaEnCours = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * Serveurs Enigma (enigma2.php) dans l'index de recherche (30/12/2026, util/RechercheComptes.indexerEnigma).
+     * Ces comptes se parcourent par dossiers, sans liste complète sur l'appareil : avant, aucun de leurs titres n'était
+     * rangé dans l'index, et la recherche (d'une section ou générale) ne trouvait rien dans ces comptes. Chaque
+     * catégorie est lue au serveur (deux à la fois au plus, [limiteEnigma]), les titres sont rangés sous leur compte
+     * avec les mêmes identifiants qu'à l'ouverture d'un dossier (favoris, historique et lecture s'y retrouvent).
+     * Rien n'est gardé en mémoire. Une liste vide ou refusée ne remplace pas l'ancienne. Fil à basse priorité ;
+     * sur la télé, hors vidéo (util/HorsVideo).
+     */
+    private suspend fun indexerServeursEnigma() = withContext(filDeFond) {
+        if (!indexEnigmaEnCours.compareAndSet(false, true)) return@withContext
+        try {
+            val prefs = context.getSharedPreferences("index_enigma", Context.MODE_PRIVATE)
+            val comptes = _activeAccounts.value.filter { it.getAccountType() == AccountType.ENIGMA && it.url.contains("enigma2.php") }
+            if (comptes.isEmpty()) return@withContext
+            val dejaRanges = playlistSearchRepository.comptageNumeros()
+                .filter { it.accountId != null }
+                .associate { (it.accountId to it.categoryType) to it.total }
+            for (acc in comptes) {
+                for (type in listOf("live", "vod", "series")) {
+                    val cle = "${acc.id}_$type"
+                    val deja = dejaRanges[acc.id to type] ?: 0
+                    if (!RechercheComptes.indexerEnigma(deja, prefs.getLong(cle, 0L), System.currentTimeMillis())) continue
+                    if (isTvDevice) be.sebo.besoplayer.util.HorsVideo.attendreCalme(_videoEnCours)
+                    val debut = System.currentTimeMillis()
+                    try {
+                        val titres = titresServeurEnigma(acc, type)
+                        if (titres.isNullOrEmpty()) {
+                            be.sebo.besoplayer.util.BoiteNoire.evenement("Index de recherche, ${acc.name} $type (Enigma) : rien reçu, ancien index gardé")
+                            continue
+                        }
+                        playlistSearchRepository.indexItems(acc.id, type, Identifiants.sansDoublons(titres, "Index Enigma ${acc.name} $type"))
+                        prefs.edit().putLong(cle, System.currentTimeMillis()).apply()
+                        be.sebo.besoplayer.util.BoiteNoire.evenement(
+                            "Index de recherche, ${acc.name} $type (Enigma) : ${titres.size} titres, " +
+                                be.sebo.besoplayer.util.BoiteNoireTexte.secondes(System.currentTimeMillis() - debut)
+                        )
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e("PlayerViewModel", "Index Enigma ${acc.name} $type impossible", e)
+                        be.sebo.besoplayer.util.BoiteNoire.evenement("Index de recherche, ${acc.name} $type (Enigma) : échec (${e.javaClass.simpleName})")
+                    }
+                }
+            }
+        } finally {
+            indexEnigmaEnCours.set(false)
+        }
+    }
+
+    /**
+     * Tous les titres d'un type d'un serveur Enigma, catégorie par catégorie, rangés comme dans [loadEnigmaFolderItems]
+     * (mêmes identifiants et adresses), avec « [compte] » devant le titre comme Xtream et Stalker. Null si les
+     * catégories sont illisibles ou si une catégorie est refusée (une liste à moitié ne remplace pas l'ancienne).
+     */
+    private suspend fun titresServeurEnigma(account: M3UAccount, type: String): List<PlaylistItem>? = coroutineScope {
+        val (effUser, effPass) = getEffectiveCredentials(account)
+        val u = effUser ?: ""
+        val p = effPass ?: ""
+        val baseUrl = account.url.substringBefore("enigma2.php")
+        val prefixe = "[${account.name}] "
+        val categories = when (type) {
+            "live" -> enigmaRepository.getLiveCategories(account.url, u, p)
+            "vod" -> enigmaRepository.getVodCategories(account.url, u, p)
+            else -> enigmaRepository.getSeriesCategories(account.url, u, p)
+        }.getOrNull() ?: return@coroutineScope null
+        val refusees = java.util.concurrent.atomic.AtomicInteger(0)
+        val parCategorie = categories.map { cat ->
+            async {
+                val id = cat.category_id?.toString()?.trim()?.substringBefore(".0").orEmpty()
+                if (id.isEmpty()) return@async emptyList<PlaylistItem>()
+                val groupe = cat.category_name ?: ""
+                limiteEnigma.withPermit {
+                    when (type) {
+                        "live" -> enigmaRepository.getLiveStreams(account.url, u, p, id).onFailure { refusees.incrementAndGet() }
+                            .getOrNull().orEmpty().map { s ->
+                                val streamId = s.stream_id?.toString()?.substringBefore(".0") ?: "0"
+                                val nom = NomChaine.separer(s.name ?: "Chaîne").nom
+                                PlaylistItem(
+                                    id = "enigma_live_${account.id}_$streamId",
+                                    title = prefixe + nom,
+                                    url = s.url ?: "${baseUrl}live/$u/$p/$streamId.ts",
+                                    logo = s.stream_icon,
+                                    group = groupe,
+                                    tvgId = s.epg_channel_id,
+                                    isLocked = checkAdultKeywords(nom, groupe),
+                                    accountId = account.id,
+                                    categoryId = id
+                                )
+                            }
+                        "vod" -> enigmaRepository.getVodStreams(account.url, u, p, id).onFailure { refusees.incrementAndGet() }
+                            .getOrNull().orEmpty().map { s ->
+                                val streamId = s.stream_id?.toString()?.substringBefore(".0") ?: "0"
+                                val ext = s.container_extension?.takeIf { it.isNotBlank() } ?: "mp4"
+                                val nom = s.name ?: "Film"
+                                PlaylistItem(
+                                    id = "enigma_vod_${account.id}_$streamId",
+                                    title = prefixe + nom,
+                                    url = s.url ?: "${baseUrl}movie/$u/$p/$streamId.$ext",
+                                    logo = s.stream_icon,
+                                    group = groupe,
+                                    isLocked = checkAdultKeywords(nom, groupe),
+                                    tmdbId = s.tmdb_id?.toString()?.trim()?.substringBefore(".0")?.takeIf { it.isNotBlank() },
+                                    accountId = account.id,
+                                    categoryId = id
+                                )
+                            }
+                        else -> enigmaRepository.getSeries(account.url, u, p, id).onFailure { refusees.incrementAndGet() }
+                            .getOrNull().orEmpty().mapNotNull { s ->
+                                val sId = s.series_id?.toString()?.substringBefore(".0")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                                val nom = s.name ?: "Série"
+                                PlaylistItem(
+                                    id = "folder_series_info_${account.id}_$sId",
+                                    title = prefixe + nom,
+                                    url = s.url ?: "folder://$sId",
+                                    logo = s.cover,
+                                    group = groupe,
+                                    seriesId = sId,
+                                    seriesTitle = s.name,
+                                    isLocked = checkAdultKeywords(nom, groupe),
+                                    accountId = account.id,
+                                    categoryId = id
+                                )
+                            }
+                    }
+                }
+            }
+        }.awaitAll()
+        if (refusees.get() > 0) {
+            be.sebo.besoplayer.util.BoiteNoire.evenement(
+                "Index de recherche, ${account.name} $type (Enigma) : ${refusees.get()} catégories refusées sur ${categories.size}"
+            )
+            return@coroutineScope null
+        }
+        parCategorie.flatten()
     }
 
     private suspend fun loadAllItems(type: String, force: Boolean = false, specificAccount: M3UAccount? = null, enrichTmdb: Boolean = true) {

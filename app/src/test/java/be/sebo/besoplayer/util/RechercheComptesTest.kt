@@ -90,4 +90,21 @@ class RechercheComptesTest {
         assertEquals("67 %", RechercheComptes.part(2, 3))
         assertEquals("0 %", RechercheComptes.part(0, 0))
     }
+
+    @Test
+    fun `un serveur Enigma absent de l'index y est rangé tout de suite`() {
+        val maintenant = 1_000_000_000_000L
+        assertTrue(RechercheComptes.indexerEnigma(0, maintenant - 60_000L, maintenant))
+        assertTrue(RechercheComptes.indexerEnigma(500, 0L, maintenant))
+    }
+
+    @Test
+    fun `un serveur Enigma rangé se range de nouveau après 24 heures seulement`() {
+        val maintenant = 1_000_000_000_000L
+        val jour = RechercheComptes.DELAI_INDEX_ENIGMA_MS
+        assertFalse(RechercheComptes.indexerEnigma(500, maintenant - jour + 60_000L, maintenant))
+        assertTrue(RechercheComptes.indexerEnigma(500, maintenant - jour, maintenant))
+        // Date dans le futur (horloge changée) : on refait l'index
+        assertTrue(RechercheComptes.indexerEnigma(500, maintenant + 60_000L, maintenant))
+    }
 }

@@ -103,6 +103,18 @@ object RechercheComptes {
      */
     fun reindexerM3u(dejaDansIndex: Int, tailleListe: Int): Boolean = dejaDansIndex != tailleListe
 
+    /** Délai entre deux indexations d'un serveur Enigma (comme les listes Xtream et Stalker : 24 h). */
+    const val DELAI_INDEX_ENIGMA_MS = 24 * 60 * 60 * 1000L
+
+    /**
+     * Faut-il ranger de nouveau un serveur Enigma (enigma2.php) dans l'index (30/12/2026) ? Ces comptes se parcourent
+     * par dossiers et n'ont pas de liste complète sur l'appareil : avant, rien n'était jamais rangé dans l'index et la
+     * recherche ne trouvait aucun de leurs titres. Oui si l'index n'a rien pour ce compte et ce type, ou si la dernière
+     * indexation date de plus de [DELAI_INDEX_ENIGMA_MS] (ou d'une date future : horloge changée).
+     */
+    fun indexerEnigma(dejaDansIndex: Int, derniere: Long, maintenant: Long): Boolean =
+        dejaDansIndex <= 0 || derniere <= 0L || derniere > maintenant || maintenant - derniere >= DELAI_INDEX_ENIGMA_MS
+
     /** Part des titres numérotés, pour la boîte noire : « 73 % ». */
     fun part(avecNumero: Int, total: Int): String =
         if (total <= 0) "0 %" else "${(avecNumero * 100L + total / 2) / total} %"
